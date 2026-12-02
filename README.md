@@ -7,8 +7,7 @@
 GitHub Actions 在推送到 `main` 后构建并发布 `linux/amd64` 和 `linux/arm64` 镜像。测试用的 [compose.nas.yaml](compose.nas.yaml) 可以单独复制到 NAS，使用 `ghcr.io/wengdajie/nas-image-search:latest`。
 
 1. 修改 YAML 开头的 `/volume1/design` 为 NAS 上的实际图库目录，或在 Docker 项目的环境变量中设置 `NAS_LIBRARY_PATH`。如果只扫描该目录内的某个子目录，可以设置 `NAS_LIBRARY_SUBDIR`，例如 `品牌素材/新品`。默认端口为 `5566`，可通过 `NAS_GALLERY_PORT` 更改。
-2. 镜像使用私有的 GitHub Container Registry。首次拉取前，在 NAS 上运行 `docker login ghcr.io -u wengdajie`，在密码提示处输入有 `read:packages` 权限的 GitHub classic PAT。也可以在 NAS 容器管理界面中添加该注册表的凭据。
-3. 在 YAML 所在目录执行以下命令。首次启动和手动更新使用同一条命令。
+2. 镜像可从 GitHub Container Registry 匿名拉取。在 YAML 所在目录执行以下命令，首次启动和手动更新使用同一条命令。
 
    ```sh
    docker compose -f compose.nas.yaml up -d --pull always
