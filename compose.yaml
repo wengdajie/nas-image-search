@@ -9,11 +9,15 @@ services:
       LIBRARY_SUBDIR: "${NAS_LIBRARY_SUBDIR:-.}"
       LIBRARY_SOURCE_ID: "${NAS_LIBRARY_PATH:?Set NAS_LIBRARY_PATH to a shared folder on the Docker host}"
       SCAN_INTERVAL_SECONDS: "${NAS_SCAN_INTERVAL_SECONDS:-300}"
+      SEMANTIC_ENABLED: "${NAS_SEMANTIC_SEARCH:-1}"
+      SEMANTIC_ORIGIN: "${NAS_CLIP_BASE_URL:-}"
+      FILE_PASSWORD: "${NAS_FILE_MANAGER_PASSWORD:-}"
+      LIBRARY_READ_ONLY: "${NAS_LIBRARY_READ_ONLY:-true}"
     volumes:
       - type: bind
         source: "${NAS_LIBRARY_PATH:?Set NAS_LIBRARY_PATH to a shared folder on the Docker host}"
         target: /library
-        read_only: true
+        read_only: "${NAS_LIBRARY_READ_ONLY:-true}"
         bind:
           create_host_path: false
       - type: volume

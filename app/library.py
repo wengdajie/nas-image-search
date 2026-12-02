@@ -16,7 +16,8 @@ from time import monotonic, sleep
 
 from PIL import Image
 
-from .imaging import ImageRenderError, SUFFIXES, png_bytes, thumbnail
+from .geometry import RegionIndex, Verifier, describe
+from .imaging import ImageRenderError, SUFFIXES, png_bytes, search_images
 from .matching import SearchIndex, signatures
 
 
@@ -38,6 +39,15 @@ CREATE TABLE IF NOT EXISTS assets (
 CREATE TABLE IF NOT EXISTS thumbnails (
     id TEXT PRIMARY KEY REFERENCES assets(id) ON DELETE CASCADE,
     image BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS regions (
+    id TEXT PRIMARY KEY REFERENCES assets(id) ON DELETE CASCADE,
+    data BLOB NOT NULL,
+    sketch BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS embeddings (
+    id TEXT PRIMARY KEY REFERENCES assets(id) ON DELETE CASCADE,
+    vector BLOB NOT NULL
 );
 CREATE INDEX IF NOT EXISTS assets_gallery ON assets(path COLLATE NOCASE) WHERE error IS NULL;
 '''
@@ -89,6 +99,8 @@ class Library:
         self.search_revision = 0
         self.cached_revision = -1
         self.search_index = None
+        self.region_index = None
+        self.scan_pending = False
         self.progress = dict(running=False, status='idle', checked=0, updated=0,
                              removed=0, finished_at=None, message='')
         scope_id = hashlib.sha256(os.fsencode(str(self.source) + '\n' + source_id)).hexdigest()
@@ -135,31 +147,36 @@ class Library:
         return target
 
     @contextmanager
-    def _open_file(self, relative):
-        parts = Path(relative).parts
+    def open_directory(self, relative):
         if os.name == 'posix':
             flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY
             directory = os.open(self.source, flags)
             try:
-                for part in parts[:-1]:
+                for part in Path(relative).parts:
                     child = os.open(part, flags, dir_fd=directory)
                     os.close(directory)
                     directory = child
-                fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
-                             dir_fd=directory)
-                with os.fdopen(fd, 'rb') as stream:
-                    if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-                        raise OSError('Expected a regular file')
-                    yield stream
+                yield directory
             finally:
                 os.close(directory)
         else:
-            path = self._folder_path(str(Path(relative).parent)) / parts[-1]
-            metadata = path.lstat()
+            yield self._folder_path(relative)
+
+    def _open_file(self, relative):
+        path = Path(relative)
+        with self.open_directory(str(path.parent)) as directory:
+            if os.name == 'posix':
+                fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+                stream = os.fdopen(fd, 'rb')
+                if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                    stream.close()
+                    raise OSError('Expected a regular file')
+                return stream
+            file = directory / path.name
+            metadata = file.lstat()
             if _linked(metadata) or not stat.S_ISREG(metadata.st_mode):
                 raise OSError('Expected a regular file')
-            with path.open('rb') as stream:
-                yield stream
+            return file.open('rb')
 
     def start(self):
         self.scan()
@@ -171,15 +188,19 @@ class Library:
             sleep(self.interval)
             self.scan()
 
-    def scan(self, *, manual=False):
+    def scan(self, *, manual=False, queue=False):
         with self.lock:
             if self.progress['running']:
+                if queue:
+                    self.scan_pending = True
                 return False
-            self.progress.update(running=True, status='scanning', checked=0, updated=0,
-                                 removed=0, finished_at=None, message='')
-            Thread(target=self._run_scan, args=(manual,), daemon=True,
-                   name='library-scan').start()
+            self._launch_scan(manual)
         return True
+
+    def _launch_scan(self, manual):
+        self.progress.update(running=True, status='scanning', checked=0, updated=0,
+                             removed=0, finished_at=None, message='')
+        Thread(target=self._run_scan, args=(manual,), daemon=True, name='library-scan').start()
 
     def _run_scan(self, manual):
         try:
@@ -192,6 +213,9 @@ class Library:
             state = dict(status='failed', message='扫描失败，请检查共享目录的挂载和读取权限')
         with self.lock:
             self.progress.update(state, running=False, finished_at=datetime.now(timezone.utc).isoformat())
+            if self.scan_pending:
+                self.scan_pending = False
+                self._launch_scan(False)
 
     def _index(self, folder, manual):
         root = self._folder_path(folder)
@@ -204,11 +228,14 @@ class Library:
 
         with closing(self.connect()) as db:
             db.execute('CREATE TEMP TABLE seen (path TEXT PRIMARY KEY) WITHOUT ROWID')
-            previous = {row['path']: (row['mtime'], row['ctime'], row['size'], row['error'])
-                        for row in db.execute('SELECT path, mtime, ctime, size, error FROM assets')}
+            previous = {row['path']: tuple(row)[1:] for row in db.execute('''
+                SELECT path, mtime, ctime, size, error, regions.id IS NOT NULL FROM assets
+                LEFT JOIN regions USING (id)
+            ''')}
             seen = []
             changes = []
             previews = []
+            regions = []
             checked = updated = 0
             last_write = monotonic()
 
@@ -219,12 +246,14 @@ class Library:
                         db.executemany('INSERT INTO seen VALUES (?)', seen)
                         db.executemany(UPSERT, changes)
                         db.executemany('INSERT INTO thumbnails VALUES (?, ?)', previews)
+                        db.executemany('INSERT INTO regions VALUES (?, ?, ?)', regions)
                     if changes:
                         self.search_revision += 1
                     self.progress.update(checked=checked, updated=updated)
                 seen.clear()
                 changes.clear()
                 previews.clear()
+                regions.clear()
                 last_write = monotonic()
 
             for directory, children, names in os.walk(root, onerror=on_walk_error):
@@ -255,7 +284,8 @@ class Library:
                         continue
                     stamp = _stamp(metadata)
                     old = previous.get(path)
-                    if not old or old[:3] != stamp or (manual and old[3]):
+                    if (not old or old[:3] != stamp or (manual and old[3])
+                            or (old[3] is None and not old[4])):
                         try:
                             record = self._convert(folder, path, suffix[1:].upper(), stamp)
                         except OSError as error:
@@ -267,10 +297,11 @@ class Library:
                         if record is None:
                             seen.append((path,))
                             continue
-                        metadata_row, preview = record
+                        metadata_row, preview, region = record
                         changes.append(metadata_row)
                         if preview is not None:
                             previews.append((metadata_row[1], preview))
+                            regions.append((metadata_row[1], *region))
                         updated += 1
                     seen.append((path,))
                     checked += 1
@@ -315,15 +346,15 @@ class Library:
             if _stamp(os.fstat(stream.fileno())) != stamp:
                 return None
             try:
-                image = thumbnail(stream, path)
-                rendered = (signatures(image).tobytes(), png_bytes(image), None)
+                image, analysis = search_images(stream, path)
+                rendered = (signatures(image).tobytes(), png_bytes(image), describe(analysis), None)
             except Exception as error:
                 LOG.debug('Cannot render %r: %s', path, error)
-                rendered = (None, None, render_error_message(error))
+                rendered = (None, None, (b'', b''), render_error_message(error))
             if _stamp(os.fstat(stream.fileno())) != stamp:
                 return None
-        descriptor, preview, error = rendered
-        return (*row, descriptor, error), preview
+        descriptor, preview, region, error = rendered
+        return (*row, descriptor, error), preview, region
 
     def status(self):
         with self.lock, closing(self.connect()) as db:
@@ -362,10 +393,41 @@ class Library:
                                          WHERE error IS NULL AND search_features IS NOT NULL
                                          ORDER BY path''')
                     self.search_index = SearchIndex(rows)
+                    regions = db.execute('SELECT id, sketch FROM regions WHERE length(sketch) > 0')
+                    self.region_index = RegionIndex(regions)
                 self.cached_revision = revision
-            return self.search_index
+            return self.search_index, self.region_index
 
-    def search(self, query, limit=60):
-        ranked = self._current_search_index().search(query, limit)
+    def search(self, query, limit=60, *, analysis=None):
+        index, regions = self._current_search_index()
+        ranked = index.search(query, limit)
+        if analysis is not None:
+            ranked = self._verify_regions(analysis, ranked, regions, limit)
         return dict(items=[dict(_asset(*asset), score=score) for asset, score in ranked],
                     folder=self.folder)
+
+    def _verify_regions(self, query, ranked, regions, limit):
+        if not ranked or not regions.ids:
+            return ranked
+        if ranked[0][1] == 100 and (len(ranked) < 2 or ranked[1][1] < 100):
+            return ranked
+        packed, sketch = describe(query)
+        if not packed:
+            return ranked
+        candidates = {*regions.candidates(sketch), *(asset[1] for asset, _ in ranked[:20])}
+        placeholders = ','.join('?' for _ in candidates)
+        results = {asset[1]: (asset, score) for asset, score in ranked}
+        verified = {}
+        verifier = Verifier(packed)
+        with closing(self.connect()) as db:
+            rows = db.execute(f'''SELECT path, assets.id, format, regions.data FROM assets
+                                  JOIN regions USING (id) WHERE assets.id IN ({placeholders})
+                                  AND length(regions.data) > 0''', tuple(candidates))
+            for path, identity, file_format, features in rows:
+                score = verifier.score(features)
+                if score:
+                    verified[identity] = score
+                if score and (identity not in results or score > results[identity][1]):
+                    results[identity] = ((path, identity, file_format), score)
+        return sorted(results.values(), key=lambda value: (
+            -value[1], -verified.get(value[0][1], 0), value[0][0]))[:limit]

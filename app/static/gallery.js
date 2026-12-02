@@ -5,7 +5,7 @@ const results = document.querySelector(".results");
 const state = {
   folder: null, folderLabel: null, page: 1, mode: "gallery", revision: 0, statusRequest: 0,
   signature: "", scanMessage: "", startingScan: false, running: false, connected: false,
-  searchRequest: null
+  searchRequest: null, view: "image", semantic: null
 };
 
 async function api(url, options) {
@@ -68,7 +68,7 @@ function element(tag, className, text) {
   return node;
 }
 
-function makeCard(item, folder, first) {
+function makeCard(item, folder, first, natural) {
   const path = fullPath(folder, item.path);
   const card = element("li", "card");
   const figure = element("figure");
@@ -83,8 +83,8 @@ function makeCard(item, folder, first) {
   meta.append(element("span", "format", item.format));
   if (item.score !== undefined) {
     if (first) card.classList.add("top-match");
-    const score = element("span", "score", item.score.toFixed(1) + "%");
-    score.setAttribute("aria-label", "相似度 " + score.textContent);
+    const score = element("span", "score", item.score.toFixed(1) + (natural ? "" : "%"));
+    score.setAttribute("aria-label", (natural ? "语义相关分 " : "相似度 ") + score.textContent);
     figure.append(score);
   }
   const name = element("p", "file-name", item.name);
@@ -102,13 +102,13 @@ function makeCard(item, folder, first) {
   return card;
 }
 
-function render(payload, search) {
-  label("results-title", search ? "相似结果" : "全部素材");
+function render(payload, search, natural = false) {
+  label("results-title", natural ? "语义搜索结果" : search ? "相似结果" : "全部素材");
   label("results-summary", search
-    ? payload.items.length + " 个结果 · 按相似度排序 · 匹配 " + payload.elapsed_ms + " ms"
+    ? payload.items.length + " 个结果 · " + (natural ? "按语义相关度排序" : "按相似度排序") + " · 匹配 " + payload.elapsed_ms + " ms"
     : payload.total + " 个已索引素材");
   byId("show-gallery").hidden = !search;
-  byId("grid").replaceChildren(...payload.items.map((item, index) => makeCard(item, payload.folder, index === 0)));
+  byId("grid").replaceChildren(...payload.items.map((item, index) => makeCard(item, payload.folder, index === 0, natural)));
   byId("empty").hidden = payload.items.length !== 0;
   label("empty-title", state.running ? "正在建立索引" : "图库暂无可用素材");
   label("empty-description", state.running ? "缩略图生成后会逐步显示。" :
@@ -154,6 +154,19 @@ function scanControls() {
 }
 
 function applyStatus(value) {
+  if (value.semantic) {
+    state.semantic = value.semantic;
+    const {state: phase, indexed, downloaded_mb: downloaded} = value.semantic;
+    const messages = {
+      disabled: "在项目中设置 NAS_SEMANTIC_SEARCH=1 后启用。",
+      loading: "正在准备本地图文模型 · " + (downloaded || 0) + " / 191 MB",
+      indexing: "正在建立语义索引 · 已处理 " + indexed + " 张。",
+      ready: "本地语义索引 · 已处理 " + indexed + " 张。",
+      error: "语义索引暂不可用，服务会重试。请检查 NAS 的模型下载网络及存储。"
+    };
+    label("semantic-status", messages[phase] || "");
+    byId("text-submit").disabled = indexed === 0;
+  }
   const changedFolder = value.folder !== state.folder || value.folder_label !== state.folderLabel;
   const signature = [value.folder, value.status, value.updated, value.indexed, value.finished_at].join("|");
   if (changedFolder) {
@@ -272,11 +285,71 @@ async function search(file) {
   }
 }
 
+function openView(view) {
+  if (view === state.view) return;
+  state.view = view;
+  for (const button of document.querySelectorAll("[data-view]")) {
+    button.setAttribute("aria-pressed", String(button.dataset.view === view));
+  }
+  byId("search-workspace").hidden = view === "files";
+  byId("file-workspace").hidden = view !== "files";
+  state.searchRequest?.abort();
+  state.revision++;
+  if (view === "files") {
+    document.dispatchEvent(new Event("manager:open"));
+    return;
+  }
+  const text = view === "text";
+  label("search-title", text ? "自然语言搜索" : "以图搜图");
+  label("search-subtitle", text ? "描述颜色、物件或场景，从图库中找相关画面。" : "上传参考图，在当前图库中查找相似素材。");
+  byId("image-tools").hidden = text;
+  byId("text-tools").hidden = !text;
+  resetReference();
+  feedback("text-feedback", "");
+  showGallery(1);
+}
+
+async function searchText(event) {
+  event.preventDefault();
+  const query = byId("text-query").value.trim();
+  if (!query) {
+    feedback("text-feedback", "请先填写要查找的画面。", true);
+    return;
+  }
+  state.searchRequest?.abort();
+  const controller = new AbortController();
+  state.searchRequest = controller;
+  const revision = ++state.revision;
+  state.mode = "search";
+  feedback("text-feedback", "正在查找相关画面…");
+  results.setAttribute("aria-busy", "true");
+  try {
+    const payload = await api("/api/search/text", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({query}), signal: controller.signal
+    });
+    if (revision !== state.revision || state.view !== "text") return;
+    feedback("text-feedback", "");
+    render(payload, true, true);
+  } catch (error) {
+    if (revision !== state.revision || error.name === "AbortError") return;
+    feedback("text-feedback", error.message, true);
+    showGallery(state.page);
+  } finally {
+    if (state.searchRequest === controller) state.searchRequest = null;
+  }
+}
+
+for (const button of document.querySelectorAll("[data-view]")) {
+  button.addEventListener("click", () => openView(button.dataset.view));
+}
+byId("text-search").addEventListener("submit", searchText);
 byId("rescan").addEventListener("click", startScan);
 byId("previous").addEventListener("click", () => showGallery(state.page - 1));
 byId("next").addEventListener("click", () => showGallery(state.page + 1));
 byId("show-gallery").addEventListener("click", () => {
   resetReference();
+  feedback("text-feedback", "");
   showGallery(state.page);
 });
 byId("errors").addEventListener("click", async () => {
@@ -300,6 +373,7 @@ byId("image").addEventListener("change", event => {
   event.target.value = "";
 });
 document.addEventListener("paste", event => {
+  if (state.view !== "image") return;
   if (event.target.closest?.("input, textarea, [contenteditable]")) return;
   const file = Array.from(event.clipboardData?.items || []).find(item => item.type.startsWith("image/"))?.getAsFile();
   if (file) {
@@ -310,7 +384,7 @@ document.addEventListener("paste", event => {
 const dropZone = byId("drop-zone");
 dropZone.addEventListener("dragover", event => {
   event.preventDefault();
-  dropZone.classList.add("dragging");
+  if (state.view === "image") dropZone.classList.add("dragging");
 });
 dropZone.addEventListener("dragleave", event => {
   if (!dropZone.contains(event.relatedTarget)) dropZone.classList.remove("dragging");
@@ -318,7 +392,7 @@ dropZone.addEventListener("dragleave", event => {
 dropZone.addEventListener("drop", event => {
   event.preventDefault();
   dropZone.classList.remove("dragging");
-  search(event.dataTransfer.files[0]);
+  if (state.view === "image") search(event.dataTransfer.files[0]);
 });
 
 let pollTimer;
@@ -327,7 +401,8 @@ function schedulePoll(delay) {
   pollTimer = setTimeout(async () => {
     await poll();
     schedulePoll();
-  }, delay ?? (document.hidden ? 25000 : state.running || !state.connected ? 2000 : 12000));
+  }, delay ?? (document.hidden ? 25000 : state.running || !state.connected ||
+    (state.view === "text" && state.semantic?.state === "indexing") ? 2000 : 12000));
 }
 
 document.addEventListener("visibilitychange", () => schedulePoll(document.hidden ? 25000 : 0));

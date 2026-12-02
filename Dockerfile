@@ -9,7 +9,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /opt/nas-gallery
 COPY requirements.txt .
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends fontconfig fonts-dejavu-core fonts-wqy-microhei \
+    && apt-get install -y --no-install-recommends fontconfig fonts-dejavu-core fonts-wqy-microhei libgomp1 \
     && rm -rf /var/lib/apt/lists/* \
     && pip install --no-cache-dir -r requirements.txt \
     && groupadd --gid 10001 gallery \
@@ -19,4 +19,4 @@ RUN apt-get update \
 COPY app app
 USER 10001:10001
 EXPOSE 8080
-CMD ["waitress-serve", "--listen=0.0.0.0:8080", "--threads=4", "--max-request-body-size=33554432", "--call", "app:create_app"]
+CMD ["waitress-serve", "--listen=0.0.0.0:8080", "--threads=4", "--max-request-body-size=270532608", "--call", "app:create_app"]

@@ -8,21 +8,29 @@
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/static/styles.css">
   <script defer src="/static/gallery.js"></script>
+  <script defer src="/static/manager.js"></script>
 </head>
 <body>
   <header class="masthead">
     <div class="frame masthead-inner">
       <a class="brand" href="/" aria-label="NAS 图库首页"><span class="mark" aria-hidden="true"></span>NAS 图库</a>
+      <nav class="workspace-tabs" aria-label="工作区">
+        <button type="button" data-view="image" aria-pressed="true">以图搜图</button>
+        <button type="button" data-view="text" aria-pressed="false">自然语言</button>
+        <button type="button" data-view="files" aria-pressed="false">文件管理</button>
+      </nav>
       <span id="index-state" class="index-state" role="status" data-state="idle">正在连接</span>
     </div>
   </header>
 
   <main class="frame">
+    <div id="search-workspace">
     <section id="drop-zone" class="hero" aria-labelledby="search-title">
       <div class="hero-art" aria-hidden="true"></div>
       <div class="hero-content">
         <h1 id="search-title">以图搜图</h1>
-        <p class="subtitle">上传参考图，在当前图库中查找相似素材。</p>
+        <p id="search-subtitle" class="subtitle">上传参考图，在当前图库中查找相似素材。</p>
+        <div id="image-tools">
         <div class="upload-actions">
           <button id="pick" class="button primary" type="button"><span class="plus" aria-hidden="true"></span>选择参考图</button>
           <input id="image" type="file" accept=".jpg,.jpeg,.png,.tif,.tiff,.webp,.gif,.bmp,.ico,.psd,.psb,.ai" hidden>
@@ -35,6 +43,15 @@
             <strong id="reference-name"></strong>
             <p id="search-feedback" class="feedback" role="status"></p>
           </div>
+        </div>
+        </div>
+        <div id="text-tools" hidden>
+          <form id="text-search" class="text-search">
+            <input id="text-query" maxlength="120" aria-label="描述想找的画面" placeholder="例如，红底白字的包装设计">
+            <button id="text-submit" class="button primary" type="submit" disabled>搜索</button>
+          </form>
+          <p id="semantic-status" class="formats" role="status">正在读取语义索引状态</p>
+          <p id="text-feedback" class="formats" role="status"></p>
         </div>
       </div>
     </section>
@@ -71,7 +88,66 @@
         <button id="next" class="button secondary" type="button">下一页</button>
       </nav>
     </section>
+    </div>
+
+    <section id="file-workspace" class="file-workspace" aria-labelledby="files-title" hidden>
+      <header class="file-heading">
+        <div><h1 id="files-title">文件管理</h1><p id="file-path">图库文件与格式导出</p></div>
+        <button id="file-logout" class="button secondary" type="button" hidden>退出管理</button>
+      </header>
+      <div id="file-locked" class="file-surface">
+        <p id="file-config">正在读取文件管理配置。</p>
+        <form id="file-login" class="file-inline" hidden>
+          <input id="file-password" type="password" aria-label="文件管理密码" placeholder="文件管理密码" maxlength="1024" autocomplete="current-password">
+          <button class="button primary" type="submit">解锁</button>
+        </form>
+      </div>
+      <p id="file-notice" class="feedback file-notice" role="status"></p>
+      <div id="file-browser" class="file-surface file-browser" hidden>
+        <div class="file-toolbar">
+          <button id="file-parent" class="button secondary" type="button">返回上级</button>
+          <button id="file-mkdir" class="button secondary" type="button" data-write>新建文件夹</button>
+          <button id="file-upload" class="button primary" type="button" data-write>上传文件</button>
+          <input id="file-input" type="file" multiple accept=".jpg,.jpeg,.png,.tif,.tiff,.webp,.gif,.bmp,.ico,.psd,.psb,.ai" hidden>
+        </div>
+        <div class="file-toolbar file-batch">
+          <span id="file-selected">已选 0 个</span>
+          <button id="file-download" class="button secondary" type="button">下载 ZIP</button>
+          <label class="sr-only" for="file-format">转换格式</label>
+          <select id="file-format"><option value="png">PNG</option><option value="jpg">JPG</option><option value="webp">WebP</option><option value="tif">TIFF</option></select>
+          <label class="sr-only" for="file-side">转换长边上限</label>
+          <select id="file-side"><option value="1600">长边 ≤ 1600 px</option><option value="2400">长边 ≤ 2400 px</option><option value="4096">长边 ≤ 4096 px</option></select>
+          <button id="file-convert" class="button secondary" type="button">转换并下载</button>
+          <button id="file-move" class="button secondary" type="button" data-write>移动</button>
+          <button id="file-rename" class="button secondary" type="button" data-write>重命名</button>
+        </div>
+        <div class="file-table-wrap">
+          <table>
+            <thead><tr><th><input id="file-all" type="checkbox" aria-label="勾选当前页文件"></th><th>文件名</th><th>大小</th><th>操作</th></tr></thead>
+            <tbody id="file-rows"></tbody>
+          </table>
+        </div>
+        <nav class="pager" id="file-pager" aria-label="文件分页" hidden>
+          <button id="file-prev" class="button secondary" type="button">上一页</button>
+          <span id="file-page"></span>
+          <button id="file-next" class="button secondary" type="button">下一页</button>
+        </nav>
+      </div>
+    </section>
   </main>
+
+  <dialog id="file-dialog" aria-labelledby="file-dialog-title">
+    <h2 id="file-dialog-title"></h2>
+    <form id="file-action" class="file-action">
+      <label id="file-action-label" for="file-action-value"></label>
+      <input id="file-action-value" required maxlength="1024">
+      <p id="file-action-error" class="feedback" role="status"></p>
+      <div class="file-inline">
+        <button id="file-action-cancel" class="button secondary" type="button">取消</button>
+        <button id="file-action-confirm" class="button primary" type="submit">确认</button>
+      </div>
+    </form>
+  </dialog>
 
   <dialog id="error-dialog" aria-labelledby="error-title">
     <div class="dialog-top">

@@ -1,15 +1,21 @@
 """Exercise the API and Linux filesystem path inside the production image."""
 
+import random
 from io import BytesIO
 from os import name as os_name
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
+from zipfile import ZipFile
 
+import onnxruntime
 from PIL import Image, ImageDraw, ImageOps
 
 from app import create_app
+from app.geometry import Verifier, describe
 
+
+assert 'CPUExecutionProvider' in onnxruntime.get_available_providers()
 
 with TemporaryDirectory() as temp:
     base = Path(temp)
@@ -53,7 +59,59 @@ with TemporaryDirectory() as temp:
         assert client.get('/api/status').get_json()['folder'] == 'test'
 
     reconfigured = create_app(dict(LIBRARY_ROOT=share, DATA_DIR=base / 'data',
-                                   LIBRARY_SUBDIR='.', START_SCANNER=False))
+                                   LIBRARY_SUBDIR='.', START_SCANNER=False,
+                                   FILE_PASSWORD='smoke-only-password', FILE_WRITES=True))
     with reconfigured.test_client() as client:
         assert client.get('/api/status').get_json()['folder'] == '.'
         assert client.get(item['thumbnail']).status_code == 404
+        assert client.get('/api/files').status_code == 401
+        assert client.post('/api/files/session', json={'password': 'bad'}).status_code == 401
+        credentials = client.post('/api/files/session', json={'password': 'smoke-only-password'}).get_json()
+        assert credentials['writable']
+        headers = {'X-NAS-CSRF': credentials['csrf']}
+        assert client.get('/api/files?folder=../escape').status_code == 400
+        assert client.post('/api/files/folders', json={'folder': '.', 'name': 'exports'}).status_code == 403
+        assert client.post('/api/files/folders', json={'folder': '.', 'name': 'exports'}, headers=headers).status_code == 201
+        image_buffer = BytesIO()
+        transparent = Image.new('RGBA', (800, 440), (200, 0, 10, 81))
+        transparent.save(image_buffer, 'PNG')
+        content = image_buffer.getvalue()
+        for name in ('first.png', 'second.png'):
+            assert client.post('/api/files/upload', headers=headers, data={
+                'folder': 'exports', 'image': (BytesIO(content), name)}).status_code == 201
+        assert client.post('/api/files/upload', headers=headers, data={
+            'folder': 'exports', 'image': (BytesIO(content), 'first.png')}).status_code == 409
+        assert client.post('/api/files/upload', headers=headers, data={
+            'folder': 'exports', 'image': (BytesIO(content), 'archive.zip')}).status_code == 400
+        assert client.get('/api/files/download?path=exports/first.png').data == content
+        paths = ['exports/first.png', 'exports/second.png']
+        original = client.post('/api/files/export', headers=headers, json={'paths': paths})
+        with ZipFile(BytesIO(original.data)) as archive:
+            assert archive.read(paths[0]) == content
+        converted = client.post('/api/files/export', headers=headers, json={'paths': paths, 'format': 'png', 'side': 200})
+        with ZipFile(BytesIO(converted.data)) as archive, Image.open(BytesIO(archive.read(paths[1] + '.png'))) as output:
+            assert output.size == (200, 110) and output.getpixel((0, 0))[3] == 81
+        assert client.post('/api/files/move', headers=headers,
+                           json={'paths': paths, 'folder': '.'}).get_json()['items'][1]['ok']
+        assert (share / 'first.png').read_bytes() == content and not (share / paths[0]).exists()
+        assert client.post('/api/search/text', json={'query': '红色包装'}).status_code == 503
+        reconfigured.extensions['library'].scan(queue=True)
+        deadline = monotonic() + 10
+        while reconfigured.extensions['library'].progress['running'] and monotonic() < deadline:
+            sleep(.05)
+
+
+# Textured synthetic artwork tests the verifier against a rotated, partial crop.
+rng = random.Random(183)
+canvas = Image.new('RGB', (620, 480), 'white')
+draw = ImageDraw.Draw(canvas)
+for _ in range(190):
+    x, y = rng.randrange(600), rng.randrange(460)
+    color = rng.choice(('navy', 'tomato', 'darkcyan', 'dimgray', 'olive'))
+    draw.rectangle((x, y, x + rng.randrange(6, 40), y + rng.randrange(5, 28)), fill=color)
+    draw.line((x, y, x + 23, y - 15), fill='black', width=2)
+partial = canvas.crop((145, 70, 480, 367)).rotate(11, Image.Resampling.BICUBIC,
+                                              expand=True, fillcolor='white')
+source, _ = describe(canvas)
+reference, _ = describe(partial)
+assert source and reference and Verifier(reference).score(source) >= 88
