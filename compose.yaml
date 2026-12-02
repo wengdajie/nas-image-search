@@ -1,0 +1,28 @@
+name: nas-image-search
+services:
+  gallery:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "${NAS_GALLERY_BIND:-0.0.0.0}:${NAS_GALLERY_PORT:-8080}:8080"
+    environment:
+      LIBRARY_SUBDIR: "${NAS_LIBRARY_SUBDIR:-.}"
+      LIBRARY_SOURCE_ID: "${NAS_LIBRARY_PATH:?Set NAS_LIBRARY_PATH to a shared folder on the Docker host}"
+      SCAN_INTERVAL_SECONDS: "${NAS_SCAN_INTERVAL_SECONDS:-300}"
+    volumes:
+      - type: bind
+        source: "${NAS_LIBRARY_PATH:?Set NAS_LIBRARY_PATH to a shared folder on the Docker host}"
+        target: /library
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: volume
+        source: gallery_data
+        target: /data
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8080/healthz',timeout=3).close()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+volumes:
+  gallery_data:

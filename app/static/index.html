@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NAS 图库</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/styles.css">
+  <script defer src="/static/gallery.js"></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="frame masthead-inner">
+      <a class="brand" href="/" aria-label="NAS 图库首页"><span class="mark" aria-hidden="true"></span>NAS 图库</a>
+      <span id="index-state" class="index-state" role="status" data-state="idle">正在连接</span>
+    </div>
+  </header>
+  <main class="frame">
+    <div class="workspace">
+      <section class="panel search" aria-labelledby="search-title">
+        <h1 id="search-title">以图搜图</h1>
+        <p class="subtitle">上传一张参考图，从当前图库查找画面相近的素材。</p>
+        <div id="drop-zone" class="drop-zone">
+          <img id="reference" alt="参考图缩略图" hidden>
+          <span id="upload-mark" class="upload-mark" aria-hidden="true">↑</span>
+          <div class="upload-copy">
+            <strong id="reference-name">拖入图片，或粘贴截图</strong>
+            <p>支持 PSD、PSB、TIF、AI、JPG、PNG 等，上传上限 32 MB</p>
+            <button id="pick" class="button primary" type="button">选择参考图</button>
+            <input id="image" type="file" accept=".jpg,.jpeg,.png,.tif,.tiff,.webp,.gif,.bmp,.ico,.psd,.psb,.ai" hidden>
+          </div>
+        </div>
+        <p id="search-feedback" class="feedback" role="status"></p>
+      </section>
+      <section class="panel source" aria-labelledby="source-title">
+        <h2 id="source-title">扫描范围</h2>
+        <form id="folder-form">
+          <label for="folder">共享目录下的子路径</label>
+          <input id="folder" name="folder" maxlength="4096" placeholder="例如 素材/产品图" spellcheck="false" aria-describedby="folder-help">
+          <p id="folder-help" class="hint">使用 <code>.</code> 选择已挂载的共享根目录。</p>
+          <div class="actions">
+            <button id="load-folder" class="button primary" type="submit" disabled>载入文件夹</button>
+            <button id="rescan" class="button" type="button" disabled>扫描更新</button>
+          </div>
+        </form>
+        <p id="scan-feedback" class="feedback" role="status"></p>
+        <div class="scan-summary">
+          <p id="scan-details">正在读取索引状态</p>
+          <button id="errors" class="text-button" type="button" hidden></button>
+        </div>
+      </section>
+    </div>
+    <section class="results" aria-labelledby="results-title" aria-busy="true">
+      <div class="results-header">
+        <div><h2 id="results-title">图库</h2><p id="results-summary">正在载入素材</p></div>
+        <button id="show-gallery" class="button" type="button" hidden>返回图库</button>
+      </div>
+      <ul id="grid" class="grid"></ul>
+      <p id="empty" class="empty" hidden></p>
+      <nav id="pager" class="pager" aria-label="图库分页" hidden>
+        <button id="previous" class="button" type="button">上一页</button>
+        <span id="page-number"></span>
+        <button id="next" class="button" type="button">下一页</button>
+      </nav>
+    </section>
+  </main>
+  <dialog id="error-dialog" aria-labelledby="error-title">
+    <div class="dialog-top">
+      <h2 id="error-title">缩略图生成失败</h2>
+      <form method="dialog"><button class="button" type="submit" autofocus>关闭</button></form>
+    </div>
+    <p>最多显示 100 项。修复文件后可使用「扫描更新」重试。</p>
+    <ul id="error-list"></ul>
+  </dialog>
+  <div id="toast" class="toast" role="status" hidden></div>
+</body>
+</html>

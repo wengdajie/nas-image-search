@@ -1,0 +1,33 @@
+name: nas-image-search
+
+# 将 /volume1/design 改成 NAS 主机上的图库绝对路径，或设置同名环境变量。
+x-library-path: &library-path "${NAS_LIBRARY_PATH:-/volume1/design}"
+
+services:
+  gallery:
+    image: ghcr.io/wengdajie/nas-image-search:latest
+    pull_policy: always
+    restart: unless-stopped
+    ports:
+      - "${NAS_GALLERY_BIND:-0.0.0.0}:${NAS_GALLERY_PORT:-8080}:8080"
+    environment:
+      LIBRARY_SUBDIR: "${NAS_LIBRARY_SUBDIR:-.}"
+      LIBRARY_SOURCE_ID: *library-path
+      SCAN_INTERVAL_SECONDS: "${NAS_SCAN_INTERVAL_SECONDS:-300}"
+    volumes:
+      - type: bind
+        source: *library-path
+        target: /library
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: volume
+        source: gallery_data
+        target: /data
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8080/healthz',timeout=3).close()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+volumes:
+  gallery_data:
