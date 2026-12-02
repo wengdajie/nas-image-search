@@ -1,7 +1,6 @@
 """Render design files and describe their appearance at thumbnail resolution."""
 
 import io
-import math
 import struct
 import threading
 from pathlib import Path
@@ -19,11 +18,6 @@ SUFFIXES = frozenset({'.jpg', '.jpeg', '.png', '.tif', '.tiff', '.webp', '.gif',
 RENDER_LOCK = threading.Lock()  # Also serializes PDFium calls across threads.
 MAX_PSD_BYTES = 256 * 1024**2
 MAX_RASTER_PIXELS = 64_000_000
-
-_freq = np.arange(8)[:, None]
-_DCT = np.cos(np.pi / 32 * _freq * (np.arange(32) + 0.5))
-_DCT[0] /= math.sqrt(2)
-
 
 class ImageRenderError(ValueError):
     """An image cannot be rendered within the supported formats or limits."""
@@ -169,20 +163,6 @@ def _resize(image, ratio):
     resized = image.resize((WIDTH, height), Image.Resampling.LANCZOS)
     resized.info.clear()
     return resized
-
-
-def _pack(bits):
-    return np.packbits(bits).tobytes()
-
-
-def features(image):
-    gray = image.convert('L')
-    pixels = np.asarray(gray.resize((32, 32), Image.Resampling.LANCZOS), dtype=np.float64)
-    spectrum = (_DCT @ pixels @ _DCT.T).ravel()[1:]
-    median = np.median(spectrum)
-    gradient = np.asarray(gray.resize((9, 8), Image.Resampling.LANCZOS))
-    colors = image.resize((4, 4), Image.Resampling.BOX).tobytes()
-    return (_pack(spectrum > median + 0.01), _pack(gradient[:, 1:] > gradient[:, :-1]), colors)
 
 
 def png_bytes(image):

@@ -4,6 +4,7 @@ import io
 import os
 from base64 import b64encode
 from pathlib import Path
+from time import perf_counter
 
 from flask import Flask, jsonify, request, send_file
 
@@ -82,14 +83,10 @@ def create_app(config=None):
         payload = request.get_json(silent=True)
         if not isinstance(payload, dict):
             return error('扫描请求必须使用 JSON', 400)
-        folder = payload.get('folder')
-        if 'folder' in payload and not isinstance(folder, str):
-            return error('请输入有效的文件夹路径', 400)
-        try:
-            if not library.scan(manual=True, folder=folder):
-                return error('当前扫描正在进行，请稍后重试', 409)
-        except ValueError as exception:
-            return error(str(exception), 400)
+        if 'folder' in payload:
+            return error('图库路径由 Docker 项目配置管理', 400)
+        if not library.scan(manual=True):
+            return error('当前扫描正在进行，请稍后重试', 409)
         return jsonify(library.status()), 202
 
     @app.post('/api/search')
@@ -102,7 +99,9 @@ def create_app(config=None):
         except Exception as exception:
             app.logger.debug('Reference image failed to render: %s', exception)
             return error(render_error_message(exception), 422)
+        started = perf_counter()
         response = library.search(image)
+        response['elapsed_ms'] = max(1, round((perf_counter() - started) * 1000))
         response['preview'] = 'data:image/png;base64,' + b64encode(png_bytes(image)).decode('ascii')
         return jsonify(response)
 

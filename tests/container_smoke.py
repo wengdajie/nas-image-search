@@ -1,12 +1,12 @@
 """Exercise the API and Linux filesystem path inside the production image."""
 
 from io import BytesIO
-from pathlib import Path
 from os import name as os_name
+from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageOps
 
 from app import create_app
 
@@ -19,6 +19,7 @@ with TemporaryDirectory() as temp:
     image = Image.new('RGB', (200, 100), 'white')
     ImageDraw.Draw(image).rectangle((25, 10, 140, 85), fill='navy')
     image.save(folder / 'sample.tif')
+    Image.new('RGB', image.size, 'tomato').save(folder / 'distractor.png')
     image.save(folder / 'ignored.pdf')
     image.save(share / 'outside.png')
     try:
@@ -36,15 +37,23 @@ with TemporaryDirectory() as temp:
         while status['running'] and monotonic() < deadline:
             sleep(0.05)
             status = client.get('/api/status').get_json()
-        assert status['status'] == 'complete' and status['indexed'] == 1, status
-        item, = client.get('/api/gallery').get_json()['items']
-        assert item['name'] == 'sample.tif'
+        assert status['status'] == 'complete' and status['indexed'] == 2, status
+        items = client.get('/api/gallery').get_json()['items']
+        assert {item['name'] for item in items} == {'sample.tif', 'distractor.png'}
+        item = next(item for item in items if item['name'] == 'sample.tif')
         with Image.open(BytesIO(client.get(item['thumbnail']).data)) as thumb:
             assert thumb.size == (100, 50)
-        reference = BytesIO()
-        image.save(reference, 'PNG')
-        reference.seek(0)
-        response = client.post('/api/search', data={'image': (reference, 'reference.png')})
-        match, = response.get_json()['items']
-        assert match['name'] == item['name'] and match['score'] == 100
-        assert client.post('/api/scan', json={'folder': '..'}).status_code == 400
+        for variant in (image, ImageOps.mirror(image), ImageOps.expand(image, 19, 'white')):
+            reference = BytesIO()
+            variant.save(reference, 'PNG')
+            reference.seek(0)
+            response = client.post('/api/search', data={'image': (reference, 'reference.png')})
+            assert response.get_json()['items'][0]['name'] == item['name']
+        assert client.post('/api/scan', json={'folder': '.'}).status_code == 400
+        assert client.get('/api/status').get_json()['folder'] == 'test'
+
+    reconfigured = create_app(dict(LIBRARY_ROOT=share, DATA_DIR=base / 'data',
+                                   LIBRARY_SUBDIR='.', START_SCANNER=False))
+    with reconfigured.test_client() as client:
+        assert client.get('/api/status').get_json()['folder'] == '.'
+        assert client.get(item['thumbnail']).status_code == 404

@@ -26,11 +26,16 @@ jobs:
       - name: Check Compose and browser JavaScript
         run: |
           docker compose -f compose.nas.yaml config --quiet
+          NAS_LIBRARY_PATH=/tmp docker compose config --quiet
           node --check app/static/gallery.js
       - name: Build and smoke-test the container
         run: |
           docker buildx build --load --platform linux/amd64 --tag nas-gallery-smoke .
           docker run --rm --interactive --entrypoint python nas-gallery-smoke - < tests/container_smoke.py
+          container=$(docker run --detach --publish 127.0.0.1::8080 nas-gallery-smoke)
+          trap 'docker rm -f "$container" >/dev/null' EXIT
+          address=$(docker port "$container" 8080/tcp)
+          curl --silent --show-error --fail --retry 5 --retry-connrefused --retry-delay 1 "http://$address/healthz"
       - name: Publish AMD64 and ARM64 images
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}

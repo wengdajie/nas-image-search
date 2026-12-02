@@ -3,8 +3,9 @@
 const byId = id => document.getElementById(id);
 const results = document.querySelector(".results");
 const state = {
-  folder: null, page: 1, mode: "gallery", revision: 0, statusRequest: 0,
-  signature: "", scanMessage: "", loadingFolder: false, running: false, connected: false
+  folder: null, folderLabel: null, page: 1, mode: "gallery", revision: 0, statusRequest: 0,
+  signature: "", scanMessage: "", startingScan: false, running: false, connected: false,
+  searchRequest: null
 };
 
 async function api(url, options) {
@@ -24,10 +25,6 @@ function label(id, value) {
 function feedback(id, message, error = false) {
   label(id, message);
   byId(id).dataset.error = error;
-}
-
-function displayFolder(folder) {
-  return folder === "." ? "共享根目录" : folder;
 }
 
 function fullPath(folder, path) {
@@ -71,7 +68,7 @@ function element(tag, className, text) {
   return node;
 }
 
-function makeCard(item, folder) {
+function makeCard(item, folder, first) {
   const path = fullPath(folder, item.path);
   const card = element("li", "card");
   const figure = element("figure");
@@ -83,16 +80,17 @@ function makeCard(item, folder) {
   figure.append(image);
   const body = element("div", "card-body");
   const meta = element("div", "card-meta");
-  meta.append(element("span", "", item.format));
+  meta.append(element("span", "format", item.format));
   if (item.score !== undefined) {
+    if (first) card.classList.add("top-match");
     const score = element("span", "score", item.score.toFixed(1) + "%");
     score.setAttribute("aria-label", "相似度 " + score.textContent);
-    meta.append(score);
+    figure.append(score);
   }
   const name = element("p", "file-name", item.name);
   name.title = path;
   const footer = element("div", "card-footer");
-  const dir = element("span", "file-dir", path.slice(0, path.lastIndexOf("/") + 1) || "根目录");
+  const dir = element("span", "file-dir", item.path.slice(0, item.path.lastIndexOf("/") + 1) || "根目录");
   dir.title = path;
   const copy = element("button", "text-button copy", "复制路径");
   copy.type = "button";
@@ -105,14 +103,16 @@ function makeCard(item, folder) {
 }
 
 function render(payload, search) {
-  label("results-title", search ? "相似素材" : "图库");
-  label("results-summary", displayFolder(payload.folder) + " · " +
-    (search ? payload.items.length + " 个结果，按相似度排序" : payload.total + " 个素材"));
+  label("results-title", search ? "相似结果" : "全部素材");
+  label("results-summary", search
+    ? payload.items.length + " 个结果 · 按相似度排序 · 匹配 " + payload.elapsed_ms + " ms"
+    : payload.total + " 个已索引素材");
   byId("show-gallery").hidden = !search;
-  byId("grid").replaceChildren(...payload.items.map(item => makeCard(item, payload.folder)));
+  byId("grid").replaceChildren(...payload.items.map((item, index) => makeCard(item, payload.folder, index === 0)));
   byId("empty").hidden = payload.items.length !== 0;
-  label("empty", search ? "当前文件夹还没有可搜索的图片。" :
-    (state.running ? "正在建立索引，缩略图将在生成后显示。" : "当前文件夹还没有已索引的图片。"));
+  label("empty-title", state.running ? "正在建立索引" : "图库暂无可用素材");
+  label("empty-description", state.running ? "缩略图生成后会逐步显示。" :
+    "请确认 Docker 项目中设置的图库目录，或点击「扫描更新」。");
   byId("pager").hidden = search || payload.pages <= 1;
   byId("previous").disabled = payload.page <= 1;
   byId("next").disabled = payload.page >= payload.pages;
@@ -121,6 +121,7 @@ function render(payload, search) {
 }
 
 async function showGallery(page = 1) {
+  state.searchRequest?.abort();
   state.mode = "gallery";
   const revision = ++state.revision;
   try {
@@ -141,33 +142,34 @@ async function showGallery(page = 1) {
 }
 
 function resetReference() {
+  byId("reference-panel").hidden = true;
   byId("reference").hidden = true;
   byId("reference").removeAttribute("src");
-  byId("upload-mark").hidden = false;
-  label("reference-name", "拖入图片，或粘贴截图");
+  label("reference-name", "");
   feedback("search-feedback", "");
 }
 
 function scanControls() {
-  byId("load-folder").disabled = !state.connected || state.loadingFolder;
-  byId("rescan").disabled = byId("load-folder").disabled || state.running;
+  byId("rescan").disabled = !state.connected || state.startingScan || state.running;
 }
 
 function applyStatus(value) {
-  const changedFolder = value.folder !== state.folder;
-  const signature = [value.folder, value.status, value.checked, value.updated, value.indexed].join("|");
+  const changedFolder = value.folder !== state.folder || value.folder_label !== state.folderLabel;
+  const signature = [value.folder, value.status, value.updated, value.indexed, value.finished_at].join("|");
   if (changedFolder) {
     state.folder = value.folder;
+    state.folderLabel = value.folder_label;
     state.mode = "gallery";
     state.page = 1;
     state.revision++;
-    byId("folder").value = value.folder;
+    label("scope", value.folder_label);
+    byId("scope").title = "路径由 Docker 项目配置管理";
     byId("grid").replaceChildren();
     byId("pager").hidden = true;
     byId("empty").hidden = true;
     byId("show-gallery").hidden = true;
-    label("results-title", "图库");
-    label("results-summary", displayFolder(value.folder) + " · 正在载入素材");
+    label("results-title", "全部素材");
+    label("results-summary", "正在载入图库");
     results.setAttribute("aria-busy", "true");
     resetReference();
   }
@@ -194,7 +196,7 @@ function applyStatus(value) {
 }
 
 async function poll() {
-  if (state.loadingFolder) return;
+  if (state.startingScan) return;
   const id = ++state.statusRequest;
   try {
     const value = await api("/api/status");
@@ -208,27 +210,29 @@ async function poll() {
   }
 }
 
-async function startScan(payload) {
-  if (state.loadingFolder) return;
-  state.loadingFolder = true;
+async function startScan() {
+  if (state.startingScan) return;
+  state.startingScan = true;
   state.statusRequest++;
   scanControls();
   feedback("scan-feedback", "");
   try {
     const value = await api("/api/scan", { method: "POST",
-      headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
-    if (payload.folder !== undefined) byId("folder").value = value.folder;
+      headers: { "Content-Type": "application/json" }, body: "{}" });
     applyStatus(value);
   } catch (error) {
     feedback("scan-feedback", error.message, true);
   } finally {
-    state.loadingFolder = false;
+    state.startingScan = false;
     scanControls();
+    schedulePoll();
   }
 }
 
 async function search(file) {
   if (!file) return;
+  byId("reference-panel").hidden = false;
+  label("reference-name", file.name || "剪贴板图片");
   if (!state.connected) {
     feedback("search-feedback", "正在连接图库，请稍后重试", true);
     return;
@@ -238,16 +242,17 @@ async function search(file) {
     return;
   }
   const revision = ++state.revision;
+  state.searchRequest?.abort();
+  const controller = new AbortController();
+  state.searchRequest = controller;
   state.mode = "search";
   byId("reference").hidden = true;
-  byId("upload-mark").hidden = false;
-  label("reference-name", file.name || "剪贴板图片");
   feedback("search-feedback", "正在查找相似素材…");
   results.setAttribute("aria-busy", "true");
   const form = new FormData();
   form.set("image", file, file.name || "clipboard.png");
   try {
-    const payload = await api("/api/search", { method: "POST", body: form });
+    const payload = await api("/api/search", { method: "POST", body: form, signal: controller.signal });
     if (revision !== state.revision) return;
     if (payload.folder !== state.folder) {
       feedback("search-feedback", "扫描范围已切换，请重新选择参考图", true);
@@ -256,21 +261,18 @@ async function search(file) {
     }
     byId("reference").src = payload.preview;
     byId("reference").hidden = false;
-    byId("upload-mark").hidden = true;
-    feedback("search-feedback", "");
+    feedback("search-feedback", "参考图");
     render(payload, true);
   } catch (error) {
-    if (revision !== state.revision) return;
+    if (revision !== state.revision || error.name === "AbortError") return;
     feedback("search-feedback", error.message, true);
     showGallery(state.page);
+  } finally {
+    if (state.searchRequest === controller) state.searchRequest = null;
   }
 }
 
-byId("folder-form").addEventListener("submit", event => {
-  event.preventDefault();
-  startScan({ folder: byId("folder").value });
-});
-byId("rescan").addEventListener("click", () => startScan({}));
+byId("rescan").addEventListener("click", startScan);
 byId("previous").addEventListener("click", () => showGallery(state.page - 1));
 byId("next").addEventListener("click", () => showGallery(state.page + 1));
 byId("show-gallery").addEventListener("click", () => {
@@ -319,5 +321,14 @@ dropZone.addEventListener("drop", event => {
   search(event.dataTransfer.files[0]);
 });
 
-poll();
-setInterval(poll, 2000);
+let pollTimer;
+function schedulePoll(delay) {
+  clearTimeout(pollTimer);
+  pollTimer = setTimeout(async () => {
+    await poll();
+    schedulePoll();
+  }, delay ?? (document.hidden ? 25000 : state.running || !state.connected ? 2000 : 12000));
+}
+
+document.addEventListener("visibilitychange", () => schedulePoll(document.hidden ? 25000 : 0));
+schedulePoll(0);

@@ -2,7 +2,7 @@
 
 import errno
 import hashlib
-import heapq
+import io
 import logging
 import math
 import os
@@ -14,9 +14,10 @@ from pathlib import Path, PureWindowsPath
 from threading import Lock, Thread
 from time import monotonic, sleep
 
-import numpy as np
+from PIL import Image
 
-from .imaging import ImageRenderError, SUFFIXES, features, png_bytes, thumbnail
+from .imaging import ImageRenderError, SUFFIXES, png_bytes, thumbnail
+from .matching import SearchIndex, signatures
 
 
 LOG = logging.getLogger(__name__)
@@ -31,9 +32,7 @@ CREATE TABLE IF NOT EXISTS assets (
     mtime INTEGER NOT NULL,
     ctime INTEGER NOT NULL,
     size INTEGER NOT NULL,
-    phash BLOB,
-    dhash BLOB,
-    colors BLOB,
+    search_features BLOB,
     error TEXT
 );
 CREATE TABLE IF NOT EXISTS thumbnails (
@@ -44,13 +43,9 @@ CREATE INDEX IF NOT EXISTS assets_gallery ON assets(path COLLATE NOCASE) WHERE e
 '''
 
 UPSERT = '''
-INSERT OR REPLACE INTO assets(path, id, format, mtime, ctime, size, phash, dhash, colors, error)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+INSERT OR REPLACE INTO assets(path, id, format, mtime, ctime, size, search_features, error)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 '''
-
-
-class ScanSuperseded(Exception):
-    """The active folder changed before the scan completed."""
 
 
 def _linked(metadata):
@@ -72,9 +67,9 @@ def render_error_message(error):
     return '无法读取或生成缩略图，请检查文件格式及文件完整性'
 
 
-def _asset(row):
-    return {'path': row['path'], 'name': row['path'].rsplit('/', 1)[-1],
-            'format': row['format'], 'thumbnail': f'/api/thumb/{row["id"]}'}
+def _asset(path, identity, file_format):
+    return {'path': path, 'name': path.rsplit('/', 1)[-1],
+            'format': file_format, 'thumbnail': f'/api/thumb/{identity}'}
 
 
 class Library:
@@ -85,22 +80,31 @@ class Library:
             raise ValueError('图库与索引数据目录必须分开')
         data.mkdir(parents=True, exist_ok=True)
         self.db_path = data / 'gallery.sqlite3'
+        self.folder = self._normalize(default_folder)
+        mount_name = source_id.replace('\\', '/').rstrip('/').rsplit('/', 1)[-1]
+        self.folder_label = (mount_name or '共享根目录') if self.folder == '.' else self.folder
         self.interval = interval
         self.lock = Lock()
-        self.generation = 0
+        self.search_lock = Lock()
+        self.search_revision = 0
+        self.cached_revision = -1
+        self.search_index = None
         self.progress = dict(running=False, status='idle', checked=0, updated=0,
                              removed=0, finished_at=None, message='')
         scope_id = hashlib.sha256(os.fsencode(str(self.source) + '\n' + source_id)).hexdigest()
         with closing(self.connect()) as db:
             db.execute('PRAGMA journal_mode=WAL')
             db.executescript(SCHEMA)
-            row = db.execute("SELECT value FROM settings WHERE name='source'").fetchone()
-            if not row or row[0] != scope_id:
+            columns = {row['name'] for row in db.execute('PRAGMA table_info(assets)')}
+            if 'search_features' not in columns:
+                db.execute('ALTER TABLE assets ADD COLUMN search_features BLOB')
+            settings = dict(db.execute('SELECT name, value FROM settings'))
+            if settings.get('source') != scope_id or settings.get('folder') != self.folder:
                 with db:
                     db.execute('DELETE FROM assets')
                     db.execute('DELETE FROM settings')
                     db.executemany('INSERT INTO settings VALUES (?, ?)',
-                                   [('source', scope_id), ('folder', self._normalize(default_folder))])
+                                   [('source', scope_id), ('folder', self.folder)])
 
     def connect(self):
         db = sqlite3.connect(self.db_path, timeout=15)
@@ -118,9 +122,6 @@ class Library:
         if value.startswith('/') or '..' in parts or windows_alias:
             raise ValueError('请输入共享目录下的相对路径')
         return '/'.join(parts) or '.'
-
-    def _folder(self, db):
-        return db.execute("SELECT value FROM settings WHERE name='folder'").fetchone()[0]
 
     def _folder_path(self, folder):
         target = self.source
@@ -170,51 +171,31 @@ class Library:
             sleep(self.interval)
             self.scan()
 
-    def scan(self, *, manual=False, folder=None):
-        with self.lock, closing(self.connect()) as db:
-            current = self._folder(db)
-            changed = False
-            if folder is not None:
-                folder = self._normalize(folder)
-                try:
-                    self._folder_path(folder)
-                except OSError as error:
-                    raise ValueError('找不到该文件夹，或容器没有读取权限') from error
-                if folder != current:
-                    with db:
-                        db.execute('DELETE FROM assets')
-                        db.execute("UPDATE settings SET value=? WHERE name='folder'", (folder,))
-                    current = folder
-                    changed = True
-            if self.progress['running'] and not changed:
+    def scan(self, *, manual=False):
+        with self.lock:
+            if self.progress['running']:
                 return False
-            self.generation += 1
             self.progress.update(running=True, status='scanning', checked=0, updated=0,
                                  removed=0, finished_at=None, message='')
-            Thread(target=self._run_scan, args=(current, manual, self.generation), daemon=True,
+            Thread(target=self._run_scan, args=(manual,), daemon=True,
                    name='library-scan').start()
         return True
 
-    def _run_scan(self, folder, manual, generation):
+    def _run_scan(self, manual):
         try:
-            issue, removed = self._index(folder, manual, generation)
+            issue, removed = self._index(self.folder, manual)
+            self._upgrade_search_features()
+            self._current_search_index()
             state = dict(status='partial' if issue else 'complete', message=issue, removed=removed)
-        except ScanSuperseded:
-            return
         except Exception:
-            LOG.exception('Library scan failed for %r', folder)
+            LOG.exception('Library scan failed for %r', self.folder)
             state = dict(status='failed', message='扫描失败，请检查共享目录的挂载和读取权限')
         with self.lock:
-            if generation == self.generation:
-                self.progress.update(state, running=False, finished_at=datetime.now(timezone.utc).isoformat())
+            self.progress.update(state, running=False, finished_at=datetime.now(timezone.utc).isoformat())
 
-    def _index(self, folder, manual, generation):
+    def _index(self, folder, manual):
         root = self._folder_path(folder)
         incomplete = False
-
-        def check_active():
-            if generation != self.generation:
-                raise ScanSuperseded
 
         def on_walk_error(error):
             nonlocal incomplete
@@ -234,11 +215,12 @@ class Library:
             def flush():
                 nonlocal last_write
                 with self.lock:
-                    check_active()
                     with db:
                         db.executemany('INSERT INTO seen VALUES (?)', seen)
                         db.executemany(UPSERT, changes)
                         db.executemany('INSERT INTO thumbnails VALUES (?, ?)', previews)
+                    if changes:
+                        self.search_revision += 1
                     self.progress.update(checked=checked, updated=updated)
                 seen.clear()
                 changes.clear()
@@ -246,7 +228,6 @@ class Library:
                 last_write = monotonic()
 
             for directory, children, names in os.walk(root, onerror=on_walk_error):
-                check_active()
                 base = Path(directory)
                 for child in children[:]:
                     try:
@@ -257,7 +238,6 @@ class Library:
                         on_walk_error(error)
                         children.remove(child)
                 for name in names:
-                    check_active()
                     suffix = Path(name).suffix.lower()
                     if suffix not in SUFFIXES:
                         continue
@@ -299,10 +279,34 @@ class Library:
             flush()
             if incomplete:
                 return '部分目录或文件读取失败，暂时保留此前的索引记录', 0
-            with self.lock, db:
-                check_active()
-                removed = db.execute('DELETE FROM assets WHERE path NOT IN (SELECT path FROM seen)').rowcount
+            with self.lock:
+                with db:
+                    removed = db.execute('DELETE FROM assets WHERE path NOT IN (SELECT path FROM seen)').rowcount
+                if removed:
+                    self.search_revision += 1
         return '', removed
+
+    def _upgrade_search_features(self):
+        # Reuse the 100px previews when upgrading a volume from the original index.
+        with closing(self.connect()) as db:
+            last_id = ''
+            while batch := db.execute('''SELECT assets.id, thumbnails.image FROM assets
+                                          LEFT JOIN thumbnails USING (id)
+                                          WHERE assets.id > ? AND assets.error IS NULL
+                                            AND search_features IS NULL
+                                          ORDER BY assets.id LIMIT ?''', (last_id, BATCH)).fetchall():
+                last_id = batch[-1]['id']
+                updates = []
+                for identity, preview in batch:
+                    try:
+                        with Image.open(io.BytesIO(preview), formats=('PNG',)) as image:
+                            updates.append((signatures(image.convert('RGB')).tobytes(), None, identity))
+                    except (OSError, ValueError):
+                        updates.append((None, '缩略图缓存损坏，请扫描更新', identity))
+                with self.lock:
+                    with db:
+                        db.executemany('UPDATE assets SET search_features=?, error=? WHERE id=?', updates)
+                    self.search_revision += 1
 
     def _convert(self, folder, path, file_format, stamp):
         identity = repr((folder, path, stamp)).encode()
@@ -312,20 +316,21 @@ class Library:
                 return None
             try:
                 image = thumbnail(stream, path)
-                rendered = (*features(image), png_bytes(image), None)
+                rendered = (signatures(image).tobytes(), png_bytes(image), None)
             except Exception as error:
                 LOG.debug('Cannot render %r: %s', path, error)
-                rendered = (None, None, None, None, render_error_message(error))
+                rendered = (None, None, render_error_message(error))
             if _stamp(os.fstat(stream.fileno())) != stamp:
                 return None
-        phash, dhash, colors, preview, error = rendered
-        return (*row, phash, dhash, colors, error), preview
+        descriptor, preview, error = rendered
+        return (*row, descriptor, error), preview
 
     def status(self):
         with self.lock, closing(self.connect()) as db:
             db.execute('BEGIN')
             total, failed = db.execute('SELECT COUNT(*), COUNT(error) FROM assets').fetchone()
-            return dict(self.progress, folder=self._folder(db), indexed=total-failed, failed=failed,
+            return dict(self.progress, folder=self.folder, folder_label=self.folder_label,
+                        indexed=total-failed, failed=failed,
                         interval=self.interval)
 
     def errors(self):
@@ -340,35 +345,27 @@ class Library:
             rows = db.execute('''SELECT path, id, format FROM assets WHERE error IS NULL
                                  ORDER BY path COLLATE NOCASE, path LIMIT ? OFFSET ?''',
                               (size, (page - 1) * size))
-            return dict(items=[_asset(row) for row in rows], total=total, page=page,
-                        pages=max(1, math.ceil(total / size)), folder=self._folder(db))
+            return dict(items=[_asset(*row) for row in rows], total=total, page=page,
+                        pages=max(1, math.ceil(total / size)), folder=self.folder)
 
     def thumb(self, identity):
         with closing(self.connect()) as db:
             row = db.execute('SELECT image FROM thumbnails WHERE id=?', (identity,)).fetchone()
             return row[0] if row else None
 
+    def _current_search_index(self):
+        with self.search_lock:
+            revision = self.search_revision
+            if self.cached_revision != revision:
+                with closing(self.connect()) as db:
+                    rows = db.execute('''SELECT path, id, format, search_features FROM assets
+                                         WHERE error IS NULL AND search_features IS NOT NULL
+                                         ORDER BY path''')
+                    self.search_index = SearchIndex(rows)
+                self.cached_revision = revision
+            return self.search_index
+
     def search(self, query, limit=60):
-        phash, dhash, colors = features(query)
-        phash = int.from_bytes(phash)
-        dhash = int.from_bytes(dhash)
-        colors = np.frombuffer(colors, dtype=np.uint8).astype(np.int16)
-
-        def ranked(cursor):
-            # Read feature records in batches. No thumbnail or NAS original is opened here.
-            while rows := cursor.fetchmany(1024):
-                canvas = np.frombuffer(b''.join(row['colors'] for row in rows), dtype=np.uint8)
-                color_distance = np.abs(canvas.reshape(-1, 48) - colors).mean(axis=1) / 255
-                for row, color in zip(rows, color_distance):
-                    shape = (phash ^ int.from_bytes(row['phash'])).bit_count() / 63
-                    edges = (dhash ^ int.from_bytes(row['dhash'])).bit_count() / 64
-                    distance = 0.47 * shape + 0.23 * edges + 0.30 * color
-                    yield distance, row['path'], row
-
-        with closing(self.connect()) as db:
-            db.execute('BEGIN')
-            cursor = db.execute('SELECT path, id, format, phash, dhash, colors FROM assets WHERE error IS NULL')
-            matches = heapq.nsmallest(limit, ranked(cursor))
-            items = [dict(_asset(row), score=round(100 * (1 - distance), 1))
-                     for distance, _, row in matches]
-            return dict(items=items, folder=self._folder(db))
+        ranked = self._current_search_index().search(query, limit)
+        return dict(items=[dict(_asset(*asset), score=score) for asset, score in ranked],
+                    folder=self.folder)

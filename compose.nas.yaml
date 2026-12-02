@@ -1,6 +1,6 @@
 name: nas-image-search
 
-# 将 /volume1/design 改成 NAS 主机上的图库绝对路径，或设置同名环境变量。
+# 在项目中填写 NAS 图库绝对路径，或设置同名环境变量。
 x-library-path: &library-path "${NAS_LIBRARY_PATH:-/volume1/design}"
 
 services:
@@ -9,7 +9,7 @@ services:
     pull_policy: always
     restart: unless-stopped
     ports:
-      - "${NAS_GALLERY_BIND:-0.0.0.0}:${NAS_GALLERY_PORT:-8080}:8080"
+      - "${NAS_GALLERY_BIND:-0.0.0.0}:${NAS_GALLERY_PORT:-5566}:8080"
     environment:
       LIBRARY_SUBDIR: "${NAS_LIBRARY_SUBDIR:-.}"
       LIBRARY_SOURCE_ID: *library-path

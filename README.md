@@ -6,7 +6,7 @@
 
 GitHub Actions 在推送到 `main` 后构建并发布 `linux/amd64` 和 `linux/arm64` 镜像。测试用的 [compose.nas.yaml](compose.nas.yaml) 可以单独复制到 NAS，使用 `ghcr.io/wengdajie/nas-image-search:latest`。
 
-1. 修改 YAML 开头的 `/volume1/design` 为 NAS 上的实际图库目录。默认使用主机的 8080 端口，可通过 `NAS_GALLERY_PORT` 更改。
+1. 修改 YAML 开头的 `/volume1/design` 为 NAS 上的实际图库目录，或在 Docker 项目的环境变量中设置 `NAS_LIBRARY_PATH`。如果只扫描该目录内的某个子目录，可以设置 `NAS_LIBRARY_SUBDIR`，例如 `品牌素材/新品`。默认端口为 `5566`，可通过 `NAS_GALLERY_PORT` 更改。
 2. 镜像使用私有的 GitHub Container Registry。首次拉取前，在 NAS 上运行 `docker login ghcr.io -u wengdajie`，在密码提示处输入有 `read:packages` 权限的 GitHub classic PAT。也可以在 NAS 容器管理界面中添加该注册表的凭据。
 3. 在 YAML 所在目录执行以下命令。首次启动和手动更新使用同一条命令。
 
@@ -14,7 +14,7 @@ GitHub Actions 在推送到 `main` 后构建并发布 `linux/amd64` 和 `linux/a
    docker compose -f compose.nas.yaml up -d --pull always
    ```
 
-访问 `http://NAS的IP:8080`。更新会沿用 `gallery_data` 命名卷和此前选择的图库文件夹。使用带 `sha-` 前缀的构建标签可以固定测试版本。
+访问 `http://NAS的IP:5566`。更新会沿用 `gallery_data` 命名卷。使用旧版 YAML 的项目需要换成新版 YAML，再拉取镜像。如果此前在网页里选择了子目录，将该值填入 Docker 项目的 `NAS_LIBRARY_SUBDIR`。使用带 `sha-` 前缀的构建标签可以固定测试版本。
 
 ## 从源码部署
 
@@ -27,9 +27,9 @@ GitHub Actions 在推送到 `main` 后构建并发布 `linux/amd64` 和 `linux/a
    docker compose ps
    ```
 
-4. 在浏览器访问 `http://NAS的IP:8080`。容器使用 UID/GID `10001`，需要共享目录的读取和目录遍历权限。服务默认监听局域网并使用共享的图库设置。设置 `NAS_GALLERY_BIND=127.0.0.1` 可限制为本机访问。
+4. 在浏览器访问 `http://NAS的IP:5566`。容器使用 UID/GID `10001`，需要共享目录的读取和目录遍历权限。设置 `NAS_GALLERY_BIND=127.0.0.1` 可限制为本机访问。
 
-首次启动会扫描 `NAS_LIBRARY_SUBDIR`。网页中可输入 `品牌素材/新品` 一类的子路径，点「载入文件夹」切换，扫描过程中也可以切换。索引范围会自动保存，切换后旧范围的索引和缩略图会被移除。将 `NAS_LIBRARY_SUBDIR` 用作首次初始化设置即可，后续可在网页切换。若只希望容器访问某一个目录，可直接将该目录挂载为 `NAS_LIBRARY_PATH`。
+扫描范围由 Docker 项目配置决定。网页显示当前目录、素材数量和扫描状态。修改 `NAS_LIBRARY_PATH` 或 `NAS_LIBRARY_SUBDIR` 后重新部署项目，容器会按新范围建立索引。若希望将文件系统读取范围限制在某个子目录，直接把该目录作为 `NAS_LIBRARY_PATH`。
 
 ## 格式与搜索
 
@@ -42,7 +42,9 @@ GitHub Actions 在推送到 `main` 后构建并发布 `linux/amd64` 和 `linux/a
 
 扫描只处理上述扩展名，跳过 PDF 文档、Office 文档、压缩包和符号链接。缩略图为等比例、固定宽度 **100 像素**的 PNG，小图也会缩放到 100 像素。透明区域使用白底，普通栅格图读取上限为 6400 万像素。
 
-搜索通过画面结构、边缘和颜色布局排序，最多返回 60 项，适合找近似图、不同尺寸的同一张图和同款设计稿。大幅裁切、旋转或只保留一小块的截图可能降低匹配度。参考图通过浏览器发送到本机服务，结果返回后只保留页面上的预览。
+搜索会比较整体和多个裁切区域的画面结构、横纵边缘、颜色布局和长宽比，同时考虑边框和镜像。搜索索引载入内存后，先按图像结构和颜色筛选，再比较颜色布局与长宽比，最多返回 60 张相似素材。页面上的耗时表示索引查询和排名的耗时。大幅旋转或极小范围的裁切可能降低匹配度。
+
+旧数据卷会使用现有的 100 像素缩略图生成新版搜索特征。升级期间，图库仍能显示已缓存的缩略图，搜索结果会随索引完成逐步补齐。参考图由本机服务临时处理，结果页面显示其缩略图。
 
 ## 增量更新
 
