@@ -26,19 +26,30 @@ jobs:
           GH_API_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           python - <<'PY'
-          import base64, importlib.util, json, os, time
+          import base64, importlib.util, json, os, subprocess, time
           from urllib.error import HTTPError
           from urllib.request import Request, urlopen
 
           spec = importlib.util.spec_from_file_location('public_feed', 'app/pinterest_public.py')
           feed = importlib.util.module_from_spec(spec)
           spec.loader.exec_module(feed)
+          source = 'pinterest'
           try:
               items = feed.fetch_feed()
-          except (OSError, ValueError) as exc:
-              print(f'::warning::Pinterest public preview unavailable ({type(exc).__name__}); previous data retained')
-              raise SystemExit(0)
-          data = json.dumps(dict(items=items, updated=int(time.time())),ensure_ascii=False).encode()
+          except (OSError, ValueError):
+              try:
+                  html = subprocess.check_output(['google-chrome','--headless','--no-sandbox',
+                      '--disable-dev-shm-usage','--disable-gpu','--virtual-time-budget=12000',
+                      '--dump-dom',feed.TRENDS_URL],stderr=subprocess.DEVNULL,timeout=40)
+                  items = feed.parse_trends(html.decode('utf8',errors='replace'))
+              except (OSError,ValueError,subprocess.SubprocessError):
+                  source = 'google'
+                  try:
+                      items = feed.google_feed()
+                  except (OSError,ValueError) as exc:
+                      print(f'::warning::No public design feeds available ({type(exc).__name__}); previous data retained')
+                      raise SystemExit(0)
+          data = json.dumps(dict(items=items,updated=int(time.time()),source=source),ensure_ascii=False).encode()
           branch = 'pinterest-data'
           base = os.environ['GITHUB_API_URL'] + '/repos/' + os.environ['GITHUB_REPOSITORY']
           headers = {'Authorization':'Bearer '+os.environ['GH_API_TOKEN'],
@@ -64,5 +75,5 @@ jobs:
               if exc.code != 404:
                   raise
           api('/contents/latest.json','PUT',payload)
-          print(f'Published {len(items)} public trends')
+          print(f'Published {len(items)} public trends from {source}')
           PY

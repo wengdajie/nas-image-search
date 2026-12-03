@@ -27,17 +27,24 @@ def mirror_feed():
             isinstance(item,dict) and isinstance(item.get('name'),str) and 1 <= len(item['name']) <= 120
             and isinstance(item.get('weekly'),str) and len(item['weekly']) <= 20 for item in items):
         raise ValueError('Bad public trend items')
-    return items,data['updated']
+    source = data.get('source','pinterest')
+    if source not in ('pinterest','google'):
+        raise ValueError('Unknown mirrored source')
+    return items,data['updated'],source
 
 
 def bind_markets(app, library):
-    with closing(library.connect()) as db:
+    with closing(library.connect()) as db, db:
         db.executescript("""
             CREATE TABLE IF NOT EXISTS public_trends (
                 id INTEGER PRIMARY KEY, hours INTEGER NOT NULL, enabled INTEGER NOT NULL,
                 items TEXT NOT NULL, updated INTEGER, attempted INTEGER NOT NULL, error TEXT, revision INTEGER NOT NULL);
-            INSERT OR IGNORE INTO public_trends VALUES (1,24,1,'[]',NULL,0,'',0);
+            INSERT OR IGNORE INTO public_trends(id,hours,enabled,items,updated,attempted,error,revision) VALUES (1,24,1,'[]',NULL,0,'',0);
         """)
+        db.execute('BEGIN IMMEDIATE')
+        columns = {row['name'] for row in db.execute('PRAGMA table_info(public_trends)')}
+        if 'source' not in columns:
+            db.execute("ALTER TABLE public_trends ADD COLUMN source TEXT NOT NULL DEFAULT 'pinterest'")
     wake = Event()
     gate = Lock()
 
@@ -54,20 +61,22 @@ def bind_markets(app, library):
             items = None
             error = ''
             updated = None
+            source = None
             try:
                 items = json.dumps(fetch_feed(), ensure_ascii=False)
                 updated = int(time())
+                source = 'pinterest'
             except PUBLIC_FAILURES:
                 try:
-                    published, updated = mirror_feed()
+                    published, updated, source = mirror_feed()
                     items = json.dumps(published,ensure_ascii=False)
                 except PUBLIC_FAILURES:
                     error = '暂时无法刷新 Pinterest 公开趋势。'
             now = int(time())
             with closing(library.connect()) as db, db:
                 db.execute("""UPDATE public_trends SET items=COALESCE(?,items), updated=COALESCE(?,updated),
-                              attempted=?, error=? WHERE id=1 AND revision=?""",
-                           (items, updated, now, error, cfg['revision']))
+                              attempted=?, error=?, source=COALESCE(?,source) WHERE id=1 AND revision=?""",
+                           (items, updated, now, error, source, cfg['revision']))
 
     def worker():
         while True:
@@ -86,7 +95,7 @@ def bind_markets(app, library):
     def market():
         cfg = config()
         return jsonify(items=json.loads(cfg['items']), updated=cfg['updated'], error=cfg['error'],
-                       enabled=bool(cfg['enabled']), url=TRENDS_URL)
+                       enabled=bool(cfg['enabled']), url=TRENDS_URL, source=cfg['source'])
 
     @app.route('/api/admin/market', methods=['GET', 'POST'])
     def market_settings():

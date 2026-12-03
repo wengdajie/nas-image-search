@@ -56,6 +56,7 @@ async function loadMarket() {
   try {
     const data = await api("/api/market");
     if (ticket !== marketTicket) return;
+    label("trend-title", data.source === "google" && data.items.length ? "Google Trends 主题线索" : "Pinterest 流行趋势");
     const updated = data.updated ? new Date(data.updated * 1000).toLocaleString("zh-CN") + " 更新" : "";
     const annual = [
       {name:"冰川蓝", query:"Cool Blue glacier aesthetic"},
