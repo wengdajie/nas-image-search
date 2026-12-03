@@ -318,6 +318,8 @@ class Library:
 
             for directory, children, names in os.walk(root, onerror=on_walk_error):
                 base = Path(directory)
+                # Synology stores generated previews and deleted originals here.
+                children[:] = [child for child in children if child not in ('@eaDir', '#recycle')]
                 for child in children[:]:
                     try:
                         metadata = (base / child).lstat()
@@ -407,14 +409,16 @@ class Library:
 
     def _sync_thumbnail_files(self):
         with closing(self.connect()) as db:
-            active = {row[0] for row in db.execute('SELECT id FROM thumbnails')}
+            missing = {row[0] for row in db.execute('SELECT id FROM thumbnails')}
             for path in self.thumbnails.glob('*.png'):
-                if (len(path.stem) == 64 and all(c in '0123456789abcdef' for c in path.stem)
-                        and path.stem not in active):
+                if path.stem in missing and path.is_file():
+                    missing.remove(path.stem)
+                elif len(path.stem) == 64 and all(c in '0123456789abcdef' for c in path.stem) and path.is_file():
                     path.unlink(missing_ok=True)
-            for identity, png in db.execute('SELECT id, image FROM thumbnails'):
-                if not (self.thumbnails / (identity + '.png')).is_file():
-                    self._save_thumbnail(identity, png)
+            for identity in missing:
+                row = db.execute('SELECT image FROM thumbnails WHERE id=?', (identity,)).fetchone()
+                if row:
+                    self._save_thumbnail(identity, row[0])
 
     def _upgrade_search_features(self):
         # Reuse the 100px previews when upgrading a volume from the original index.
@@ -507,12 +511,14 @@ class Library:
 
     def thumb(self, identity):
         with closing(self.connect()) as db:
-            row = db.execute('SELECT image FROM thumbnails WHERE id=?', (identity,)).fetchone()
-            if row and self.thumbnails:
+            if self.thumbnails:
+                if not db.execute('SELECT 1 FROM thumbnails WHERE id=?', (identity,)).fetchone():
+                    return None
                 try:
                     return (self.thumbnails / (identity + '.png')).read_bytes()
                 except FileNotFoundError:
                     pass
+            row = db.execute('SELECT image FROM thumbnails WHERE id=?', (identity,)).fetchone()
             return row[0] if row else None
 
     def _current_search_index(self):

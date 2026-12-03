@@ -30,14 +30,8 @@ services:
       - type: bind
         source: ./thumbnails
         target: /thumbnails
-      - type: volume
-        source: gallery_data
-        target: /previous-data
-        read_only: true
     healthcheck:
       test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8080/healthz',timeout=3).close()"]
       interval: 30s
       timeout: 5s
       retries: 3
-volumes:
-  gallery_data:

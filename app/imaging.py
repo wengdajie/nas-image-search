@@ -175,6 +175,12 @@ def search_images(stream, filename):
         return _thumbnail(prepared, ratio), _bounded(prepared, ratio, ANALYSIS_SIDE)
 
 
+def analysis_image(stream, filename):
+    with RENDER_LOCK:
+        image, ratio, _ = _decode(stream, filename, ANALYSIS_SIDE)
+        return _bounded(_srgb(image), ratio, ANALYSIS_SIDE)
+
+
 def export_image(stream, filename, side, *, alpha):
     with RENDER_LOCK:
         image, ratio, source = _decode(stream, filename, side)

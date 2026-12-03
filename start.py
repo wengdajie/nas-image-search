@@ -64,5 +64,8 @@ if __name__ == '__main__':
     for directory in (DATA, THUMBNAILS):
         if not os.access(directory, os.R_OK | os.W_OK | os.X_OK):
             raise PermissionError(f'UID {GALLERY_ID} needs read, write and traverse access to {directory}')
-    migrate_data()
+    if PREVIOUS.is_dir():
+        migrate_data()
+    print(f"Gallery {os.environ.get('GALLERY_VERSION', 'dev')} starting as UID {os.getuid()}, "
+          f"groups {os.getgroups()}, data {DATA}, thumbnails {THUMBNAILS}", flush=True)
     os.execvp(sys.argv[1], sys.argv[1:])

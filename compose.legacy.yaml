@@ -1,0 +1,10 @@
+# 仅在需要从旧版 gallery_data 卷恢复索引时，与主 Compose 文件一起使用。
+services:
+  gallery:
+    volumes:
+      - type: volume
+        source: gallery_data
+        target: /previous-data
+        read_only: true
+volumes:
+  gallery_data:

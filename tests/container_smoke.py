@@ -32,6 +32,9 @@ with TemporaryDirectory() as temp:
     image.save(folder / 'sample.tif')
     Image.new('RGB', image.size, 'tomato').save(folder / 'distractor.png')
     image.save(folder / 'ignored.pdf')
+    for hidden in ('@eaDir', '#recycle'):
+        (folder / hidden).mkdir()
+        image.save(folder / hidden / 'ignored.png')
     image.save(share / 'outside.png')
     try:
         (folder / 'linked.png').symlink_to(share / 'outside.png')

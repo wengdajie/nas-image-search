@@ -2,36 +2,29 @@
 
 一个在 NAS 或局域网主机上运行的 Docker 图库。支持以图搜图、中文自然语言搜索、原件下载和批量文件管理。
 
-## NAS 在线部署和更新
+## 群晖 Container Manager 全新部署
 
-GitHub Actions 在推送到 `main` 后构建并发布 `linux/amd64` 和 `linux/arm64` 镜像。测试用的 [compose.nas.yaml](compose.nas.yaml) 可以单独复制到 NAS，使用 `ghcr.io/wengdajie/nas-image-search:latest`。
-
-1. 修改 YAML 开头的 `/volume1/design` 为 NAS 上的实际图库目录，或在 Docker 项目的环境变量中设置 `NAS_LIBRARY_PATH`。如果只扫描该目录内的某个子目录，可以设置 `NAS_LIBRARY_SUBDIR`，例如 `品牌素材/新品`。默认映射为 `6666`，可通过 `NAS_GALLERY_PORT` 更改。浏览器入口默认使用 `6680`，可通过 `NAS_BROWSER_PORT` 更改。
-2. 镜像可从 GitHub Container Registry 匿名拉取。在 YAML 所在目录先拉取镜像，成功后再更新容器。只想启动已缓存的镜像时，可单独执行第二条命令。
+1. 在 File Station 中选择项目存放位置，例如 `/volume1/docker/nas-gallery-new`。新建一个空目录，并在其中创建 `data` 和 `thumbnails`。Docker Compose 也能自动创建这两个目录。原图库使用另一个现有目录，安装包和项目数据都放在原图库之外。
+2. 下载[完整 NAS YAML](compose.nas.yaml) 到项目目录，可命名为 `compose.nas.yaml`。修改顶部的 `/volume1/design` 为真实的图库绝对路径。只扫描其中一个子目录时，可设置 `NAS_LIBRARY_SUBDIR`。群晖用上传 YAML 或粘贴内容的方式均可。
+3. 配置读取权限。容器用 UID/GID `10001` 运行。已有图库读者组时使用该组，否则在「控制面板 → 用户与群组」创建本地组，例如 `gallery-readers`。在原图库「属性 → 权限」授予该组读取文件、列出目录和遍历目录权限，应用到文件夹、子文件夹和文件。在群晖终端执行 `getent group gallery-readers`，第三列是数字 GID；也可以查看 `/etc/group` 中该组的记录。在 YAML 的 `group_add` 中填写该数字，或设置 `NAS_LIBRARY_GID`。已有属于 UID/GID 10001 的读取权限时保留默认值。空的项目数据目录会在首次启动时初始化；复用有内容的目录时，UID 10001 需要有读写和遍历权限。
+4. 如需使用设置、样机模板和文件管理，在项目环境变量或同目录的 `.env` 中设置 `NAS_FILE_MANAGER_PASSWORD`，至少 12 个字符。也可直接填写 YAML 的 `FILE_PASSWORD`。默认 `NAS_LIBRARY_READ_ONLY=true`，支持索引、检索、设置、下载和转换。需要上传或移动原件时，在项目环境中设置 `NAS_LIBRARY_READ_ONLY=false`，并授予图库组相应写入权限。
+5. 在「Container Manager → 项目 → 新增」中选择刚建的项目路径，导入 YAML，创建并启动。若改用终端，则进入项目目录后执行下面两行。GUI 和终端任选一种，使用同一个项目名管理后续更新。
 
    ```sh
    docker compose -f compose.nas.yaml pull gallery &&
    docker compose -f compose.nas.yaml up -d --pull never
    ```
 
-访问 `http://NAS的IP:6680`。常见浏览器会拦截 HTTP 的 `6666` 端口，`6666` 可用于命令行或群晖反向代理。旧项目如果设置了 `NAS_GALLERY_PORT=5566`，需要同步更新该变量。旧版 `gallery_data` 命名卷以只读方式挂载，首次启动会迁移现有索引和模型。使用旧版 YAML 的项目需要换成新版 YAML，再拉取镜像。如果此前在网页里选择了子目录，将该值填入 Docker 项目的 `NAS_LIBRARY_SUBDIR`。将 `NAS_GALLERY_IMAGE` 设置为包含 `sha-` 标签的完整镜像名可固定测试版本。
+6. 在浏览器打开 `http://NAS的IP:6680`。默认另有 `6666` 供命令行或反向代理访问，浏览器通常拦截直接访问该端口。点击「扫描更新」，或等待首次自动扫描。在 `/api/status` 查看 `version`、`indexed`、`scan_failures` 和 `semantic`。成功索引一个文件后，项目应有 `data/gallery.sqlite3` 和 `thumbnails/*.png`。用一张已知图片测试「找原稿」；模型下载和语义索引就绪后再测试中文搜索。在「设置」登录后可配置尺寸分类与样机。
 
-遇到 `unexpected EOF` 时，保留正在运行的容器和数据卷，然后重试拉取。如果连续在同一个层中断，检查 NAS 到 GHCR 的网络和容器存储空间。如果端口已占用，修改对应的 `NAS_GALLERY_PORT` 或 `NAS_BROWSER_PORT` 再重建容器。
+### 更新、恢复和排错
 
-默认挂载为只读，支持启用自然语言搜索。要使用文件管理，可在 Docker 项目环境变量或 YAML 同目录的 `.env` 中设置：
-
-```dotenv
-NAS_FILE_MANAGER_PASSWORD='请换成你自己的至少12字符的随机密码'
-NAS_LIBRARY_READ_ONLY=false
-```
-
-设置密码后可浏览、下载和转换文件。将 `NAS_LIBRARY_READ_ONLY` 保持为 `true` 时仍可使用这些操作。切换为 `false` 后，需给容器 UID/GID `10001` 授予图库目录写入和遍历权限，才能上传、移动、重命名或创建文件夹。
-
-如果旧版在迁移时持续重启并报 `unable to open database file`，先拉取新版镜像，再重建原项目。新版会在 `data/` 内重放旧索引已提交的 SQLite 日志，迁移完成后才启用新索引。
-
-### 群晖提示读取权限不足
-
-容器以 UID/GID 10001 运行。如果扫描提示 `Permission denied: '/library'`，在 DSM 创建图库专用本地组，通过 File Station 的「属性 → 权限」授予该组对实际图库目录及其子项的读取和遍历权限。用 NAS 终端执行 `getent group 组名` 查询 GID，将输出中第三列的数字填入项目环境变量 `NAS_LIBRARY_GID`，重建容器。服务会把该 GID 加为补充组，图库可保持只读挂载。
+- **更新**：使用 `latest` 时先拉取，再重建；仅重启旧容器会继续使用它原来的镜像。如要固定版本，将 YAML 的 `image` 改为包含 `sha-…` 标签的完整镜像名。固定版本更新时需要更换标签。沿用同一个项目目录即可复用索引、模型、模板和缩略图。
+- **全新建库**：默认 Compose 只挂载原图库、项目的 `data/`、`thumbnails/`。项目目录已有数据库时会继续使用；想从零测试可以另选空项目目录。备份已投入使用的项目时，先停止图库，再复制这两个数据目录及项目配置。
+- **恢复历史命名卷**：需要导入旧版 `gallery_data` 时，可另外下载 [compose.legacy.yaml](compose.legacy.yaml) 到同一目录。先停止旧服务，在原项目名下运行 `docker compose -f compose.nas.yaml -f compose.legacy.yaml up -d`。旧卷以只读方式挂载到 `/previous-data`，在 `data/gallery.sqlite3` 尚不存在时迁移数据库。更换过项目名时，在附加 YAML 的 `volumes.gallery_data.name` 填写实际旧卷名。
+- **下载出现 unexpected EOF**：重新拉取同一镜像，成功后再启动。连续失败时检查 NAS 的容器存储剩余空间和到 GHCR 的连接。
+- **端口占用**：调整 `NAS_BROWSER_PORT` 或 `NAS_GALLERY_PORT` 后重新部署。打开网页时使用对应的浏览器端口。
+- **启动后索引为零**：先看 `/api/status` 和「查看扫描问题」。遇到 `Permission denied: /library` 时核对实际挂载路径、目录 ACL 和 `NAS_LIBRARY_GID`。模型准备期间仍可使用「找原稿」。日志中若出现 `previous.backup(destination)`，请核对容器实际镜像版本并重新拉取、重建。
 
 ## 从源码部署
 
@@ -57,7 +50,7 @@ NAS_LIBRARY_READ_ONLY=false
 | TIF、TIFF | 取第一页。 |
 | JPG、JPEG、PNG、WebP、GIF、BMP、ICO | 取首帧或默认图像。 |
 
-扫描只处理上述扩展名，跳过 PDF 文档、Office 文档、压缩包和符号链接。缩略图为等比例、固定宽度 **100 像素**的 PNG，小图也会缩放到 100 像素。透明区域使用白底，普通栅格图读取上限为 6400 万像素。
+扫描自动跳过群晖的 `@eaDir` 和 `#recycle` 子目录，只处理上述扩展名，跳过 PDF 文档、Office 文档、压缩包和符号链接。缩略图为等比例、固定宽度 **100 像素**的 PNG，小图也会缩放到 100 像素。透明区域使用白底，普通栅格图读取上限为 6400 万像素。
 
 ### 以图搜图
 

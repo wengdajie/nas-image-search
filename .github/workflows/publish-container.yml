@@ -27,6 +27,9 @@ jobs:
         run: |
           docker compose -f compose.nas.yaml config --quiet
           NAS_LIBRARY_PATH=/tmp docker compose config --quiet
+          docker compose -f compose.nas.yaml -f compose.legacy.yaml config --quiet
+          docker compose -f compose.nas.yaml config --format json |
+            jq -e '[.services.gallery.volumes[].target] | sort == ["/data", "/library", "/thumbnails"]'
           docker compose -f compose.nas.yaml config --format json |
             jq -e '[.services.gallery.ports[].published | tonumber] | sort == [6666, 6680]'
           NAS_LIBRARY_READ_ONLY=false docker compose -f compose.nas.yaml config --format json |
@@ -77,6 +80,42 @@ jobs:
           docker exec --user 10001:10001 "$container" python -c \
             "import sqlite3; assert sqlite3.connect('/data/gallery.sqlite3').execute('SELECT value FROM migration_check').fetchone() == ('committed WAL',)"
           test ! -e "$storage/previous-data/gallery.sqlite3-shm"
+      - name: Test a clean NAS Compose project and restart
+        run: |
+          project=$(mktemp -d)
+          cp compose.nas.yaml "$project/compose.yaml"
+          mkdir "$project/library"
+          export NAS_LIBRARY_PATH="$project/library" NAS_GALLERY_IMAGE=nas-gallery-smoke
+          export NAS_GALLERY_PORT=16666 NAS_BROWSER_PORT=16680 NAS_GALLERY_BIND=127.0.0.1
+          export NAS_SEMANTIC_SEARCH=0 NAS_LIBRARY_GID=12001
+          cd "$project"
+          docker run --rm -i --user 0:0 --volume "$NAS_LIBRARY_PATH:/seed" --entrypoint python nas-gallery-smoke - <<'PY'
+          import os
+          from PIL import Image
+          Image.new('RGB', (240, 180), 'navy').save('/seed/check.png')
+          os.chown('/seed', 0, 12001)
+          os.chmod('/seed', 0o750)
+          os.chown('/seed/check.png', 0, 12001)
+          os.chmod('/seed/check.png', 0o640)
+          PY
+          trap 'docker compose down' EXIT
+          docker compose up -d --pull never
+          check_gallery() {
+            for retry in {1..30}; do
+              if curl -fsS http://127.0.0.1:16680/api/status 2>/dev/null |
+                jq -e '.status == "complete" and .indexed == 1 and .scan_failures == 0' >/dev/null; then
+                return 0
+              fi
+              sleep 1
+            done
+            docker compose logs --tail 30
+            return 1
+          }
+          check_gallery
+          docker compose exec -T --user 10001:10001 gallery python -c \
+            "from pathlib import Path; from PIL import Image; assert Path('/data/gallery.sqlite3').is_file(); assert Image.open(next(Path('/thumbnails').glob('*.png'))).width == 100"
+          docker compose restart gallery
+          check_gallery
       - name: Publish AMD64 and ARM64 images
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}

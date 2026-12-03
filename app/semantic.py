@@ -14,7 +14,7 @@ from urllib.request import Request, urlopen
 import numpy as np
 from PIL import Image
 
-from .imaging import search_images
+from .imaging import analysis_image
 from .library import _asset
 
 
@@ -185,7 +185,7 @@ class SemanticSearch:
                 try:
                     relative = str(Path(self.library.folder) / path)
                     with self.library._open_file(relative) as stream:
-                        _, image = search_images(stream, path)
+                        image = analysis_image(stream, path)
                     vector = self.model.image(image).astype('<f2').tobytes()
                 except (OSError, ValueError, RuntimeError):
                     LOG.debug('Semantic indexing failed for %r', path, exc_info=True)
