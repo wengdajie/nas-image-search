@@ -2,6 +2,7 @@
 
 import io
 import os
+import json
 from base64 import b64encode
 from pathlib import Path
 from time import perf_counter
@@ -9,7 +10,7 @@ from time import perf_counter
 from flask import Flask, jsonify, request, send_file
 
 from .files import bind_files
-from .imaging import png_bytes, search_images
+from .imaging import SUFFIXES, WIDTH, png_bytes, search_images
 from .library import Library, render_error_message
 from .semantic import ORIGIN, SemanticSearch
 
@@ -22,6 +23,7 @@ def create_app(config=None):
     app = Flask(__name__)
     app.config.from_mapping(
         LIBRARY_ROOT=os.environ.get('LIBRARY_ROOT', './shared'),
+        GALLERY_VERSION=os.environ.get('GALLERY_VERSION', 'dev'),
         DATA_DIR=os.environ.get('DATA_DIR', './data'),
         LIBRARY_SUBDIR=os.environ.get('LIBRARY_SUBDIR', '.'),
         LIBRARY_SOURCE_ID=os.environ.get('LIBRARY_SOURCE_ID', ''),
@@ -51,6 +53,24 @@ def create_app(config=None):
     def error(message, status):
         return jsonify(error=message), status
 
+    def search_filter(folder, file_format):
+        if not isinstance(folder, str) or not isinstance(file_format, str):
+            raise ValueError('搜索筛选条件无效')
+        folder = library._normalize(folder.strip())
+        file_format = file_format.strip().lower()
+        group = {'jpg': {'jpg', 'jpeg'}, 'tif': {'tif', 'tiff'}}
+        formats = group.get(file_format, {file_format})
+        if file_format and '.' + file_format not in SUFFIXES:
+            raise ValueError('请选择支持的文件格式')
+        if folder == '.' and not file_format:
+            return None
+
+        def include(asset):
+            path, _, suffix = asset
+            return (folder == '.' or path.startswith(folder + '/')) and (
+                not file_format or suffix.lower() in formats)
+        return include
+
     @app.after_request
     def headers(response):
         response.headers['X-Content-Type-Options'] = 'nosniff'
@@ -72,7 +92,8 @@ def create_app(config=None):
 
     @app.get('/api/status')
     def status():
-        return jsonify(dict(library.status(), semantic=semantic.info()))
+        return jsonify(dict(library.status(), semantic=semantic.info(),
+                            version=app.config['GALLERY_VERSION'], library_path=library.source_id))
 
     @app.get('/api/errors')
     def errors():
@@ -110,15 +131,48 @@ def create_app(config=None):
         image_file = request.files.get('image')
         if image_file is None or not image_file.filename:
             return error('请选择一张参考图片', 400)
+        mode = request.form.get('mode', 'original')
+        if mode not in ('original', 'similar'):
+            return error('请选择找原稿或找相似素材', 400)
+        if mode == 'similar' and (semantic.model is None or not semantic.indexed):
+            return error('找相似素材需要可用的语义索引，请查看模型状态', 503)
+        try:
+            include = search_filter(request.form.get('folder', ''), request.form.get('format', ''))
+            crop = json.loads(request.form.get('crop', 'null'))
+            if crop is not None:
+                if (not isinstance(crop, list) or len(crop) != 4
+                        or any(type(value) not in (int, float) or not 0 <= value <= 1 for value in crop)
+                        or min(crop[2] - crop[0], crop[3] - crop[1]) < .019999):
+                    raise ValueError('请框选有效的截图区域')
+        except ValueError as exception:
+            return error(str(exception), 400)
+        started = perf_counter()
         try:
             image, analysis = search_images(image_file.stream, Path(image_file.filename).name)
         except Exception as exception:
             app.logger.debug('Reference image failed to render: %s', exception)
             return error(render_error_message(exception), 422)
-        started = perf_counter()
-        response = library.search(image, analysis=analysis)
+        try:
+            preview = analysis
+            if crop:
+                width, height = analysis.size
+                analysis = analysis.crop(tuple(round(edge * size)
+                                               for edge, size in zip(crop, (width, height) * 2)))
+                if min(analysis.size) < 1:
+                    return error('所选区域太小', 400)
+                image = analysis.resize((WIDTH, max(1, round(WIDTH * analysis.height / analysis.width))))
+            if mode == 'similar':
+                visual = library.search(image, 100, include=include)['items']
+                items = semantic.search(analysis, include=include, visual=visual)
+                response = dict(items=items, folder=library.folder)
+            else:
+                response = library.search(image, analysis=analysis, include=include)
+        except Exception:
+            app.logger.exception('Image retrieval failed')
+            return error('以图搜图暂时无法使用，请查看服务日志', 503)
         response['elapsed_ms'] = max(1, round((perf_counter() - started) * 1000))
-        response['preview'] = 'data:image/png;base64,' + b64encode(png_bytes(image)).decode('ascii')
+        response['preview'] = 'data:image/png;base64,' + b64encode(png_bytes(preview)).decode('ascii')
+        response['mode'] = mode
         return jsonify(response)
 
     @app.post('/api/search/text')
@@ -131,9 +185,13 @@ def create_app(config=None):
             return error('请在 Docker 项目中开启自然语言搜索', 503)
         if semantic.model is None or semantic.indexed == 0:
             return error('语义索引正在准备，请查看页面上的模型状态', 503)
+        try:
+            include = search_filter(payload.get('folder', ''), payload.get('format', ''))
+        except ValueError as exception:
+            return error(str(exception), 400)
         started = perf_counter()
         try:
-            items = semantic.search(query.strip())
+            items = semantic.search(query.strip(), include=include)
         except Exception:
             app.logger.exception('Semantic retrieval failed')
             return error('本地语义搜索暂时无法使用', 503)

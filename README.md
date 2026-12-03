@@ -6,14 +6,17 @@
 
 GitHub Actions 在推送到 `main` 后构建并发布 `linux/amd64` 和 `linux/arm64` 镜像。测试用的 [compose.nas.yaml](compose.nas.yaml) 可以单独复制到 NAS，使用 `ghcr.io/wengdajie/nas-image-search:latest`。
 
-1. 修改 YAML 开头的 `/volume1/design` 为 NAS 上的实际图库目录，或在 Docker 项目的环境变量中设置 `NAS_LIBRARY_PATH`。如果只扫描该目录内的某个子目录，可以设置 `NAS_LIBRARY_SUBDIR`，例如 `品牌素材/新品`。默认端口为 `5566`，可通过 `NAS_GALLERY_PORT` 更改。
-2. 镜像可从 GitHub Container Registry 匿名拉取。在 YAML 所在目录执行以下命令，首次启动和手动更新使用同一条命令。
+1. 修改 YAML 开头的 `/volume1/design` 为 NAS 上的实际图库目录，或在 Docker 项目的环境变量中设置 `NAS_LIBRARY_PATH`。如果只扫描该目录内的某个子目录，可以设置 `NAS_LIBRARY_SUBDIR`，例如 `品牌素材/新品`。默认映射为 `6666`，可通过 `NAS_GALLERY_PORT` 更改。浏览器入口默认使用 `6680`，可通过 `NAS_BROWSER_PORT` 更改。
+2. 镜像可从 GitHub Container Registry 匿名拉取。在 YAML 所在目录先拉取镜像，成功后再更新容器。只想启动已缓存的镜像时，可单独执行第二条命令。
 
    ```sh
-   docker compose -f compose.nas.yaml up -d --pull always
+   docker compose -f compose.nas.yaml pull gallery &&
+   docker compose -f compose.nas.yaml up -d --pull never
    ```
 
-访问 `http://NAS的IP:5566`。更新会沿用 `gallery_data` 命名卷。使用旧版 YAML 的项目需要换成新版 YAML，再拉取镜像。如果此前在网页里选择了子目录，将该值填入 Docker 项目的 `NAS_LIBRARY_SUBDIR`。使用带 `sha-` 前缀的构建标签可以固定测试版本。
+访问 `http://NAS的IP:6680`。常见浏览器会拦截 HTTP 的 `6666` 端口，`6666` 可用于命令行或群晖反向代理。旧项目如果设置了 `NAS_GALLERY_PORT=5566`，需要同步更新该变量。更新会沿用 `gallery_data` 命名卷。使用旧版 YAML 的项目需要换成新版 YAML，再拉取镜像。如果此前在网页里选择了子目录，将该值填入 Docker 项目的 `NAS_LIBRARY_SUBDIR`。将 `NAS_GALLERY_IMAGE` 设置为包含 `sha-` 标签的完整镜像名可固定测试版本。
+
+遇到 `unexpected EOF` 时，保留正在运行的容器和数据卷，然后重试拉取。如果连续在同一个层中断，检查 NAS 到 GHCR 的网络和容器存储空间。如果端口已占用，修改对应的 `NAS_GALLERY_PORT` 或 `NAS_BROWSER_PORT` 再重建容器。
 
 默认挂载为只读，支持启用自然语言搜索。要使用文件管理，可在 Docker 项目环境变量或 YAML 同目录的 `.env` 中设置：
 
@@ -35,7 +38,7 @@ NAS_LIBRARY_READ_ONLY=false
    docker compose ps
    ```
 
-4. 在浏览器访问 `http://NAS的IP:5566`。容器使用 UID/GID `10001`，需要共享目录的读取和目录遍历权限。设置 `NAS_GALLERY_BIND=127.0.0.1` 可限制为本机访问。
+4. 在浏览器访问 `http://NAS的IP:6680`。容器使用 UID/GID `10001`，需要共享目录的读取和目录遍历权限。设置 `NAS_GALLERY_BIND=127.0.0.1` 可限制为本机访问。
 
 扫描范围由 Docker 项目配置决定。网页显示当前目录、素材数量和扫描状态。修改 `NAS_LIBRARY_PATH` 或 `NAS_LIBRARY_SUBDIR` 后重新部署项目，容器会按新范围建立索引。若希望将文件系统读取范围限制在某个子目录，直接把该目录作为 `NAS_LIBRARY_PATH`。
 
@@ -52,27 +55,27 @@ NAS_LIBRARY_READ_ONLY=false
 
 ### 以图搜图
 
-图库仍保存 100 像素宽的 PNG 缩略图。检索使用整体、裁切区域的结构和颜色筛出候选，然后比较长边最多 640 像素的局部纹理特征，通过几何验证提升裁切、旋转和缩放后同一素材的排名。平色图案和纹理少的素材继续使用全局匹配。结果最多返回 60 张，页面耗时统计索引和排序。
+图库仍保存 100 像素宽的 PNG 缩略图。检索使用整体、裁切区域的结构和颜色筛出候选，然后比较长边最多 640 像素的局部纹理特征，通过几何验证提升裁切、旋转和缩放后同一素材的排名。平色图案和纹理少的素材继续使用全局匹配。结果最多返回 60 张，页面耗时包含参考图解码和匹配。找原稿支持上传后框选截图区域。找相似素材使用本地图像语义向量，结合颜色和构图排序。两个模式均可按子目录与文件格式筛选。
 
 已有数据卷会在后台为原图补建局部特征，过程中可继续浏览旧缩略图、使用全局检索。参考图由本机服务临时处理。
 
 ### 自然语言搜索
 
-更新到新版 Compose 后，`NAS_SEMANTIC_SEARCH=1` 默认启用。首次下载约 191 MB 的量化 Chinese-CLIP 模型，校验后缓存到 `gallery_data`。图库和查询均由 NAS 在 CPU 上本地处理。可搜索「白色背景上的蓝色包装」「木纹桌面上的咖啡杯」等画面描述。语义索引随图库更新，首次建立时长取决于图库大小和 NAS CPU。
+更新到新版 Compose 后，`NAS_SEMANTIC_SEARCH=1` 默认启用。首次下载约 191 MB 的量化 Chinese-CLIP 模型，校验后缓存到 `gallery_data`。图库和查询均由 NAS 在 CPU 上本地处理。可搜索「白色背景上的蓝色包装」「木纹桌面上的咖啡杯」等画面描述。自然语言同时参考文件名和目录名。项目名和画面描述之间可用空格分开，例如「春季上新 蓝白包装盒」。语义索引在后台合并更新，首次建立时长取决于图库大小和 NAS CPU。
 
-如 NAS 下载模型受限，可用同一固定模型版本的下载镜像设置 `NAS_CLIP_BASE_URL`，其路径需包含 `vocab.txt` 和 `onnx/model_quantized.onnx`。也可将这两个文件预置到数据卷的 `models/f26904860903e70e050b8f48255e5f48401816e9/` 下。原始模型文件在 [Hugging Face 固定版本](https://huggingface.co/Xenova/chinese-clip-vit-base-patch16/tree/f26904860903e70e050b8f48255e5f48401816e9) 下载。设置 `NAS_SEMANTIC_SEARCH=0` 后仅使用以图搜图。
+如 NAS 下载模型受限，可用同一固定模型版本的下载镜像设置 `NAS_CLIP_BASE_URL`，其路径需包含 `vocab.txt` 和 `onnx/model_quantized.onnx`。也可将这两个文件预置到数据卷的 `models/f26904860903e70e050b8f48255e5f48401816e9/` 下。原始模型文件在 [Hugging Face 固定版本](https://huggingface.co/Xenova/chinese-clip-vit-base-patch16/tree/f26904860903e70e050b8f48255e5f48401816e9) 下载。设置 `NAS_SEMANTIC_SEARCH=0` 后仍可使用「找原稿」。
 
 ### 文件管理
 
 - 在已配置的图库内浏览文件夹，可直接下载单个原件，或在当前页选择最多 40 个文件打包下载。
-- 支持多选上传，单文件上限 256 MiB。文件同名时保留现有文件。写入后图库会自动更新索引。
-- 可将选中的素材转换为 PNG、JPG、WebP 或 TIFF 并下载 ZIP，使用 8 位 sRGB，输出长边上限可选。设计文件导出合成预览或第一画板，TIF 等多页素材导出第一页。普通 PSD/PSB 优先使用能满足目标分辨率的合成画面，大型工程可能使用内嵌预览。支持透明通道的输出格式保留可用透明度。
-- 可新建文件夹、重命名单个文件或批量移动。文件操作需要管理登录，作用范围为项目设置的图库目录。
+- 支持多选分块上传，网页单文件上限 2 GiB。中断后可在服务运行期间的一小时内重新选择同一文件续传。同名时保留现有文件，完整上传后自动更新索引。
+- 可将选中的素材转换为 PNG、JPG、WebP 或 TIFF 并下载 ZIP，使用 8 位 sRGB，输出长边上限可选。设计文件导出合成预览或第一画板，TIF 等多页素材导出第一页。PSD/PSB 会优先采用分辨率满足目标的嵌入预览，随后尝试合成画面。支持透明通道的输出格式保留可用透明度。
+- 可新建文件夹、重命名单个文件或批量移动。移动前列出同名冲突。ZIP 导出在后台运行，显示进度和失败项，支持只重试失败文件。转换 PSD、PSB、AI 时，ZIP 内的 `_export-sources.txt` 记录使用的画面来源。文件操作需要管理登录，作用范围为项目设置的图库目录。
 
 相关项目 [Immich](https://github.com/immich-app/immich) · [Chinese-CLIP](https://github.com/OFA-Sys/Chinese-CLIP) · [SSCD](https://github.com/facebookresearch/sscd-copy-detection) · [File Browser](https://github.com/filebrowser/filebrowser)。
 
 ## 增量更新
 
-容器启动时自动扫描，之后默认每 300 秒扫描一次。每次只为新增或修改的文件生成缩略图，成功扫描后清理已删除的文件。可在网页手动点「扫描更新」，失败文件可在索引状态下查看并重试。
+容器启动时自动扫描，之后默认每 300 秒扫描一次。每次只为新增或修改的文件生成缩略图，成功扫描后清理已删除的文件。可在网页手动点「扫描更新」，失败文件可在索引状态下查看并重试。索引状态区显示构建版本，`/api/status` 同时提供图库和模型状态。
 
 索引、缩略图和语义模型持久化在 Docker 的 `gallery_data` 命名卷中。移动项目到另一台机器时可备份并迁移该卷，也可让目标主机重新建立索引。

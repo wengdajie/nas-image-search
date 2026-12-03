@@ -5,11 +5,13 @@ x-library-path: &library-path "${NAS_LIBRARY_PATH:-/volume1/design}"
 
 services:
   gallery:
-    image: ghcr.io/wengdajie/nas-image-search:latest
-    pull_policy: always
+    image: "${NAS_GALLERY_IMAGE:-ghcr.io/wengdajie/nas-image-search:latest}"
+    pull_policy: missing
     restart: unless-stopped
     ports:
-      - "${NAS_GALLERY_BIND:-0.0.0.0}:${NAS_GALLERY_PORT:-5566}:8080"
+      - "${NAS_GALLERY_BIND:-0.0.0.0}:${NAS_GALLERY_PORT:-6666}:8080"
+      # 浏览器会拦截 HTTP 的 6666 端口，请用此入口打开网页。
+      - "${NAS_GALLERY_BIND:-0.0.0.0}:${NAS_BROWSER_PORT:-6680}:8080"
     environment:
       LIBRARY_SUBDIR: "${NAS_LIBRARY_SUBDIR:-.}"
       LIBRARY_SOURCE_ID: *library-path

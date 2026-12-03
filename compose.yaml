@@ -4,7 +4,8 @@ services:
     build: .
     restart: unless-stopped
     ports:
-      - "${NAS_GALLERY_BIND:-0.0.0.0}:${NAS_GALLERY_PORT:-5566}:8080"
+      - "${NAS_GALLERY_BIND:-0.0.0.0}:${NAS_GALLERY_PORT:-6666}:8080"
+      - "${NAS_GALLERY_BIND:-0.0.0.0}:${NAS_BROWSER_PORT:-6680}:8080"
     environment:
       LIBRARY_SUBDIR: "${NAS_LIBRARY_SUBDIR:-.}"
       LIBRARY_SOURCE_ID: "${NAS_LIBRARY_PATH:?Set NAS_LIBRARY_PATH to a shared folder on the Docker host}"

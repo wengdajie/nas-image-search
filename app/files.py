@@ -12,8 +12,8 @@ import tempfile
 from collections import OrderedDict
 from datetime import timedelta
 from pathlib import Path
-from threading import Lock
-from time import monotonic
+from threading import Lock, Thread
+from time import monotonic, sleep
 from zipfile import ZIP_STORED, ZipFile
 
 from flask import Blueprint, jsonify, request, send_file, session
@@ -26,6 +26,9 @@ from .library import _linked, _stamp
 FORMATS = {'png': 'PNG', 'jpg': 'JPEG', 'webp': 'WEBP', 'tif': 'TIFF'}
 MAX_UPLOAD = 256 * 1024**2
 MAX_ARCHIVE = 1024**3
+MAX_RESUMABLE = 2 * 1024**3
+CHUNK_SIZE = 4 * 1024**2
+TRANSFER_TTL = 3600
 MAX_SELECTED = 40
 TRANSFER_BLOCK = 1024**2
 
@@ -143,24 +146,28 @@ def _original(library, item):
     return library._open_file(_scope(library, item))
 
 
-def _transfer(library, paths, output_format, side):
-    output = tempfile.TemporaryFile()
+def _transfer(library, paths, output_format, side, *, output=None, progress=None):
+    output = output if output is not None else tempfile.TemporaryFile()
     try:
         total = 0
         failed = []
+        sources = []
         added = 0
         with ZipFile(output, 'w', compression=ZIP_STORED, allowZip64=True) as package:
             for path in paths:
+                failure = None
                 try:
                     with _original(library, path) as source:
                         if output_format:
-                            image = export_image(source, path, side, alpha=output_format != 'jpg')
+                            image, origin = export_image(source, path, side, alpha=output_format != 'jpg')
                             with io.BytesIO() as encoded:
                                 image.save(encoded, format=FORMATS[output_format])
                                 total += encoded.tell()
                                 if total > MAX_ARCHIVE:
                                     raise FileError('导出超过 1 GiB，请减少本次选择', 413)
                                 package.writestr(path + '.' + output_format, encoded.getvalue())
+                            if origin:
+                                sources.append(f'{path}\t{origin}')
                         else:
                             total += os.fstat(source.fileno()).st_size
                             if total > MAX_ARCHIVE:
@@ -171,11 +178,16 @@ def _transfer(library, paths, output_format, side):
                 except FileError:
                     raise
                 except (OSError, ValueError, RuntimeError, Image.DecompressionBombError) as error:
-                    failed.append(f'{path}\t{_error_text(error)[0]}')
+                    failure = f'{path}\t{_error_text(error)[0]}'
+                    failed.append(failure)
+                if progress is not None:
+                    progress(added + len(failed), failure)
             if not added:
                 raise FileError('所选文件均无法导出' + ('，' + failed[0].split('\t', 1)[1] if failed else ''), 422)
             if failed:
                 package.writestr('_export-errors.txt', '\n'.join(failed))
+            if sources:
+                package.writestr('_export-sources.txt', '\n'.join(sources))
         output.seek(0)
         return output
     except BaseException:
@@ -210,6 +222,37 @@ def bind_files(app, library):
     routes = Blueprint('files', __name__, url_prefix='/api/files')
     attempts = OrderedDict()
     auth_lock = Lock()
+    transfers_lock = Lock()
+    uploads = {}
+    exports = {}
+    export_folder = tempfile.TemporaryDirectory(prefix='nas-exports-') if enabled else None
+
+    def prune_transfers():
+        cutoff = monotonic() - TRANSFER_TTL
+        for identity, upload in list(uploads.items()):
+            if upload['touched'] < cutoff and upload['lock'].acquire(blocking=False):
+                try:
+                    if upload['stream'] is not None:
+                        upload['stream'].close()
+                    del uploads[identity]
+                finally:
+                    upload['lock'].release()
+        for identity, job in list(exports.items()):
+            if job['state'] != 'running' and job['touched'] < cutoff:
+                try:
+                    job['archive'].unlink(missing_ok=True)
+                except PermissionError:
+                    continue
+                del exports[identity]
+
+    if enabled and app.config['START_SCANNER']:
+        def reap_transfers():
+            while True:
+                sleep(60)
+                with transfers_lock:
+                    prune_transfers()
+
+        Thread(target=reap_transfers, daemon=True, name='transfer-cleanup').start()
 
     @routes.before_request
     def guard():
@@ -225,7 +268,8 @@ def bind_files(app, library):
             provided = request.headers.get('X-NAS-CSRF', '')
             if not hmac.compare_digest(provided.encode(), csrf.encode()):
                 raise FileError('管理会话已失效，请重新登录', 403)
-        if name in ('files.upload', 'files.mkdir', 'files.move') and not writable:
+        if name in ('files.upload', 'files.upload_start', 'files.upload_chunk', 'files.mkdir',
+                    'files.move') and not writable:
             raise FileError('请在项目中启用图库写入', 403)
 
     @routes.errorhandler(FileError)
@@ -239,7 +283,8 @@ def bind_files(app, library):
     @routes.get('/session')
     def session_info():
         return jsonify(enabled=enabled, writable=writable, csrf=session.get('nas_csrf') if enabled else None,
-                       max_selection=MAX_SELECTED, max_upload_mb=MAX_UPLOAD // 1024**2)
+                       max_selection=MAX_SELECTED, max_upload_mb=MAX_RESUMABLE // 1024**2,
+                       chunk_size=CHUNK_SIZE)
 
     @routes.post('/session')
     def login():
@@ -322,6 +367,101 @@ def bind_files(app, library):
         library.scan(queue=True)
         return jsonify(name=name), 201
 
+    @routes.post('/uploads')
+    def upload_start():
+        data = _body()
+        folder = _relative(data.get('folder', '.'), folder=True)
+        name = _name(data.get('name'))
+        size = data.get('size')
+        identity = data.get('resume')
+        if type(size) is not int or not 0 < size <= MAX_RESUMABLE:
+            raise FileError('文件大小须在 1 字节至 2 GiB 之间', 413)
+        if not isinstance(identity, str) or len(identity) != 32 or any(
+                char not in '0123456789abcdef' for char in identity):
+            raise FileError('上传会话标识无效')
+        with transfers_lock:
+            prune_transfers()
+            existing = uploads.get(identity)
+            if existing:
+                if (existing['folder'], existing['name'], existing['size']) != (folder, name, size):
+                    raise FileError('上传信息已变化，请重新选择文件', 409)
+                existing['touched'] = monotonic()
+                return jsonify(offset=existing['offset'], complete=existing['stream'] is None)
+            if sum(upload['stream'] is not None for upload in uploads.values()) >= 4:
+                raise FileError('上传空间正被占用，请稍后再试', 429)
+            if len(uploads) >= 64:
+                receipts = (key for key, upload in uploads.items() if upload['stream'] is None)
+                del uploads[min(receipts, key=lambda key: uploads[key]['touched'])]
+            with library.open_directory(_scope(library, folder)) as directory:
+                target, options = _dir_entry(directory, name)
+                try:
+                    os.stat(target, follow_symlinks=False, **options)
+                except FileNotFoundError:
+                    pass
+                else:
+                    raise FileExistsError(name)
+                if isinstance(directory, int):
+                    disk = os.fstatvfs(directory)
+                    free = disk.f_bavail * disk.f_frsize
+                else:
+                    free = shutil.disk_usage(directory).free
+                if size > free or size > shutil.disk_usage(tempfile.gettempdir()).free:
+                    raise FileError('NAS 可用空间不足', 507)
+            uploads[identity] = dict(folder=folder, name=name, size=size, offset=0,
+                                     stream=tempfile.TemporaryFile(), touched=monotonic(), lock=Lock())
+        return jsonify(offset=0, complete=False), 201
+
+    @routes.post('/uploads/<identity>')
+    def upload_chunk(identity):
+        request.max_content_length = CHUNK_SIZE
+        length = request.content_length
+        if length is None or length > CHUNK_SIZE:
+            raise FileError('分块大小上限为 4 MiB', 413)
+        try:
+            offset = int(request.headers.get('X-Upload-Offset', ''))
+        except ValueError as error:
+            raise FileError('缺少有效的上传位置') from error
+        block = request.get_data()
+        with transfers_lock:
+            prune_transfers()
+            upload = uploads.get(identity)
+            if not upload:
+                raise FileError('此上传已过期，请重新选择文件', 404)
+            if not upload['lock'].acquire(blocking=False):
+                raise FileError('正在写入此文件，请稍后重试', 409)
+        try:
+            upload['touched'] = monotonic()
+            stream = upload['stream']
+            current = upload['offset']
+            if stream is None or offset != current:
+                return jsonify(offset=current, complete=stream is None)
+            if current + len(block) > upload['size'] or (not block and current != upload['size']):
+                raise FileError('分块与申报的文件大小不符')
+            if block:
+                stream.seek(current)
+                stream.write(block)
+                stream.flush()
+                upload['offset'] += len(block)
+            if upload['offset'] < upload['size']:
+                return jsonify(offset=upload['offset'], complete=False)
+            stream.seek(0)
+            try:
+                validate_upload(stream, upload['name'])
+                with library.open_directory(_scope(library, upload['folder'])) as directory:
+                    _write(directory, upload['name'], stream)
+            except (ImageRenderError, FileExistsError):
+                stream.close()
+                with transfers_lock:
+                    del uploads[identity]
+                raise
+            stream.close()
+            upload['stream'] = None
+            upload['touched'] = monotonic()
+        finally:
+            upload['lock'].release()
+        library.scan(queue=True)
+        return jsonify(offset=upload['offset'], complete=True)
+
     @routes.post('/folders')
     def mkdir():
         data = _body()
@@ -339,9 +479,7 @@ def bind_files(app, library):
         return send_file(stream, as_attachment=True, download_name=Path(path).name,
                          mimetype='application/octet-stream', conditional=False)
 
-    @routes.post('/export')
-    def export():
-        data = _body()
+    def export_options(data):
         paths = _paths(data)
         chosen = data.get('format')
         if chosen is not None and (not isinstance(chosen, str) or chosen not in FORMATS):
@@ -349,10 +487,76 @@ def bind_files(app, library):
         side = data.get('side', 1600)
         if type(side) is not int or not 100 <= side <= 4096:
             raise FileError('输出长边需在 100 到 4096 像素之间')
+        return paths, chosen, side
+
+    def export_name(chosen):
+        return f'gallery-{chosen}.zip' if chosen else 'gallery-originals.zip'
+
+    @routes.post('/export')
+    def export():
+        paths, chosen, side = export_options(_body())
         archive = _transfer(library, paths, chosen, side)
-        name = f'gallery-{chosen}.zip' if chosen else 'gallery-originals.zip'
+        name = export_name(chosen)
         return send_file(archive, as_attachment=True, download_name=name,
                          mimetype='application/zip', conditional=False)
+
+    @routes.post('/exports')
+    def export_start():
+        paths, chosen, side = export_options(_body())
+        identity = secrets.token_hex(16)
+        archive = Path(export_folder.name) / (identity + '.zip')
+        job = dict(archive=archive, state='running', done=0, total=len(paths),
+                   failures=[], name=export_name(chosen), touched=monotonic())
+        with transfers_lock:
+            prune_transfers()
+            if any(item['state'] == 'running' for item in exports.values()):
+                raise FileError('已有批量导出正在运行，请稍后再试', 429)
+            if len(exports) >= 2:
+                oldest = min(exports, key=lambda key: exports[key]['touched'])
+                exports[oldest]['archive'].unlink(missing_ok=True)
+                del exports[oldest]
+            exports[identity] = job
+
+        def progress(done, failed):
+            with transfers_lock:
+                job['done'] = done
+                if failed:
+                    path, detail = failed.split('\t', 1)
+                    job['failures'].append(dict(path=path, error=detail))
+
+        def work():
+            try:
+                with archive.open('w+b') as output:
+                    _transfer(library, paths, chosen, side, output=output, progress=progress)
+                with transfers_lock:
+                    job.update(state='ready', touched=monotonic())
+            except Exception as error:
+                app.logger.info('Export could not finish', exc_info=True)
+                archive.unlink(missing_ok=True)
+                with transfers_lock:
+                    job.update(state='failed', error=_error_text(error)[0], touched=monotonic())
+
+        Thread(target=work, daemon=True, name='batch-export').start()
+        return jsonify(id=identity), 202
+
+    @routes.get('/exports/<identity>')
+    def export_status(identity):
+        with transfers_lock:
+            prune_transfers()
+            job = exports.get(identity)
+            if job is None:
+                raise FileError('导出任务已过期', 404)
+            return jsonify({key: value for key, value in job.items() if key not in ('archive', 'touched')})
+
+    @routes.get('/exports/<identity>/download')
+    def export_download(identity):
+        with transfers_lock:
+            prune_transfers()
+            job = exports.get(identity)
+            if job is None or job['state'] != 'ready':
+                raise FileError('导出文件暂不可用', 404)
+            return send_file(job['archive'], as_attachment=True, download_name=job['name'],
+                             mimetype='application/zip')
 
     @routes.post('/move')
     def move():
@@ -366,6 +570,24 @@ def bind_files(app, library):
             _name(rename)
             if Path(rename).suffix.lower() != Path(paths[0]).suffix.lower():
                 raise FileError('重命名请保留原扩展名，转换格式请使用导出')
+        if data.get('preview') is True:
+            conflicts = []
+            seen = set()
+            with library.open_directory(_scope(library, target)) as directory:
+                for path in paths:
+                    name = rename or Path(path).name
+                    destination = name if target == '.' else f'{target}/{name}'
+                    if path != destination:
+                        entry, options = _dir_entry(directory, name)
+                        try:
+                            os.stat(entry, follow_symlinks=False, **options)
+                            exists = True
+                        except FileNotFoundError:
+                            exists = False
+                        if exists or name.casefold() in seen:
+                            conflicts.append(dict(path=path, target=destination))
+                    seen.add(name.casefold())
+            return jsonify(conflicts=conflicts, folder=target)
         results = []
         for path in paths:
             try:

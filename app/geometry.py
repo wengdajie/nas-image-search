@@ -47,14 +47,19 @@ class RegionIndex:
         self.matrix = np.frombuffer(b''.join(chunks), dtype='<u8').reshape(-1, _SKETCH_WORDS)
         self.density = np.sqrt(np.bitwise_count(self.matrix).sum(axis=1, dtype=np.uint16))
 
-    def candidates(self, sketch, limit=36):
+    def candidates(self, sketch, limit=36, allowed=None):
         if not sketch or not self.ids:
             return []
         query = np.frombuffer(sketch, dtype='<u8')
         overlap = np.bitwise_count(self.matrix & query).sum(axis=1, dtype=np.uint16) / self.density
+        eligible = (np.flatnonzero([identity in allowed for identity in self.ids])
+                    if allowed is not None else np.arange(len(overlap)))
+        if not len(eligible):
+            return []
+        overlap = overlap[eligible]
         limit = min(limit, len(overlap))
         indexes = np.argpartition(overlap, len(overlap) - limit)[-limit:]
-        return [self.ids[i] for i in indexes[np.argsort(overlap[indexes])[::-1]]]
+        return [self.ids[eligible[i]] for i in indexes[np.argsort(overlap[indexes])[::-1]]]
 
 
 class Verifier:

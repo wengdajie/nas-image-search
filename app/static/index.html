@@ -31,6 +31,10 @@
         <h1 id="search-title">以图搜图</h1>
         <p id="search-subtitle" class="subtitle">上传参考图，在当前图库中查找相似素材。</p>
         <div id="image-tools">
+        <div class="search-modes" role="group" aria-label="匹配方式">
+          <button type="button" data-match="original" aria-pressed="true">找原稿</button>
+          <button type="button" data-match="similar" aria-pressed="false">找相似素材</button>
+        </div>
         <div class="upload-actions">
           <button id="pick" class="button primary" type="button"><span class="plus" aria-hidden="true"></span>选择参考图</button>
           <input id="image" type="file" accept=".jpg,.jpeg,.png,.tif,.tiff,.webp,.gif,.bmp,.ico,.psd,.psb,.ai" hidden>
@@ -42,6 +46,8 @@
           <div>
             <strong id="reference-name"></strong>
             <p id="search-feedback" class="feedback" role="status"></p>
+            <button id="crop-open" class="text-button" type="button" hidden>框选区域</button>
+            <button id="crop-clear" class="text-button" type="button" hidden>搜索整张</button>
           </div>
         </div>
         </div>
@@ -53,6 +59,18 @@
           <p id="semantic-status" class="formats" role="status">正在读取语义索引状态</p>
           <p id="text-feedback" class="formats" role="status"></p>
         </div>
+        <form id="search-filters" class="search-filters" aria-label="搜索筛选">
+          <input id="search-folder" aria-label="子目录" maxlength="1024" placeholder="子目录 · 全部">
+          <select id="search-format" aria-label="文件格式">
+            <option value="">全部格式</option>
+            <option value="psd">PSD</option><option value="psb">PSB</option>
+            <option value="tif">TIF / TIFF</option><option value="ai">AI</option>
+            <option value="jpg">JPG / JPEG</option><option value="png">PNG</option>
+            <option value="webp">WebP</option><option value="gif">GIF</option>
+            <option value="bmp">BMP</option><option value="ico">ICO</option>
+          </select>
+          <button class="button secondary" type="submit">应用筛选</button>
+        </form>
       </div>
     </section>
 
@@ -121,6 +139,15 @@
           <button id="file-move" class="button secondary" type="button" data-write>移动</button>
           <button id="file-rename" class="button secondary" type="button" data-write>重命名</button>
         </div>
+        <section id="export-panel" hidden aria-label="批量导出进度">
+          <p id="export-status" role="status"></p>
+          <progress id="export-progress"></progress>
+          <details id="export-errors" hidden><summary>查看失败文件</summary><ul id="export-error-list"></ul></details>
+          <div class="file-inline">
+            <a id="export-link" class="button secondary" hidden>下载导出文件</a>
+            <button id="export-retry" type="button" class="button secondary" hidden>重试失败项</button>
+          </div>
+        </section>
         <div class="file-table-wrap">
           <table>
             <thead><tr><th><input id="file-all" type="checkbox" aria-label="勾选当前页文件"></th><th>文件名</th><th>大小</th><th>操作</th></tr></thead>
@@ -142,6 +169,7 @@
       <label id="file-action-label" for="file-action-value"></label>
       <input id="file-action-value" required maxlength="1024">
       <p id="file-action-error" class="feedback" role="status"></p>
+      <ul id="move-conflicts" hidden></ul>
       <div class="file-inline">
         <button id="file-action-cancel" class="button secondary" type="button">取消</button>
         <button id="file-action-confirm" class="button primary" type="submit">确认</button>
@@ -157,6 +185,22 @@
     <p>最多显示 100 项。修复文件后可使用「扫描更新」重试。</p>
     <ul id="error-list"></ul>
   </dialog>
+  <dialog id="crop-dialog" aria-labelledby="crop-title">
+    <form method="dialog">
+      <h2 id="crop-title">框选截图区域</h2>
+      <div id="crop-stage"><img id="crop-image" alt="拖动选择需要搜索的区域" draggable="false"><div id="crop-box" hidden></div></div>
+      <div class="crop-fields">
+        <label>左 <input name="left" type="number" min="0" max="98" value="0" required></label>
+        <label>上 <input name="top" type="number" min="0" max="98" value="0" required></label>
+        <label>右 <input name="right" type="number" min="2" max="100" value="100" required></label>
+        <label>下 <input name="bottom" type="number" min="2" max="100" value="100" required></label>
+      </div>
+      <p id="crop-error" class="feedback" data-error="true" role="status"></p>
+      <div class="file-inline"><button type="button" id="crop-cancel" class="button secondary">取消</button>
+      <button type="submit" class="button primary">搜索选区</button></div>
+    </form>
+  </dialog>
+
   <div id="toast" class="toast" role="status" hidden></div>
 </body>
 </html>

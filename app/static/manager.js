@@ -1,7 +1,7 @@
 "use strict";
 
 const files = {csrf: null, writable: false, folder: ".", page: 1, pages: 1, items: [],
-  selected: new Set(), busy: false, ticket: 0, limit: 40, operation: null};
+  chunkSize: 4 * 1024 ** 2, exportBody: null, exportId: null, exportActive: false, selected: new Set(), busy: false, ticket: 0, limit: 40, operation: null};
 
 function fileHeaders() {
   return {"Content-Type": "application/json", "X-NAS-CSRF": files.csrf || ""};
@@ -14,7 +14,7 @@ function filePost(route, data) {
 function fileControls() {
   const count = files.selected.size;
   label("file-selected", "已选 " + count + " 个");
-  for (const id of ["file-download", "file-convert"]) byId(id).disabled = files.busy || count === 0;
+  for (const id of ["file-download", "file-convert"]) byId(id).disabled = files.busy || files.exportActive || count === 0;
   for (const button of document.querySelectorAll("[data-write]")) {
     button.disabled = files.busy || !files.writable;
   }
@@ -109,6 +109,7 @@ async function configureFiles(sessionInfo) {
   files.csrf = sessionInfo.csrf;
   files.writable = sessionInfo.writable;
   files.limit = sessionInfo.max_selection;
+  files.chunkSize = sessionInfo.chunk_size || files.chunkSize;
   byId("file-browser").hidden = !files.csrf;
   byId("file-locked").hidden = Boolean(files.csrf);
   byId("file-logout").hidden = !files.csrf;
@@ -118,6 +119,11 @@ async function configureFiles(sessionInfo) {
   if (files.csrf) {
     feedback("file-notice", files.writable ? "" : "当前为只读管理，可下载和转换格式。");
     await listFiles();
+    const saved = readTransfer("nas-last-export");
+    if (!files.exportId && saved && /^[a-f0-9]{32}$/.test(saved.id)) {
+      files.exportBody = saved.body;
+      watchExport(saved.id);
+    }
   }
 }
 
@@ -185,11 +191,9 @@ byId("file-input").addEventListener("change", event => {
     const errors = [];
     for (const [index, file] of pending.entries()) {
       feedback("file-notice", "正在上传 " + (index + 1) + " / " + pending.length + " · " + file.name);
-      const form = new FormData();
-      form.set("folder", files.folder);
-      form.set("image", file);
+
       try {
-        await api("/api/files/upload", {method: "POST", headers: {"X-NAS-CSRF": files.csrf}, body: form});
+        await uploadFile(file, index + 1, pending.length);
         count++;
       } catch (error) { errors.push(file.name + " · " + error.message); }
     }
@@ -198,24 +202,110 @@ byId("file-input").addEventListener("change", event => {
   });
 });
 
-function exportSelection(convert) {
-  return task(async () => {
-    const chosen = convert ? byId("file-format").value : null;
-    feedback("file-notice", convert ? "正在转换并打包…" : "正在打包原件…");
-    const body = {paths: Array.from(files.selected), format: chosen, side: Number(byId("file-side").value)};
-    const response = await fetch("/api/files/export", {method: "POST", headers: fileHeaders(), body: JSON.stringify(body)});
-    if (!response.ok) {
-      const data = await response.json().catch(() => ({}));
-      throw new Error(data.error || "导出失败");
+function readTransfer(key) {
+  try { return JSON.parse(localStorage.getItem(key)); }
+  catch { return null; }
+}
+
+function saveTransfer(key, value) {
+  try {
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, JSON.stringify(value));
+  } catch { /* Work without persistence when browser storage is unavailable. */ }
+}
+
+async function uploadFile(file, index, count) {
+  const key = "nas-upload:" + JSON.stringify([files.folder, file.name, file.size, file.lastModified]);
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  const resume = readTransfer(key) || Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+  saveTransfer(key, resume);
+  const start = () => filePost("/uploads", {folder: files.folder, name: file.name, size: file.size, resume});
+  let state = await start();
+  let retries = 0;
+  while (!state.complete) {
+    const percent = Math.floor(100 * state.offset / file.size);
+    feedback("file-notice", "上传 " + index + " / " + count + " · " + file.name + " · " + percent + "%");
+    try {
+      state = await api("/api/files/uploads/" + resume, {method: "POST", headers: {
+        "Content-Type": "application/octet-stream", "X-NAS-CSRF": files.csrf, "X-Upload-Offset": String(state.offset)
+      }, body: file.slice(state.offset, state.offset + files.chunkSize)});
+      retries = 0;
+    } catch (error) {
+      if (!(error instanceof TypeError) && error.status !== 409) throw error;
+      if (retries++ >= 3) throw error;
+      await new Promise(resolve => setTimeout(resolve, 700 * retries));
+      state = await start();
     }
-    const url = URL.createObjectURL(await response.blob());
-    const link = element("a");
-    link.href = url;
-    link.download = "gallery-" + (chosen || "originals") + ".zip";
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 30000);
-    feedback("file-notice", "下载已开始。");
-  });
+  }
+  saveTransfer(key, null);
+}
+
+
+function exportSelection(convert) {
+  const chosen = convert ? byId("file-format").value : null;
+  startExport({paths: Array.from(files.selected), format: chosen, side: Number(byId("file-side").value)});
+}
+
+async function startExport(body) {
+  if (files.exportActive) return;
+  files.exportActive = true;
+  fileControls();
+  try {
+    const data = await filePost("/exports", body);
+    files.exportBody = body;
+    saveTransfer("nas-last-export", {id: data.id, body});
+    await watchExport(data.id);
+  } catch (error) {
+    feedback("file-notice", error.message, true);
+  } finally {
+    files.exportActive = false;
+    fileControls();
+  }
+}
+
+async function watchExport(id) {
+  files.exportId = id;
+  files.exportActive = true;
+  fileControls();
+  byId("export-panel").hidden = false;
+  byId("export-link").hidden = true;
+  byId("export-retry").hidden = true;
+  byId("export-errors").hidden = true;
+  let failures = [];
+  try {
+    while (files.csrf && files.exportId === id) {
+      const job = await api("/api/files/exports/" + id);
+      if (!files.csrf || files.exportId !== id) return;
+      const progress = byId("export-progress");
+      progress.max = job.total;
+      progress.value = job.done;
+      failures = job.failures.map(file => file.path);
+      byId("export-error-list").replaceChildren(...job.failures.map(file =>
+        element("li", "", file.path + " · " + file.error)));
+      byId("export-errors").hidden = failures.length === 0;
+      label("export-status", job.state === "running" ? "正在处理 " + job.done + " / " + job.total
+        : job.state === "ready" ? "导出已完成 · " + (job.done - failures.length) + " 个文件可下载"
+        : job.error || "导出失败");
+      if (job.state === "running") {
+        await new Promise(resolve => setTimeout(resolve, 1250));
+        continue;
+      }
+      const download = byId("export-link");
+      download.href = "/api/files/exports/" + id + "/download";
+      download.download = job.name;
+      download.hidden = job.state !== "ready";
+      const retry = byId("export-retry");
+      retry.hidden = failures.length === 0 || !files.exportBody;
+      retry.onclick = () => startExport({...files.exportBody, paths: failures});
+      return;
+    }
+  } catch (error) {
+    if (files.csrf && files.exportId === id) label("export-status", error.message);
+    files.exportId = null;
+  } finally {
+    files.exportActive = false;
+    fileControls();
+  }
 }
 
 byId("file-download").addEventListener("click", () => exportSelection(false));
@@ -223,6 +313,8 @@ byId("file-convert").addEventListener("click", () => exportSelection(true));
 
 function openFileDialog(title, hint, value, operation) {
   files.operation = operation;
+  byId("move-conflicts").hidden = true;
+  byId("move-conflicts").replaceChildren();
   label("file-dialog-title", title);
   label("file-action-label", hint);
   feedback("file-action-error", "");
@@ -238,7 +330,17 @@ byId("file-mkdir").addEventListener("click", () => openFileDialog("新建文件�
 }));
 
 async function moveFiles(folder, name) {
-  const response = await filePost("/move", {paths: Array.from(files.selected), folder, name});
+  const payload = {paths: Array.from(files.selected), folder, name};
+  const plan = await filePost("/move", {...payload, preview: true});
+  const confirmed = byId("move-conflicts");
+  const signature = JSON.stringify(plan.conflicts);
+  if (plan.conflicts.length && (confirmed.hidden || confirmed.dataset.signature !== signature)) {
+    confirmed.replaceChildren(...plan.conflicts.map(item => element("li", "", item.path + " → " + item.target)));
+    confirmed.dataset.signature = signature;
+    confirmed.hidden = false;
+    throw new Error("这些目标路径已有同名文件，再点确认将尝试移动其余文件。");
+  }
+  const response = await filePost("/move", payload);
   const failed = response.items.filter(item => !item.ok);
   if (failed.length === response.items.length) throw new Error(failed[0].error);
   await listFiles();

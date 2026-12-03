@@ -119,8 +119,12 @@ class SearchIndex:
         distance += vertical * np.float32(.14 / 64)
         return distance
 
-    def search(self, image, limit):
+    def search(self, image, limit, include=None):
         if not self.assets or limit <= 0:
+            return []
+        eligible = (np.flatnonzero([include(asset) for asset in self.assets])
+                    if include else np.arange(len(self.assets)))
+        if not len(eligible):
             return []
         queries, penalties = _query_views(image)
         candidates = []
@@ -133,7 +137,7 @@ class SearchIndex:
             color_gap += np.abs(self.means[2] - mean[2])
             visual += color_gap * np.float32(.12 / (3 * 255))
             visual += _CROP_PENALTY + penalty
-            candidates.append(_shortlist(visual.min(axis=1), max(limit * 4, 160)))
+            candidates.append(eligible[_shortlist(visual.min(axis=1)[eligible], max(limit * 4, 160))])
         indexes = np.unique(np.concatenate(candidates))
         color = self.colors[indexes].astype(np.int16)
         ratio = self.ratios[indexes].astype(np.int16)

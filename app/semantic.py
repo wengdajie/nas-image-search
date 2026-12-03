@@ -3,10 +3,12 @@
 import hashlib
 import logging
 import os
+import re
+import unicodedata
 from contextlib import closing
 from pathlib import Path
 from threading import Lock, Thread
-from time import sleep
+from time import monotonic, sleep
 from urllib.request import Request, urlopen
 
 import numpy as np
@@ -113,6 +115,10 @@ class ChineseClip:
         return self._encode('text_embeds', self.tokenizer.encode(text), self.empty_pixels)
 
 
+def _normalized(text):
+    return unicodedata.normalize('NFKC', text).casefold()
+
+
 class SemanticSearch:
     def __init__(self, library, *, enabled=False, cache=None, base_url=ORIGIN):
         self.library = library
@@ -124,9 +130,8 @@ class SemanticSearch:
         self.indexed = 0
         self.revision = 0
         self.cached_revision = None
-        self.assets = []
-        self.vectors = None
-        self.cache_lock = Lock()
+        self.snapshot = ([], None, [])
+        self.published_at = 0
 
     def start(self):
         if self.enabled:
@@ -153,8 +158,13 @@ class SemanticSearch:
                 sleep(120)
         while True:
             try:
-                if not self._batch():
-                    sleep(15)
+                if self.cached_revision is None:
+                    self._publish()
+                more = self._batch()
+                if not more or monotonic() - self.published_at >= 20:
+                    self._publish()
+                if not more:
+                    sleep(5)
             except Exception:
                 self.state = 'error'
                 LOG.exception('Could not update the semantic index')
@@ -167,7 +177,6 @@ class SemanticSearch:
                                     WHERE assets.error IS NULL AND embeddings.id IS NULL
                                     LIMIT 12''').fetchall()
             if not pending:
-                self.indexed = db.execute('SELECT COUNT(*) FROM embeddings WHERE length(vector) > 0').fetchone()[0]
                 self.state = 'ready'
                 return False
             self.state = 'indexing'
@@ -186,30 +195,58 @@ class SemanticSearch:
                 db.executemany('''INSERT OR IGNORE INTO embeddings(id, vector)
                                   SELECT id, ? FROM assets WHERE id=? AND error IS NULL''', rows)
             self.revision += 1
-            self.indexed = db.execute('SELECT COUNT(*) FROM embeddings WHERE length(vector) > 0').fetchone()[0]
         return True
 
-    def search(self, text, limit=60):
-        with self.cache_lock:
-            revision = (self.revision, self.library.search_revision)
-            if revision != self.cached_revision:
-                with closing(self.library.connect()) as db:
-                    rows = db.execute('''SELECT path, id, format, vector FROM assets
-                                         JOIN embeddings USING (id) WHERE length(vector)>0
-                                         ORDER BY path''')
-                    assets, vectors = [], []
-                    for path, identity, format_name, vector in rows:
-                        assets.append((path, identity, format_name))
-                        vectors.append(vector)
-                self.assets = assets
-                self.vectors = np.frombuffer(b''.join(vectors), dtype='<f2').reshape(
-                    -1, VECTOR_DIMENSIONS).astype(np.float32)
-                self.cached_revision = revision
-            assets, vectors = self.assets, self.vectors
+
+    def _publish(self):
+        revision = (self.revision, self.library.search_revision)
+        if revision == self.cached_revision:
+            return
+        with closing(self.library.connect()) as db:
+            rows = db.execute('SELECT path, assets.id, format, vector FROM assets '
+                              'JOIN embeddings USING (id) WHERE length(vector)>0 ORDER BY path')
+            assets, vectors = [], []
+            for path, identity, format_name, vector in rows:
+                assets.append((path, identity, format_name))
+                vectors.append(vector)
+        matrix = np.frombuffer(b''.join(vectors), dtype='<f2').reshape(
+            -1, VECTOR_DIMENSIONS).astype(np.float32)
+        self.snapshot = assets, matrix, [_normalized(asset[0]) for asset in assets]
+        self.indexed = len(assets)
+        self.cached_revision = revision
+        self.published_at = monotonic()
+
+    def search(self, query, limit=60, *, include=None, visual=()):
+        assets, vectors, names = self.snapshot
         if not assets:
             return []
-        scores = vectors @ self.model.text(text)
-        limit = min(limit, len(assets))
-        indexes = np.argpartition(scores, len(scores) - limit)[-limit:]
-        ordered = indexes[np.argsort(scores[indexes])[::-1]]
-        return [dict(_asset(*assets[i]), score=round(float(scores[i]) * 100, 1)) for i in ordered]
+        if isinstance(query, str):
+            scores = vectors @ self.model.text(query)
+            terms = {word for word in re.findall(r"[^\W_]+", _normalized(query)) if len(word) >= 2}
+            if terms:
+                boosts = np.fromiter((sum(term in name for term in terms) for name in names),
+                                     dtype=np.float32, count=len(names))
+                scores += boosts * (.16 / len(terms))
+        else:
+            scores = vectors @ self.model.image(query)
+            if visual:
+                weights = {item['thumbnail']: item['score'] for item in visual}
+                scores += np.fromiter((weights.get('/api/thumb/' + asset[1], 0) * .0007
+                                       for asset in assets), dtype=np.float32, count=len(assets))
+        eligible = np.flatnonzero([include(asset) for asset in assets]) if include else np.arange(len(assets))
+        items = []
+        # Reject assets replaced or removed while the worker publishes the next snapshot.
+        with closing(self.library.connect()) as db:
+            while len(eligible) and len(items) < limit:
+                count = min(limit, len(eligible))
+                best = np.argpartition(-scores[eligible], count - 1)[:count]
+                batch = eligible[best]
+                ids = [assets[i][1] for i in batch]
+                placeholders = ','.join('?' for _ in ids)
+                present = {row[0] for row in db.execute(
+                    f'SELECT id FROM assets WHERE id IN ({placeholders})', ids)}
+                for index in sorted(batch, key=lambda i: (-scores[i], assets[i][0])):
+                    if assets[index][1] in present:
+                        items.append(dict(_asset(*assets[index]), score=round(float(scores[index]) * 100, 1)))
+                eligible = np.delete(eligible, best)
+        return items[:limit]

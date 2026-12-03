@@ -185,3 +185,27 @@ dialog p, dialog li { color: var(--muted); margin-top: 8px; font-size: .86rem; o
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; }
 }
+
+.search-modes, .search-filters { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.search-modes button, .search-filters input, .search-filters select {
+  border-radius: 7px; padding: 7px 10px; color: #ebeaf4; background: #292a40;
+  border: 1px solid #535570; font: inherit; font-size: .84rem;
+}
+.search-modes button[aria-pressed="true"] { color: #fff; background: #4b55db; border-color: #8991ff; }
+.search-filters input { width: min(170px, 100%); }
+.search-filters input::placeholder { color: #c6c4d6; }
+.search-filters .button { min-height: 36px; padding: 5px 9px; }
+#crop-open, #crop-clear { color: #d5d8ff; margin-right: 8px; }
+#crop-dialog { max-width: min(94vw, 660px); }
+#crop-stage { position: relative; width: fit-content; margin: 12px auto; touch-action: none; cursor: crosshair; }
+#crop-image { display: block; max-width: min(80vw, 560px); max-height: 50vh; }
+#crop-box { position: absolute; border: 2px solid #aeb5ff; box-shadow: 0 0 0 1px #252637; pointer-events: none; }
+.crop-fields { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.crop-fields input { width: 62px; padding: 4px; }
+#crop-dialog .file-inline { justify-content: flex-end; }
+
+#export-panel { margin: 12px 0; padding: 13px 16px; background: var(--page); border: 1px solid var(--line); border-radius: 8px; }
+#export-progress { width: min(360px, 100%); accent-color: var(--blue); }
+#export-panel .file-inline { margin-top: 7px; }
+#export-link { text-decoration: none; }
+#move-conflicts { font-size: .85rem; padding-left: 22px; overflow-wrap: anywhere; }

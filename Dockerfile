@@ -7,15 +7,22 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     DATA_DIR=/data
 
 WORKDIR /opt/nas-gallery
-COPY requirements.txt .
 RUN apt-get update \
     && apt-get install -y --no-install-recommends fontconfig fonts-dejavu-core fonts-wqy-microhei libgomp1 \
     && rm -rf /var/lib/apt/lists/* \
-    && pip install --no-cache-dir -r requirements.txt \
     && groupadd --gid 10001 gallery \
     && useradd --no-create-home --uid 10001 --gid 10001 gallery \
     && install -d -o gallery -g gallery /data /library
 
+# Separate the largest wheel groups so a failed layer transfer has less to retry.
+COPY requirements.txt .
+RUN awk '!/^(opencv-python-headless|onnxruntime|tokenizers)[>=]/' requirements.txt | pip install --no-cache-dir -r /dev/stdin
+RUN sed -n '/^opencv-python-headless[>=]/p' requirements.txt | pip install --no-cache-dir --no-deps -r /dev/stdin
+RUN sed -n '/^onnxruntime[>=]/p' requirements.txt | pip install --no-cache-dir -r /dev/stdin
+RUN sed -n '/^tokenizers[>=]/p' requirements.txt | pip install --no-cache-dir -r /dev/stdin
+
+ARG GALLERY_VERSION=dev
+ENV GALLERY_VERSION=${GALLERY_VERSION}
 COPY app app
 USER 10001:10001
 EXPOSE 8080

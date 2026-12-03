@@ -64,10 +64,10 @@ def _photoshop(stream, target):
     except (OSError, struct.error, Image.DecompressionBombError):
         preview = None
     if preview is not None and max(preview[0].size) >= target:
-        return preview
+        return (*preview, 'Photoshop 嵌入 JPEG 预览')
     if stream.seek(0, io.SEEK_END) > MAX_PSD_BYTES:
         if preview is not None:
-            return preview
+            return (*preview, 'Photoshop 嵌入 JPEG 预览')
         raise ImageRenderError('大型 PSD/PSB 需要嵌入 Photoshop JPEG 缩略图')
     stream.seek(0)
     try:
@@ -81,9 +81,9 @@ def _photoshop(stream, target):
             raise ImageRenderError('没有可用的 Photoshop 合成预览')
     except Exception:
         if preview is not None:
-            return preview
+            return (*preview, 'Photoshop 嵌入 JPEG 预览')
         raise
-    return composite, psd.height / psd.width
+    return composite, psd.height / psd.width, 'Photoshop 合成画面'
 
 
 def _illustrator(stream, target):
@@ -138,27 +138,27 @@ def _decode(stream, filename, target):
     if suffix in ('.psd', '.psb'):
         return _photoshop(stream, target)
     if suffix == '.ai':
-        return _illustrator(stream, target)
-    return _raster(stream, target)
+        return (*_illustrator(stream, target), 'AI 的 PDF 兼容预览 · 第一画板')
+    return (*_raster(stream, target), None)
 
 
 def thumbnail(stream, filename):
     with RENDER_LOCK:
-        image, ratio = _decode(stream, filename, 300)
+        image, ratio, _ = _decode(stream, filename, 300)
         return _thumbnail(image, ratio)
 
 
 def search_images(stream, filename):
     with RENDER_LOCK:
-        image, ratio = _decode(stream, filename, ANALYSIS_SIDE)
+        image, ratio, _ = _decode(stream, filename, ANALYSIS_SIDE)
         prepared = _srgb(image)
         return _thumbnail(prepared, ratio), _bounded(prepared, ratio, ANALYSIS_SIDE)
 
 
 def export_image(stream, filename, side, *, alpha):
     with RENDER_LOCK:
-        image, ratio = _decode(stream, filename, side)
-        return _bounded(_srgb(image, alpha), ratio, side)
+        image, ratio, source = _decode(stream, filename, side)
+        return _bounded(_srgb(image, alpha), ratio, side), source
 
 
 def validate_upload(stream, filename):

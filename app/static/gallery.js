@@ -5,14 +5,16 @@ const results = document.querySelector(".results");
 const state = {
   folder: null, folderLabel: null, page: 1, mode: "gallery", revision: 0, statusRequest: 0,
   signature: "", scanMessage: "", startingScan: false, running: false, connected: false,
-  searchRequest: null, view: "image", semantic: null
+  image: null, crop: null, match: "original", searchRequest: null, view: "image", semantic: null
 };
 
 async function api(url, options) {
   const response = await fetch(url, options);
   if (!response.ok) {
     const payload = await response.json().catch(() => ({}));
-    throw new Error(payload.error || "请求失败，请稍后重试");
+    const error = new Error(payload.error || "请求失败，请稍后重试");
+    error.status = response.status;
+    throw error;
   }
   return response.json();
 }
@@ -103,15 +105,15 @@ function makeCard(item, folder, first, natural) {
 }
 
 function render(payload, search, natural = false) {
-  label("results-title", natural ? "语义搜索结果" : search ? "相似结果" : "全部素材");
+  label("results-title", natural ? "语义搜索结果" : payload.mode === "original" ? "原稿候选" : search ? "相似素材" : "全部素材");
   label("results-summary", search
     ? payload.items.length + " 个结果 · " + (natural ? "按语义相关度排序" : "按相似度排序") + " · 匹配 " + payload.elapsed_ms + " ms"
     : payload.total + " 个已索引素材");
   byId("show-gallery").hidden = !search;
   byId("grid").replaceChildren(...payload.items.map((item, index) => makeCard(item, payload.folder, index === 0, natural)));
   byId("empty").hidden = payload.items.length !== 0;
-  label("empty-title", state.running ? "正在建立索引" : "图库暂无可用素材");
-  label("empty-description", state.running ? "缩略图生成后会逐步显示。" :
+  label("empty-title", search ? "索引中没有符合条件的结果" : state.running ? "正在建立索引" : "图库暂无可用素材");
+  label("empty-description", search ? "可以调整筛选条件或更换搜索内容。" : state.running ? "缩略图生成后会逐步显示。" :
     "请确认 Docker 项目中设置的图库目录，或点击「扫描更新」。");
   byId("pager").hidden = search || payload.pages <= 1;
   byId("previous").disabled = payload.page <= 1;
@@ -142,6 +144,10 @@ async function showGallery(page = 1) {
 }
 
 function resetReference() {
+  state.image = null;
+  state.crop = null;
+  byId("crop-open").hidden = true;
+  byId("crop-clear").hidden = true;
   byId("reference-panel").hidden = true;
   byId("reference").hidden = true;
   byId("reference").removeAttribute("src");
@@ -197,7 +203,8 @@ function applyStatus(value) {
     "已索引 " + value.indexed + " 个素材" +
     (value.finished_at && value.status !== "failed" ? " · " +
        new Date(value.finished_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) + " 更新" : "");
-  label("scan-details", statusText);
+  label("scan-details", (value.version ? value.version + " · " : "") + statusText);
+  byId("scope").title = value.library_path || "路径由 Docker 项目配置管理";
   byId("errors").hidden = value.failed === 0;
   label("errors", value.failed + " 个文件生成失败，查看详情");
   if (value.message || (state.scanMessage && byId("scan-feedback").textContent === state.scanMessage)) {
@@ -242,7 +249,11 @@ async function startScan() {
   }
 }
 
-async function search(file) {
+function searchFilters() {
+  return {folder: byId("search-folder").value.trim(), format: byId("search-format").value};
+}
+
+async function search(file, crop = null) {
   if (!file) return;
   byId("reference-panel").hidden = false;
   label("reference-name", file.name || "剪贴板图片");
@@ -255,15 +266,22 @@ async function search(file) {
     return;
   }
   const revision = ++state.revision;
+  state.image = file;
+  state.crop = crop;
   state.searchRequest?.abort();
   const controller = new AbortController();
   state.searchRequest = controller;
   state.mode = "search";
   byId("reference").hidden = true;
-  feedback("search-feedback", "正在查找相似素材…");
+  byId("crop-open").hidden = true;
+  byId("crop-clear").hidden = true;
+  feedback("search-feedback", state.match === "original" ? "正在查找原稿…" : "正在查找相似素材…");
   results.setAttribute("aria-busy", "true");
   const form = new FormData();
   form.set("image", file, file.name || "clipboard.png");
+  form.set("mode", state.match);
+  Object.entries(searchFilters()).forEach(([name, value]) => form.set(name, value));
+  if (crop) form.set("crop", JSON.stringify(crop));
   try {
     const payload = await api("/api/search", { method: "POST", body: form, signal: controller.signal });
     if (revision !== state.revision) return;
@@ -274,7 +292,9 @@ async function search(file) {
     }
     byId("reference").src = payload.preview;
     byId("reference").hidden = false;
-    feedback("search-feedback", "参考图");
+    byId("crop-open").hidden = false;
+    byId("crop-clear").hidden = !crop;
+    feedback("search-feedback", crop ? "在所选区域内匹配" : "使用完整参考图");
     render(payload, true);
   } catch (error) {
     if (revision !== state.revision || error.name === "AbortError") return;
@@ -310,7 +330,7 @@ function openView(view) {
 }
 
 async function searchText(event) {
-  event.preventDefault();
+  event?.preventDefault();
   const query = byId("text-query").value.trim();
   if (!query) {
     feedback("text-feedback", "请先填写要查找的画面。", true);
@@ -326,7 +346,7 @@ async function searchText(event) {
   try {
     const payload = await api("/api/search/text", {
       method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({query}), signal: controller.signal
+      body: JSON.stringify({query, ...searchFilters()}), signal: controller.signal
     });
     if (revision !== state.revision || state.view !== "text") return;
     feedback("text-feedback", "");
@@ -344,6 +364,78 @@ for (const button of document.querySelectorAll("[data-view]")) {
   button.addEventListener("click", () => openView(button.dataset.view));
 }
 byId("text-search").addEventListener("submit", searchText);
+for (const button of document.querySelectorAll("[data-match]")) {
+  button.addEventListener("click", () => {
+    if (button.dataset.match === state.match) return;
+    state.match = button.dataset.match;
+    document.querySelectorAll("[data-match]").forEach(option => {
+      option.setAttribute("aria-pressed", String(option === button));
+    });
+    if (state.image) search(state.image, state.crop);
+  });
+}
+byId("search-filters").addEventListener("submit", event => {
+  event.preventDefault();
+  if (state.view === "text") searchText();
+  else if (state.image) search(state.image, state.crop);
+  else byId("pick").focus();
+});
+
+const cropDialog = byId("crop-dialog");
+const cropForm = cropDialog.querySelector("form");
+const cropFields = ["left", "top", "right", "bottom"].map(name => cropForm.elements.namedItem(name));
+const cropStage = byId("crop-stage");
+let cropStart = null;
+
+function drawCrop() {
+  const [x, y, right, bottom] = cropFields.map(input => input.valueAsNumber);
+  const box = byId("crop-box");
+  box.hidden = !cropFields.every(input => input.validity.valid) || right <= x || bottom <= y;
+  if (!box.hidden) Object.assign(box.style, {
+    left: x + "%", top: y + "%", width: (right - x) + "%", height: (bottom - y) + "%"
+  });
+}
+
+byId("crop-open").addEventListener("click", () => {
+  byId("crop-image").src = byId("reference").src;
+  (state.crop || [0, 0, 1, 1]).forEach((value, index) => { cropFields[index].value = Math.round(value * 100); });
+  feedback("crop-error", "");
+  drawCrop();
+  cropDialog.showModal();
+});
+byId("crop-cancel").addEventListener("click", () => cropDialog.close());
+byId("crop-clear").addEventListener("click", () => search(state.image));
+cropForm.addEventListener("input", drawCrop);
+cropForm.addEventListener("submit", event => {
+  event.preventDefault();
+  const crop = cropFields.map(input => input.valueAsNumber);
+  if (crop[2] - crop[0] < 2 || crop[3] - crop[1] < 2) {
+    feedback("crop-error", "选区的宽度和高度都至少需要 2%。", true);
+    return;
+  }
+  cropDialog.close();
+  search(state.image, crop.map(value => value / 100));
+});
+
+function cropPoint(event) {
+  const {x, y, width, height} = cropStage.getBoundingClientRect();
+  return [(event.clientX - x) / width, (event.clientY - y) / height]
+    .map(value => Math.min(100, Math.max(0, Math.round(value * 100))));
+}
+cropStage.addEventListener("pointerdown", event => {
+  if (!event.isPrimary || event.button !== 0) return;
+  cropStart = cropPoint(event);
+  cropStage.setPointerCapture(event.pointerId);
+});
+cropStage.addEventListener("pointermove", event => {
+  if (!cropStart || !cropStage.hasPointerCapture(event.pointerId)) return;
+  const [x, y] = cropPoint(event);
+  const [startX, startY] = cropStart;
+  [Math.min(x, startX), Math.min(y, startY), Math.max(x, startX), Math.max(y, startY)]
+    .forEach((value, index) => { cropFields[index].value = value; });
+  drawCrop();
+});
+cropStage.addEventListener("lostpointercapture", () => { cropStart = null; });
 byId("rescan").addEventListener("click", startScan);
 byId("previous").addEventListener("click", () => showGallery(state.page - 1));
 byId("next").addEventListener("click", () => showGallery(state.page + 1));

@@ -2,6 +2,10 @@
 
 import random
 from io import BytesIO
+from contextlib import closing
+import json
+
+import numpy as np
 from os import name as os_name
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -55,6 +59,40 @@ with TemporaryDirectory() as temp:
             reference.seek(0)
             response = client.post('/api/search', data={'image': (reference, 'reference.png')})
             assert response.get_json()['items'][0]['name'] == item['name']
+        reference = BytesIO()
+        image.save(reference, format='PNG')
+        data = reference.getvalue()
+
+        def image_search(**options):
+            return client.post('/api/search', data=dict(image=(BytesIO(data), 'query.png'), **options))
+
+        cropped = image_search(crop=json.dumps([.12, .1, .7, .85]), format='tif')
+        assert cropped.status_code == 200
+        assert [item['name'] for item in cropped.get_json()['items']] == ['sample.tif']
+        assert image_search(folder='missing').get_json()['items'] == []
+        assert image_search(folder='..').status_code == 400
+        assert image_search(crop='[0,0,0.01,1]').status_code == 400
+
+        semantic = app.extensions['semantic']
+        semantic.enabled = True
+
+        class MockClip:
+            def text(self, query):
+                return np.ones(512, dtype=np.float32) / np.sqrt(512)
+
+            def image(self, query):
+                return self.text(None)
+
+        semantic.model = MockClip()
+        vector = semantic.model.text(None).astype('<f2').tobytes()
+        with closing(app.extensions['library'].connect()) as db, db:
+            db.execute('INSERT INTO embeddings SELECT id, ? FROM assets WHERE error IS NULL', (vector,))
+        semantic._publish()
+        match = client.post('/api/search/text', json={'query': 'sample 蓝色'}).get_json()
+        assert match['items'][0]['name'] == 'sample.tif'
+        similar = image_search(mode='similar', format='png').get_json()
+        assert similar['mode'] == 'similar' and len(similar['items']) == 1
+        assert similar['items'][0]['name'] == 'distractor.png'
         assert client.post('/api/scan', json={'folder': '.'}).status_code == 400
         assert client.get('/api/status').get_json()['folder'] == 'test'
 
@@ -84,6 +122,40 @@ with TemporaryDirectory() as temp:
         assert client.post('/api/files/upload', headers=headers, data={
             'folder': 'exports', 'image': (BytesIO(content), 'archive.zip')}).status_code == 400
         assert client.get('/api/files/download?path=exports/first.png').data == content
+        resume = '1' * 32
+        upload = dict(folder='exports', name='resume.png', size=len(content), resume=resume)
+        assert client.post('/api/files/uploads', json=upload, headers=headers).status_code == 201
+        endpoint = '/api/files/uploads/' + resume
+        chunk_headers = dict(headers, **{'X-Upload-Offset': '0'})
+        chunk = client.post(endpoint, headers=chunk_headers, data=content[:12])
+        assert chunk.get_json() == dict(offset=12, complete=False)
+        assert not (share / 'exports' / 'resume.png').exists()
+        assert client.post('/api/files/uploads', json=upload, headers=headers).get_json()['offset'] == 12
+        assert client.post(endpoint, headers=chunk_headers, data=content[:12]).get_json()['offset'] == 12
+        chunk_headers['X-Upload-Offset'] = '12'
+        completed = client.post(endpoint, headers=chunk_headers, data=content[12:]).get_json()
+        assert completed == dict(offset=len(content), complete=True)
+        assert client.post('/api/files/uploads', json=upload, headers=headers).get_json() == completed
+        assert (share / 'exports' / 'resume.png').read_bytes() == content
+
+        started = client.post('/api/files/exports', headers=headers,
+                              json={'paths': ['exports/resume.png', 'missing.png'], 'format': 'png'})
+        assert started.status_code == 202
+        export = '/api/files/exports/' + started.get_json()['id']
+        deadline = monotonic() + 5
+        while (job := client.get(export).get_json())['state'] == 'running' and monotonic() < deadline:
+            sleep(.05)
+        assert job['state'] == 'ready' and job['done'] == 2 and job['failures'][0]['path'] == 'missing.png'
+        with client.get(export + '/download') as response:
+            with ZipFile(BytesIO(response.data)) as archive:
+                assert 'exports/resume.png.png' in archive.namelist()
+        with client.get(export + '/download', headers={'Range': 'bytes=0-3'}) as response:
+            assert response.status_code == 206 and response.data.startswith(b'PK')
+        (share / 'resume.png').write_bytes(b'existing')
+        preview = client.post('/api/files/move', headers=headers,
+                              json={'paths': ['exports/resume.png'], 'folder': '.', 'preview': True})
+        assert preview.get_json()['conflicts'][0]['target'] == 'resume.png'
+        assert (share / 'resume.png').read_bytes() == b'existing'
         paths = ['exports/first.png', 'exports/second.png']
         original = client.post('/api/files/export', headers=headers, json={'paths': paths})
         with ZipFile(BytesIO(original.data)) as archive:

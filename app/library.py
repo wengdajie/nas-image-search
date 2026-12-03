@@ -85,6 +85,7 @@ def _asset(path, identity, file_format):
 class Library:
     def __init__(self, source, data, default_folder='.', interval=300, source_id=''):
         self.source = Path(source).resolve()
+        self.source_id = source_id
         data = Path(data).resolve()
         if data.is_relative_to(self.source) or self.source.is_relative_to(data):
             raise ValueError('图库与索引数据目录必须分开')
@@ -398,15 +399,16 @@ class Library:
                 self.cached_revision = revision
             return self.search_index, self.region_index
 
-    def search(self, query, limit=60, *, analysis=None):
+    def search(self, query, limit=60, *, analysis=None, include=None):
         index, regions = self._current_search_index()
-        ranked = index.search(query, limit)
+        ranked = index.search(query, limit, include)
         if analysis is not None:
-            ranked = self._verify_regions(analysis, ranked, regions, limit)
+            allowed = {asset[1] for asset in index.assets if include(asset)} if include else None
+            ranked = self._verify_regions(analysis, ranked, regions, limit, allowed)
         return dict(items=[dict(_asset(*asset), score=score) for asset, score in ranked],
                     folder=self.folder)
 
-    def _verify_regions(self, query, ranked, regions, limit):
+    def _verify_regions(self, query, ranked, regions, limit, allowed=None):
         if not ranked or not regions.ids:
             return ranked
         if ranked[0][1] == 100 and (len(ranked) < 2 or ranked[1][1] < 100):
@@ -414,7 +416,7 @@ class Library:
         packed, sketch = describe(query)
         if not packed:
             return ranked
-        candidates = {*regions.candidates(sketch), *(asset[1] for asset, _ in ranked[:20])}
+        candidates = {*regions.candidates(sketch, allowed=allowed), *(asset[1] for asset, _ in ranked[:20])}
         placeholders = ','.join('?' for _ in candidates)
         results = {asset[1]: (asset, score) for asset, score in ranked}
         verified = {}
