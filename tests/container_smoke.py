@@ -183,6 +183,28 @@ with TemporaryDirectory() as temp:
         assert filtered['total'] == 1 and filtered['items'][0]['width'] == 200
         assert image_search(category=category_id, format='tif').get_json()['items'][0]['name'] == 'sample.tif'
 
+        with closing(app.extensions['library'].connect()) as db, db:
+            previous_dimensions = tuple(db.execute(
+                "SELECT width,height,added_at FROM assets WHERE path='distractor.png'").fetchone())
+            db.execute("UPDATE assets SET width=101,height=200,added_at=1000000000 WHERE path='distractor.png'")
+        choices = dict(name='样机图案', sizes=[dict(width=200,height=100), dict(width=101,height=200)])
+        assert client.post('/api/catalog/sizes/' + category_id, json=choices, headers=catalog_headers).status_code == 200
+        combo = client.get('/api/gallery', query_string=dict(category=category_id, page_size=1)).json
+        assert combo['total'] == 2 and combo['pages'] == 2 and len(combo['items']) == 1
+        bounded = client.get('/api/gallery', query_string=dict(added_from=1000, added_until=1001)).json
+        assert [item['name'] for item in bounded['items']] == ['distractor.png']
+        assert client.get('/api/gallery?page_size=201').status_code == 400
+        with closing(app.extensions['library'].connect()) as db, db:
+            db.execute("UPDATE assets SET width=?,height=?,added_at=? WHERE path='distractor.png'", previous_dimensions)
+        assert client.post('/api/catalog/sizes/' + category_id, json=category, headers=catalog_headers).status_code == 200
+
+        semantic = app.extensions['semantic']
+        with patch.object(semantic, 'model', object()), patch.object(semantic, 'indexed', 31), \
+                patch.object(semantic, 'search', return_value=[{'name': str(i)} for i in range(31)]) as fuzzy:
+            response = image_search(mode='similar')
+            assert response.status_code == 200 and len(response.json['items']) == 30
+            assert fuzzy.call_args.kwargs['limit'] == 30
+
         templates = client.post('/api/catalog/templates', headers=catalog_headers, data={
             'templates': [(BytesIO(data), 'red.png'), (BytesIO(data), 'blue.png')],
             'x': '10', 'y': '12', 'width': '80', 'height': '76',
@@ -191,6 +213,20 @@ with TemporaryDirectory() as temp:
         assert templates.status_code == 201 and templates.get_json()['count'] == 2
         settings = client.get('/api/catalog').get_json()
         assert [template['name'] for template in settings['templates']] == ['red', 'blue']
+        bottom, overlay = BytesIO(), BytesIO()
+        Image.new('RGB', (220, 440), 'blue').save(bottom, 'PNG')
+        mask = Image.new('RGBA', (220, 440))
+        ImageDraw.Draw(mask).rectangle((0, 0, 220, 28), fill='black')
+        mask.save(overlay, 'PNG')
+        layered = client.post('/api/catalog/templates', headers=catalog_headers, data={
+            'names': ['分层'], 'backgrounds': (BytesIO(bottom.getvalue()), 'base.png'),
+            'masks': (BytesIO(overlay.getvalue()), 'mask.png'),
+        })
+        assert layered.status_code == 201
+        new_template = client.get('/api/catalog').json['templates'][-1]
+        assert new_template['layered'] and new_template['name'] == '分层'
+        with client.get(f"/api/catalog/templates/{new_template['id']}/mask") as response:
+            assert Image.open(BytesIO(response.data)).getpixel((80,80))[3] == 0
         for template in settings['templates']:
             preview = client.get(f"/api/catalog/templates/{template['id']}/image")
             assert preview.status_code == 200 and preview.mimetype == 'image/png'

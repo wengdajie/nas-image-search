@@ -1,6 +1,6 @@
 "use strict";
 
-const catalogState = {categories: [], templates: [], csrf: null, edit: null,
+const catalogState = {categories: [], templates: [], csrf: null, edit: null, sizeEdit: null,
   selected: null, art: null, preview: 0};
 
 async function refreshCatalog() {
@@ -10,8 +10,11 @@ async function refreshCatalog() {
   const select = byId("search-size");
   const current = select.value;
   select.replaceChildren(new Option("全部尺寸", ""), ...data.categories.map(category =>
-    new Option(category.name + " · " + category.width + "×" + category.height, category.id)));
+    new Option(category.name + " · " + category.sizes.length + " 组", category.id)));
   if (data.categories.some(category => String(category.id) === current)) select.value = current;
+  if (state.galleryFilters.category && !data.categories.some(category => String(category.id) === state.galleryFilters.category)) {
+    delete state.galleryFilters.category;
+  }
   if (!byId("catalog-editor").hidden) renderCatalog();
 }
 
@@ -57,8 +60,9 @@ function removeCatalogItem(route, name) {
 function renderCatalog() {
   byId("size-list").replaceChildren(...catalogState.categories.map(item => {
     const li = element("li");
-    li.append(element("span", "", item.name + " · " + item.width + " × " + item.height + " px"),
-              removeCatalogItem("/sizes/" + item.id, item.name));
+    const sizes = item.sizes.map(size => size.width + "×" + size.height).join("、");
+    li.append(element("span", "", item.name + " · " + sizes + " px"),
+      catalogButton("编辑", () => setSizeEdit(item)), removeCatalogItem("/sizes/" + item.id, item.name));
     return li;
   }));
   byId("template-list").replaceChildren(...catalogState.templates.map(item => {
@@ -67,28 +71,69 @@ function renderCatalog() {
     thumb.src = templateUrl(item.id);
     thumb.loading = "lazy";
     thumb.alt = "";
-    li.append(thumb, element("span", "", item.name),
+    li.append(thumb, element("span", "", item.name + (item.layered ? "" : " · 旧模板")),
       catalogButton("编辑", () => setTemplateEdit(item)), removeCatalogItem("/templates/" + item.id, item.name));
     return li;
   }));
 }
 
+const sizeForm = byId("size-form");
 const templateForm = byId("template-form");
+
+function rowInput(row, labelText, name, config) {
+  const labelNode = element("label", "", labelText);
+  const input = element("input");
+  Object.assign(input, {name}, config);
+  labelNode.append(input);
+  row.append(labelNode);
+  return input;
+}
+
+function addSizeRow(size = {}) {
+  const rows = byId("size-rows");
+  if (rows.children.length >= 100) return;
+  const row = element("div", "catalog-option-row");
+  for (const [key, text] of [["width", "宽度 px"], ["height", "高度 px"]]) {
+    rowInput(row, text, key, {type:"number", min:1, max:100000, required:true, value:size[key] || ""});
+  }
+  row.append(catalogButton("移除", () => {
+    if (rows.children.length > 1) row.remove();
+  }));
+  rows.append(row);
+}
+
+function setSizeEdit(item = null) {
+  catalogState.sizeEdit = item;
+  sizeForm.reset();
+  byId("size-rows").replaceChildren();
+  (item?.sizes || [{}]).forEach(addSizeRow);
+  sizeForm.elements.name.value = item?.name || "";
+  byId("size-cancel").hidden = !item;
+  label("size-save", item ? "保存分类" : "新增分类");
+  if (item) sizeForm.elements.name.focus();
+}
+
+function addTemplateRow(item = null) {
+  const rows = byId("template-rows");
+  if (rows.children.length >= 8) return;
+  const row = element("div", "catalog-option-row template-option-row");
+  const name = rowInput(row, "名称", item ? "name" : "names", {maxLength:60, required:Boolean(item), value:item?.name || ""});
+  rowInput(row, "底图", "backgrounds", {type:"file", accept:".png,.jpg,.jpeg,.webp", required:!item});
+  rowInput(row, "透明蒙版", "masks", {type:"file", accept:".png,.webp", required:!item});
+  if (!item) row.append(catalogButton("移除", () => {
+    if (rows.children.length > 1) row.remove();
+  }));
+  rows.append(row);
+  if (item) name.focus();
+}
+
 function setTemplateEdit(item = null) {
   catalogState.edit = item;
-  templateForm.reset();
-  byId("template-files-label").hidden = Boolean(item);
-  templateForm.elements.templates.required = !item;
-  byId("template-name-label").hidden = !item;
-  templateForm.elements.name.required = Boolean(item);
+  byId("template-rows").replaceChildren();
+  addTemplateRow(item);
+  byId("template-add").hidden = Boolean(item);
   byId("template-cancel").hidden = !item;
-  label("template-save", item ? "保存模板" : "批量添加");
-  if (item) {
-    for (const key of ["name", "x", "y", "width", "height", "radius", "layer", "fit"]) {
-      templateForm.elements.namedItem(key).value = item[key];
-    }
-    templateForm.elements.name.focus();
-  }
+  label("template-save", item ? "保存修改" : "保存样机");
 }
 
 byId("catalog-open").addEventListener("click", async () => {
@@ -104,26 +149,30 @@ byId("catalog-open").addEventListener("click", async () => {
   } catch (error) { feedback("catalog-feedback", error.message, true); }
 });
 byId("catalog-close").addEventListener("click", () => byId("catalog-dialog").close());
-byId("template-cancel").addEventListener("click", () => setTemplateEdit());
-catalogAction(byId("size-form"), async data => {
-  await catalogWrite("/sizes", "POST", {name: data.get("name"),
-    width: Number(data.get("width")), height: Number(data.get("height"))});
-  byId("size-form").reset();
+byId("size-add").onclick = () => addSizeRow();
+byId("size-cancel").onclick = () => setSizeEdit();
+byId("template-add").onclick = () => addTemplateRow();
+byId("template-cancel").onclick = () => setTemplateEdit();
+setSizeEdit();
+setTemplateEdit();
+
+catalogAction(sizeForm, async data => {
+  const heights = data.getAll("height");
+  const sizes = data.getAll("width").map((width, index) =>
+    ({width:Number(width), height:Number(heights[index])}));
+  const editing = catalogState.sizeEdit;
+  await catalogWrite(editing ? "/sizes/" + editing.id : "/sizes", "POST", {name:data.get("name"), sizes});
+  setSizeEdit();
   await refreshCatalog();
-  feedback("catalog-feedback", "已添加尺寸分类。");
+  if (state.view === "gallery") showGallery(1);
+  feedback("catalog-feedback", "尺寸分类已保存。");
 });
 catalogAction(templateForm, async data => {
   const editing = catalogState.edit;
-  if (!editing && templateForm.elements.templates.files.length > 8) {
-    throw new Error("每次最多选择 8 张样机模板。");
-  }
-  if (editing) {
-    data.delete("templates");
-    await catalogWrite("/templates/" + editing.id, "POST", Object.fromEntries(data));
-  } else await catalogWrite("/templates", "POST", data);
+  await catalogWrite(editing ? "/templates/" + editing.id : "/templates", "POST", data);
   setTemplateEdit();
   await refreshCatalog();
-  feedback("catalog-feedback", editing ? "已保存模板。" : "已添加模板。");
+  feedback("catalog-feedback", "样机模板已保存。");
 });
 
 const templateUrl = id => "/api/catalog/templates/" + id + "/image";
@@ -133,10 +182,18 @@ async function loadBitmap(url) {
   return createImageBitmap(await response.blob());
 }
 
-function drawMockup(canvas, template, art, options) {
+function drawMockup(canvas, template, art, options, mask) {
   const width = canvas.width = template.width;
   const height = canvas.height = template.height;
   const ctx = canvas.getContext("2d");
+  if (mask) {
+    const scale = Math.max(width / art.width, height / art.height);
+    const artWidth = art.width * scale, artHeight = art.height * scale;
+    ctx.drawImage(template, 0, 0);
+    ctx.drawImage(art, (width - artWidth) / 2, (height - artHeight) / 2, artWidth, artHeight);
+    ctx.drawImage(mask, 0, 0);
+    return;
+  }
   const x = width * options.x / 100;
   const y = height * options.y / 100;
   const printWidth = width * options.width / 100;
@@ -168,14 +225,23 @@ function renderMockups() {
     canvas.setAttribute("aria-label", item.name + " 样机预览");
     const status = element("p", "feedback", "正在生成…");
     cell.append(element("strong", "", item.name), status, canvas);
-    Promise.all([art, loadBitmap(templateUrl(item.id))]).then(([pattern, template]) => {
+    const overlay = item.layered ? loadBitmap("/api/catalog/templates/" + item.id + "/mask") : null;
+    Promise.allSettled([art, loadBitmap(templateUrl(item.id)), overlay]).then(([pattern, base, mask]) => {
       try {
         if (!cell.isConnected) return;
-        drawMockup(canvas, template, pattern, item);
+        const error = [pattern, base, mask].find(result => result.status === "rejected");
+        if (error) {
+          status.textContent = error.reason.message;
+          return;
+        }
+        drawMockup(canvas, base.value, pattern.value, item, mask.value);
         canvas.hidden = false;
         status.hidden = true;
-      } finally { template.close(); }
-    }).catch(error => { status.textContent = error.message; });
+      } finally {
+        base.value?.close();
+        mask.value?.close();
+      }
+    });
     return cell;
   }));
 }

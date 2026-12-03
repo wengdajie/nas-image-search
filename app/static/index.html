@@ -129,14 +129,26 @@
             <option value="bmp">BMP</option><option value="ico">ICO</option>
           </select></label>
           <label>尺寸<select id="search-size"><option value="">全部尺寸</option></select></label>
-          <label>排序<select id="gallery-order"><option value="newest">最新入库</option><option value="oldest">最早入库</option><option value="name">文件名</option></select></label>
+          <label data-gallery-only>排序<select id="gallery-order"><option value="newest">最新入库</option><option value="oldest">最早入库</option><option value="name">文件名</option></select></label>
+          <label data-gallery-only>入库起始<input id="gallery-from" type="date"></label>
+          <label data-gallery-only>入库截止<input id="gallery-until" type="date"></label>
           <button class="button secondary" type="submit">应用筛选</button>
         </form>
+        <p id="gallery-filter-feedback" class="feedback" role="status"></p>
 
-    <section class="results" aria-labelledby="results-title" aria-busy="true">
+    <section class="results" aria-labelledby="results-title" aria-busy="false" hidden>
       <div class="results-header">
         <div><h2 id="results-title">全部素材</h2><p id="results-summary">正在载入图库</p></div>
-        <button id="show-gallery" class="button secondary" type="button" hidden><span aria-hidden="true">←</span> 返回图库</button>
+        <div class="gallery-display" id="gallery-display" hidden>
+          <label>展示<select id="gallery-layout">
+            <option value="grid">网格</option><option value="masonry">瀑布流</option><option value="list">列表</option>
+          </select></label>
+          <label>缩略图大小<input type="range" id="gallery-scale" min="100" max="280" step="10" value="160"></label>
+          <label>每页<select id="gallery-page-size">
+            <option value="24">24 张</option><option value="48">48 张</option>
+            <option value="100">100 张</option><option value="200">200 张</option>
+          </select></label>
+        </div>
       </div>
       <ul id="grid" class="grid"></ul>
       <div id="empty" class="empty" hidden>
@@ -258,33 +270,42 @@
       <section class="catalog-section">
         <h3>尺寸分类</h3>
         <form id="size-form" class="catalog-entry">
-          <label>名称<input name="name" maxlength="60" placeholder="例如，菲林壳" required></label>
-          <label>宽度 px<input name="width" type="number" min="1" max="100000" required></label>
-          <label>高度 px<input name="height" type="number" min="1" max="100000" required></label>
-          <button class="button primary" type="submit">新增分类</button>
+          <label>名称<input name="name" maxlength="60" placeholder="例如，通用壳" required></label>
+          <div id="size-rows" class="catalog-rows"></div>
+          <div class="file-inline">
+            <button class="button secondary" id="size-add" type="button">添加一组尺寸</button>
+            <button class="button primary" id="size-save" type="submit">新增分类</button>
+            <button class="button secondary" id="size-cancel" type="button" hidden>取消编辑</button>
+          </div>
         </form>
         <ul id="size-list" class="catalog-list"></ul>
       </section>
       <section class="catalog-section">
         <h3>样机模板</h3>
+        <p class="feedback">底图和蒙版使用相同画布尺寸。蒙版的透明区域露出图案，图案等比居中填满画布。</p>
         <form id="template-form" class="catalog-entry">
-          <label id="template-files-label">PNG / JPG / WebP<input name="templates" type="file" accept=".png,.jpg,.jpeg,.webp" multiple required></label>
-          <label id="template-name-label" hidden>名称<input name="name" maxlength="60"></label>
-          <div class="catalog-entry placement">
-            <label>左 %<input name="x" type="number" min="0" max="99" value="12" required></label>
-            <label>上 %<input name="y" type="number" min="0" max="99" value="8" required></label>
-            <label>宽 %<input name="width" type="number" min="1" max="100" value="76" required></label>
-            <label>高 %<input name="height" type="number" min="1" max="100" value="84" required></label>
-            <label>圆角 %<input name="radius" type="number" min="0" max="50" value="12" required></label>
+          <div id="template-rows" class="catalog-rows"></div>
+          <div class="file-inline">
+            <button id="template-add" class="button secondary" type="button">添加一套样机</button>
+            <button id="template-save" class="button primary" type="submit">保存样机</button>
+            <button id="template-cancel" class="button secondary" type="button" hidden>取消编辑</button>
           </div>
-          <label>叠放<select name="layer"><option value="back">图案盖在模板上</option><option value="front">图案置于透明模板下</option></select></label>
-          <label>图案适配<select name="fit"><option value="cover">填满印刷区</option><option value="contain">完整显示</option></select></label>
-          <button id="template-save" class="button primary" type="submit">批量添加</button>
-          <button id="template-cancel" class="button secondary" type="button" hidden>取消编辑</button>
         </form>
-        <p class="feedback">可一次选择多个模板。带透明印刷窗口的 PNG 可叠在图案上，保留边框和镜头。</p>
         <ul id="template-list" class="catalog-list"></ul>
       </section>
+    </div>
+  </dialog>
+
+  <dialog id="asset-dialog" class="catalog-dialog asset-dialog" aria-labelledby="asset-title">
+    <div class="dialog-top">
+      <div><h2 id="asset-title"></h2><p class="feedback" id="asset-info"></p></div>
+      <form method="dialog"><button class="button secondary" type="submit">关闭</button></form>
+    </div>
+    <div id="asset-stage" class="asset-stage"></div>
+    <p id="asset-feedback" class="feedback" role="status"></p>
+    <div class="file-inline">
+      <button id="asset-mockup" class="button secondary" type="button">样机预览</button>
+      <a id="asset-download" class="button secondary">下载原图</a>
     </div>
   </dialog>
 

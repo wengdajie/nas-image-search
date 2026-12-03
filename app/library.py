@@ -491,7 +491,8 @@ class Library:
             return [dict(row) for row in db.execute(
                 'SELECT path, error FROM assets WHERE error IS NOT NULL ORDER BY path LIMIT 100')]
 
-    def gallery(self, page, size=24, *, formats=(), dimensions=None, order='newest', folder='.'):
+    def gallery(self, page, size=24, *, formats=(), category=None, order='newest', folder='.',
+                added_from=None, added_until=None):
         sort = {
             'newest': 'added_at DESC, mtime DESC',
             'oldest': 'added_at ASC, mtime ASC',
@@ -505,18 +506,26 @@ class Library:
         if formats:
             conditions.append('format IN (' + ','.join('?' for _ in formats) + ')')
             parameters.extend(formats)
-        if dimensions:
-            conditions.append('width = ? AND height = ?')
-            parameters.extend(dimensions)
+        if category is not None:
+            conditions.append('''(width,height) IN
+                                 (SELECT width,height FROM size_options WHERE category=?)''')
+            parameters.append(category)
+        if added_from is not None:
+            conditions.append('COALESCE(added_at,mtime) >= ?')
+            parameters.append(added_from * 1_000_000)
+        if added_until is not None:
+            conditions.append('COALESCE(added_at,mtime) < ?')
+            parameters.append(added_until * 1_000_000)
         where = ' AND '.join(conditions)
         with closing(self.connect()) as db:
             db.execute('BEGIN')
             total = db.execute(f'SELECT COUNT(*) FROM assets WHERE {where}', parameters).fetchone()[0]
-            rows = db.execute(f'''SELECT path, id, format, width, height FROM assets WHERE {where}
+            rows = db.execute(f'''SELECT path, id, format, width, height, COALESCE(added_at,mtime) FROM assets WHERE {where}
                                   ORDER BY {sort}, path LIMIT ? OFFSET ?''',
                               (*parameters, size, (page - 1) * size))
-            return dict(items=[dict(_asset(path, identity, file_format), width=width, height=height)
-                               for path, identity, file_format, width, height in rows], total=total, page=page,
+            return dict(items=[dict(_asset(path, identity, file_format), width=width, height=height,
+                                    added_ms=added_at // 1_000_000)
+                               for path, identity, file_format, width, height, added_at in rows], total=total, page=page,
                         pages=max(1, math.ceil(total / size)), folder=self.folder)
 
     def thumb(self, identity):

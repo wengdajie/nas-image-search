@@ -75,28 +75,29 @@ def create_app(config=None):
         groups = {'jpg': ('JPG', 'JPEG'), 'tif': ('TIF', 'TIFF')}
         return groups.get(value, (value.upper(),) if value else ())
 
-    def dimensions_for(category):
+    def size_category(category):
         if category == '':
             return None
         if not isinstance(category, str) or not category.isascii() or not category.isdecimal() or len(category) > 10:
             raise ValueError('请选择有效的尺寸分类')
         with closing(library.connect()) as db:
-            row = db.execute('SELECT width, height FROM size_categories WHERE id=?', (int(category),)).fetchone()
+            row = db.execute('SELECT id FROM size_categories WHERE id=?', (int(category),)).fetchone()
         if row is None:
             raise ValueError('该尺寸分类已移除，请重新选择')
-        return tuple(row)
+        return row[0]
 
     def search_filter(folder, file_format, category):
         if not isinstance(folder, str) or not isinstance(file_format, str):
             raise ValueError('搜索筛选条件无效')
         folder = library._normalize(folder.strip())
         formats = formats_for(file_format)
-        dimensions = dimensions_for(category)
+        category_id = size_category(category)
         allowed = None
-        if dimensions:
+        if category_id is not None:
             with closing(library.connect()) as db:
                 allowed = {row[0] for row in db.execute(
-                    'SELECT id FROM assets WHERE width=? AND height=? AND error IS NULL', dimensions)}
+                    """SELECT a.id FROM size_options s JOIN assets a ON a.width=s.width AND a.height=s.height
+                       WHERE s.category=? AND a.error IS NULL""", (category_id,))}
         if folder == '.' and not formats and allowed is None:
             return None
 
@@ -145,11 +146,20 @@ def create_app(config=None):
             return error('请选择有效的排序方式', 400)
         try:
             formats = formats_for(request.args.get('format', ''))
-            dimensions = dimensions_for(request.args.get('category', ''))
+            category_id = size_category(request.args.get('category', ''))
             folder = library._normalize(request.args.get('folder', '').strip())
+            size = int(request.args.get('page_size', '24'))
+            if not 1 <= size <= 200:
+                raise ValueError('每页数量应为 1 至 200')
+            start, end = [int(value) if value else None
+                          for value in (request.args.get('added_from'), request.args.get('added_until'))]
+            if (any(value is not None and not -9_000_000_000_000 <= value <= 9_000_000_000_000
+                    for value in (start, end)) or (start is not None and end is not None and start >= end)):
+                raise ValueError('请选择有效的入库时间范围')
         except ValueError as exception:
             return error(str(exception), 400)
-        return jsonify(library.gallery(page, formats=formats, dimensions=dimensions, order=order, folder=folder))
+        return jsonify(library.gallery(page, size, formats=formats, category=category_id, order=order, folder=folder,
+                                       added_from=start, added_until=end))
 
     @app.get('/api/thumb/<identity>')
     def thumb(identity):
@@ -209,7 +219,7 @@ def create_app(config=None):
                 image = analysis.resize((WIDTH, max(1, round(WIDTH * analysis.height / analysis.width))))
             if mode == 'similar':
                 visual = library.search(image, 100, include=include)['items']
-                items = semantic.search(analysis, include=include, visual=visual)
+                items = semantic.search(analysis, limit=30, include=include, visual=visual)[:30]
                 response = dict(items=items, folder=library.folder)
             else:
                 response = library.search(image, analysis=analysis, include=include)

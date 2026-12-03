@@ -5,7 +5,8 @@ const results = document.querySelector(".results");
 const state = {
   folder: null, folderLabel: null, page: 1, mode: "gallery", revision: 0, statusRequest: 0,
   signature: "", scanMessage: "", startingScan: false, running: false, connected: false,
-  image: null, crop: null, match: "original", searchRequest: null, view: "home", semantic: null
+  image: null, crop: null, match: "original", searchRequest: null, view: "home", semantic: null,
+  galleryFilters: {}, assetPreview: 0
 };
 
 async function api(url, options) {
@@ -71,6 +72,43 @@ function element(tag, className, text) {
   return node;
 }
 
+const dateLabel = new Intl.DateTimeFormat("zh-CN", {dateStyle:"medium"});
+
+function openAsset(item, folder) {
+  const ticket = ++state.assetPreview;
+  const dialog = byId("asset-dialog");
+  label("asset-title", item.name);
+  label("asset-info", [
+    item.format, item.width && item.height ? item.width + " × " + item.height + " px" : "",
+    item.added_ms == null ? "" : "入库 " + dateLabel.format(item.added_ms)
+  ].filter(Boolean).join(" · "));
+  const stage = byId("asset-stage");
+  const preview = element("img");
+  preview.alt = item.name;
+  preview.src = item.thumbnail;
+  stage.replaceChildren(preview);
+  feedback("asset-feedback", "正在加载大图…");
+  const large = new Image();
+  large.alt = item.name;
+  large.onload = () => {
+    if (ticket !== state.assetPreview) return;
+    stage.replaceChildren(large);
+    feedback("asset-feedback", "");
+  };
+  large.onerror = () => {
+    if (ticket === state.assetPreview) feedback("asset-feedback", "大图无法预览，可下载原图。", true);
+  };
+  large.src = "/api/catalog/art/" + item.thumbnail.split("/").pop();
+  byId("asset-download").href = "/api/files/download?" + new URLSearchParams({path:item.path});
+  byId("asset-mockup").onclick = () => openMockups(item);
+  dialog.showModal();
+}
+
+byId("asset-dialog").addEventListener("close", () => {
+  state.assetPreview++;
+  byId("asset-stage").replaceChildren();
+});
+
 function makeCard(item, folder, first, natural) {
   const path = fullPath(folder, item.path);
   const card = element("li", "card");
@@ -80,7 +118,12 @@ function makeCard(item, folder, first, natural) {
   image.decoding = "async";
   image.alt = "";
   image.src = item.thumbnail;
-  figure.append(image);
+  const preview = element("button", "card-preview");
+  preview.type = "button";
+  preview.setAttribute("aria-label", "查看 " + item.name);
+  preview.onclick = () => openAsset(item, folder);
+  preview.append(image);
+  figure.append(preview);
   const body = element("div", "card-body");
   const meta = element("div", "card-meta");
   meta.append(element("span", "format", item.format));
@@ -114,23 +157,28 @@ function makeCard(item, folder, first, natural) {
       add.textContent = "已入库";
     } catch (error) { add.textContent = error.message; add.disabled = false; }
   };
-  body.append(meta, name, footer, mockup, add);
+  body.append(meta, name);
+  if (item.added_ms != null) body.append(element("time", "card-date", dateLabel.format(item.added_ms)));
+  const actions = element("div", "card-actions");
+  actions.append(mockup, add);
+  body.append(footer, actions);
   card.append(figure, body);
   return card;
 }
 
 function render(payload, search, natural = false) {
+  results.hidden = false;
   label("results-title", natural ? "语义搜索结果" : payload.mode === "original" ? "原稿候选" : search ? "相似素材" : "全部素材");
   label("results-summary", search
     ? payload.items.length + " 个结果 · " + (natural ? "按语义相关度排序" : "按相似度排序") + " · 匹配 " + payload.elapsed_ms + " ms"
     : payload.total + " 个已索引素材");
-  byId("show-gallery").hidden = !search;
-  byId("gallery-order").disabled = search;
+  byId("gallery-display").hidden = search;
   byId("grid").replaceChildren(...payload.items.map((item, index) => makeCard(item, payload.folder, index === 0, natural)));
+  const filtered = Object.values(search ? searchFilters() : state.galleryFilters).some(Boolean);
   byId("empty").hidden = payload.items.length !== 0;
-  label("empty-title", search || Object.values(searchFilters()).some(Boolean)
+  label("empty-title", search || filtered
     ? "索引中没有符合条件的结果" : state.running ? "正在建立索引" : "图库暂无可用素材");
-  label("empty-description", search || Object.values(searchFilters()).some(Boolean)
+  label("empty-description", search || filtered
     ? "可以调整筛选条件或更换搜索内容。" : state.running ? "缩略图生成后会逐步显示。" :
     "请确认 Docker 项目中设置的图库目录，或点击「扫描更新」。");
   byId("pager").hidden = search || payload.pages <= 1;
@@ -140,12 +188,37 @@ function render(payload, search, natural = false) {
   results.setAttribute("aria-busy", "false");
 }
 
+function displayGalleryOptions() {
+  const grid = byId("grid");
+  grid.dataset.layout = state.view === "gallery" ? byId("gallery-layout").value : "search";
+  grid.style.setProperty("--thumbnail-size", byId("gallery-scale").value + "px");
+  grid.style.setProperty("--thumbnail-column", (Number(byId("gallery-scale").value) + 24) + "px");
+}
+
+function readGalleryFilters() {
+  const first = byId("gallery-from").value;
+  const last = byId("gallery-until").value;
+  const query = searchFilters();
+  if (first && last && first > last) throw new Error("入库截止日期不能早于起始日期。");
+  if (first) query.added_from = new Date(first + "T00:00:00").getTime();
+  if (last) {
+    const end = new Date(last + "T00:00:00");
+    end.setDate(end.getDate() + 1);
+    query.added_until = end.getTime();
+  }
+  return query;
+}
+
 async function showGallery(page = 1) {
+  if (state.view !== "gallery") return;
+  results.hidden = false;
+  byId("gallery-display").hidden = false;
   state.searchRequest?.abort();
   state.mode = "gallery";
   const revision = ++state.revision;
   try {
-    const query = new URLSearchParams({...searchFilters(), page, order: byId("gallery-order").value});
+    const query = new URLSearchParams({...state.galleryFilters, page, order: byId("gallery-order").value,
+      page_size: byId("gallery-page-size").value});
     const payload = await api("/api/gallery?" + query);
     if (revision !== state.revision || payload.folder !== state.folder) return;
     if (page > payload.pages) {
@@ -205,7 +278,7 @@ function applyStatus(value) {
     byId("grid").replaceChildren();
     byId("pager").hidden = true;
     byId("empty").hidden = true;
-    byId("show-gallery").hidden = true;
+    results.hidden = state.view !== "gallery";
     label("results-title", "全部素材");
     label("results-summary", "正在载入图库");
     results.setAttribute("aria-busy", "true");
@@ -231,7 +304,7 @@ function applyStatus(value) {
     feedback("scan-feedback", value.message, Boolean(value.message));
   }
   state.scanMessage = value.message;
-  if (["gallery","image","text"].includes(state.view) && state.mode === "gallery" && signature !== state.signature) showGallery(state.page);
+  if (state.view === "gallery" && signature !== state.signature) showGallery(state.page);
   state.signature = signature;
 }
 
@@ -297,6 +370,7 @@ async function search(file, crop = null) {
   byId("crop-open").hidden = true;
   byId("crop-clear").hidden = true;
   feedback("search-feedback", state.match === "original" ? "正在查找原稿…" : "正在查找相似素材…");
+  results.hidden = true;
   results.setAttribute("aria-busy", "true");
   const form = new FormData();
   form.set("image", file, file.name || "clipboard.png");
@@ -320,7 +394,7 @@ async function search(file, crop = null) {
   } catch (error) {
     if (revision !== state.revision || error.name === "AbortError") return;
     feedback("search-feedback", error.message, true);
-    showGallery(state.page);
+    results.setAttribute("aria-busy", "false");
   } finally {
     if (state.searchRequest === controller) state.searchRequest = null;
   }
@@ -351,6 +425,11 @@ function openView(view) {
     document.dispatchEvent(new Event("manager:open"));
     return;
   }
+  results.hidden = view !== "gallery";
+  byId("gallery-display").hidden = view !== "gallery";
+  byId("gallery-filter-feedback").hidden = view !== "gallery";
+  for (const control of document.querySelectorAll("[data-gallery-only]")) control.hidden = view !== "gallery";
+  displayGalleryOptions();
   const text = view === "text";
   label("search-title", text ? "自然语言搜索" : "以图搜图");
   label("search-subtitle", text ? "描述颜色、物件或场景，从图库中找相关画面。" : "上传参考图，在当前图库中查找相似素材。");
@@ -358,7 +437,13 @@ function openView(view) {
   byId("text-tools").hidden = !text;
   resetReference();
   feedback("text-feedback", "");
-  showGallery(1);
+  if (view === "gallery") {
+    try {
+      state.galleryFilters = readGalleryFilters();
+      feedback("gallery-filter-feedback", "");
+    } catch (error) { feedback("gallery-filter-feedback", error.message, true); }
+    showGallery(1);
+  }
 }
 
 async function searchText(event) {
@@ -374,6 +459,7 @@ async function searchText(event) {
   const revision = ++state.revision;
   state.mode = "search";
   feedback("text-feedback", "正在查找相关画面…");
+  results.hidden = true;
   results.setAttribute("aria-busy", "true");
   try {
     const payload = await api("/api/search/text", {
@@ -386,7 +472,7 @@ async function searchText(event) {
   } catch (error) {
     if (revision !== state.revision || error.name === "AbortError") return;
     feedback("text-feedback", error.message, true);
-    showGallery(state.page);
+    results.setAttribute("aria-busy", "false");
   } finally {
     if (state.searchRequest === controller) state.searchRequest = null;
   }
@@ -408,8 +494,13 @@ for (const button of document.querySelectorAll("[data-match]")) {
 }
 byId("search-filters").addEventListener("submit", event => {
   event.preventDefault();
-  if (state.mode === "gallery") showGallery(1);
-  else if (state.view === "text") searchText();
+  if (state.view === "gallery") {
+    try {
+      state.galleryFilters = readGalleryFilters();
+      feedback("gallery-filter-feedback", "");
+      showGallery(1);
+    } catch (error) { feedback("gallery-filter-feedback", error.message, true); }
+  } else if (state.view === "text" && byId("text-query").value.trim()) searchText();
   else if (state.image) search(state.image, state.crop);
 });
 
@@ -471,11 +562,9 @@ cropStage.addEventListener("lostpointercapture", () => { cropStart = null; });
 byId("rescan").addEventListener("click", startScan);
 byId("previous").addEventListener("click", () => showGallery(state.page - 1));
 byId("next").addEventListener("click", () => showGallery(state.page + 1));
-byId("show-gallery").addEventListener("click", () => {
-  resetReference();
-  feedback("text-feedback", "");
-  showGallery(state.page);
-});
+byId("gallery-layout").addEventListener("change", displayGalleryOptions);
+byId("gallery-scale").addEventListener("input", displayGalleryOptions);
+byId("gallery-page-size").addEventListener("change", () => showGallery(1));
 byId("errors").addEventListener("click", async () => {
   try {
     const payload = await api("/api/errors");
