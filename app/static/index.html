@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="/static/styles.css">
   <script defer src="/static/gallery.js"></script>
   <script defer src="/static/manager.js"></script>
+  <script defer src="/static/catalog.js"></script>
 </head>
 <body>
   <header class="masthead">
@@ -18,6 +19,7 @@
         <button type="button" data-view="image" aria-pressed="true">以图搜图</button>
         <button type="button" data-view="text" aria-pressed="false">自然语言</button>
         <button type="button" data-view="files" aria-pressed="false">文件管理</button>
+        <button type="button" id="catalog-open">设置</button>
       </nav>
       <span id="index-state" class="index-state" role="status" data-state="idle">正在连接</span>
     </div>
@@ -59,18 +61,6 @@
           <p id="semantic-status" class="formats" role="status">正在读取语义索引状态</p>
           <p id="text-feedback" class="formats" role="status"></p>
         </div>
-        <form id="search-filters" class="search-filters" aria-label="搜索筛选">
-          <input id="search-folder" aria-label="子目录" maxlength="1024" placeholder="子目录 · 全部">
-          <select id="search-format" aria-label="文件格式">
-            <option value="">全部格式</option>
-            <option value="psd">PSD</option><option value="psb">PSB</option>
-            <option value="tif">TIF / TIFF</option><option value="ai">AI</option>
-            <option value="jpg">JPG / JPEG</option><option value="png">PNG</option>
-            <option value="webp">WebP</option><option value="gif">GIF</option>
-            <option value="bmp">BMP</option><option value="ico">ICO</option>
-          </select>
-          <button class="button secondary" type="submit">应用筛选</button>
-        </form>
       </div>
     </section>
 
@@ -88,6 +78,21 @@
       </div>
     </section>
     <p id="scan-feedback" class="feedback scan-feedback" role="status"></p>
+
+        <form id="search-filters" class="catalog-filters" aria-label="图库筛选">
+          <label>目录<input id="search-folder" aria-label="子目录" maxlength="1024" placeholder="全部子目录"></label>
+          <label>格式<select id="search-format" aria-label="文件格式">
+            <option value="">全部格式</option>
+            <option value="psd">PSD</option><option value="psb">PSB</option>
+            <option value="tif">TIF / TIFF</option><option value="ai">AI</option>
+            <option value="jpg">JPG / JPEG</option><option value="png">PNG</option>
+            <option value="webp">WebP</option><option value="gif">GIF</option>
+            <option value="bmp">BMP</option><option value="ico">ICO</option>
+          </select></label>
+          <label>尺寸<select id="search-size"><option value="">全部尺寸</option></select></label>
+          <label>排序<select id="gallery-order"><option value="newest">最新入库</option><option value="oldest">最早入库</option><option value="name">文件名</option></select></label>
+          <button class="button secondary" type="submit">应用筛选</button>
+        </form>
 
     <section class="results" aria-labelledby="results-title" aria-busy="true">
       <div class="results-header">
@@ -199,6 +204,54 @@
       <div class="file-inline"><button type="button" id="crop-cancel" class="button secondary">取消</button>
       <button type="submit" class="button primary">搜索选区</button></div>
     </form>
+  </dialog>
+
+  <dialog id="catalog-dialog" class="catalog-dialog" aria-labelledby="catalog-title">
+    <div class="dialog-top"><h2 id="catalog-title">图库设置</h2><button class="button secondary" id="catalog-close" type="button">关闭</button></div>
+    <p id="catalog-feedback" class="feedback" role="status"></p>
+    <form id="catalog-login" class="file-inline" hidden>
+      <input id="catalog-password" type="password" aria-label="管理密码" autocomplete="current-password" placeholder="文件管理密码" required>
+      <button class="button primary" type="submit">登录</button>
+    </form>
+    <div id="catalog-editor" hidden>
+      <section class="catalog-section">
+        <h3>尺寸分类</h3>
+        <form id="size-form" class="catalog-entry">
+          <label>名称<input name="name" maxlength="60" placeholder="例如，菲林壳" required></label>
+          <label>宽度 px<input name="width" type="number" min="1" max="100000" required></label>
+          <label>高度 px<input name="height" type="number" min="1" max="100000" required></label>
+          <button class="button primary" type="submit">新增分类</button>
+        </form>
+        <ul id="size-list" class="catalog-list"></ul>
+      </section>
+      <section class="catalog-section">
+        <h3>样机模板</h3>
+        <form id="template-form" class="catalog-entry">
+          <label id="template-files-label">PNG / JPG / WebP<input name="templates" type="file" accept=".png,.jpg,.jpeg,.webp" multiple required></label>
+          <label id="template-name-label" hidden>名称<input name="name" maxlength="60"></label>
+          <div class="catalog-entry placement">
+            <label>左 %<input name="x" type="number" min="0" max="99" value="12" required></label>
+            <label>上 %<input name="y" type="number" min="0" max="99" value="8" required></label>
+            <label>宽 %<input name="width" type="number" min="1" max="100" value="76" required></label>
+            <label>高 %<input name="height" type="number" min="1" max="100" value="84" required></label>
+            <label>圆角 %<input name="radius" type="number" min="0" max="50" value="12" required></label>
+          </div>
+          <label>叠放<select name="layer"><option value="back">图案盖在模板上</option><option value="front">图案置于透明模板下</option></select></label>
+          <label>图案适配<select name="fit"><option value="cover">填满印刷区</option><option value="contain">完整显示</option></select></label>
+          <button id="template-save" class="button primary" type="submit">批量添加</button>
+          <button id="template-cancel" class="button secondary" type="button" hidden>取消编辑</button>
+        </form>
+        <p class="feedback">可一次选择多个模板。带透明印刷窗口的 PNG 可叠在图案上，保留边框和镜头。</p>
+        <ul id="template-list" class="catalog-list"></ul>
+      </section>
+    </div>
+  </dialog>
+
+  <dialog id="mockup-dialog" class="catalog-dialog mockup-dialog" aria-labelledby="mockup-title">
+    <div class="dialog-top"><div><h2 id="mockup-title">样机预览</h2><p id="mockup-name" class="feedback"></p></div><button class="button secondary" id="mockup-close" type="button">关闭</button></div>
+    <p id="mockup-feedback" class="feedback" role="status"></p>
+    <div id="mockup-select" class="mockup-select" role="group" aria-label="选择样机模板"></div>
+    <ul id="mockup-grid" class="mockup-grid"></ul>
   </dialog>
 
   <div id="toast" class="toast" role="status" hidden></div>

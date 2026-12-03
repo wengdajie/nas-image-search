@@ -83,6 +83,7 @@ function makeCard(item, folder, first, natural) {
   const body = element("div", "card-body");
   const meta = element("div", "card-meta");
   meta.append(element("span", "format", item.format));
+  if (item.width && item.height) meta.append(element("span", "dimension", item.width + " × " + item.height));
   if (item.score !== undefined) {
     if (first) card.classList.add("top-match");
     const score = element("span", "score", item.score.toFixed(1) + (natural ? "" : "%"));
@@ -99,7 +100,11 @@ function makeCard(item, folder, first, natural) {
   copy.setAttribute("aria-label", "复制 " + item.name + " 的路径");
   copy.addEventListener("click", () => copyPath(path));
   footer.append(dir, copy);
-  body.append(meta, name, footer);
+  const mockup = element("button", "text-button mockup-link", "样机预览");
+  mockup.type = "button";
+  mockup.setAttribute("aria-label", "预览 " + item.name + " 的样机");
+  mockup.addEventListener("click", () => openMockups(item));
+  body.append(meta, name, footer, mockup);
   card.append(figure, body);
   return card;
 }
@@ -110,10 +115,13 @@ function render(payload, search, natural = false) {
     ? payload.items.length + " 个结果 · " + (natural ? "按语义相关度排序" : "按相似度排序") + " · 匹配 " + payload.elapsed_ms + " ms"
     : payload.total + " 个已索引素材");
   byId("show-gallery").hidden = !search;
+  byId("gallery-order").disabled = search;
   byId("grid").replaceChildren(...payload.items.map((item, index) => makeCard(item, payload.folder, index === 0, natural)));
   byId("empty").hidden = payload.items.length !== 0;
-  label("empty-title", search ? "索引中没有符合条件的结果" : state.running ? "正在建立索引" : "图库暂无可用素材");
-  label("empty-description", search ? "可以调整筛选条件或更换搜索内容。" : state.running ? "缩略图生成后会逐步显示。" :
+  label("empty-title", search || Object.values(searchFilters()).some(Boolean)
+    ? "索引中没有符合条件的结果" : state.running ? "正在建立索引" : "图库暂无可用素材");
+  label("empty-description", search || Object.values(searchFilters()).some(Boolean)
+    ? "可以调整筛选条件或更换搜索内容。" : state.running ? "缩略图生成后会逐步显示。" :
     "请确认 Docker 项目中设置的图库目录，或点击「扫描更新」。");
   byId("pager").hidden = search || payload.pages <= 1;
   byId("previous").disabled = payload.page <= 1;
@@ -127,7 +135,8 @@ async function showGallery(page = 1) {
   state.mode = "gallery";
   const revision = ++state.revision;
   try {
-    const payload = await api("/api/gallery?page=" + page);
+    const query = new URLSearchParams({...searchFilters(), page, order: byId("gallery-order").value});
+    const payload = await api("/api/gallery?" + query);
     if (revision !== state.revision || payload.folder !== state.folder) return;
     if (page > payload.pages) {
       await showGallery(payload.pages);
@@ -251,7 +260,8 @@ async function startScan() {
 }
 
 function searchFilters() {
-  return {folder: byId("search-folder").value.trim(), format: byId("search-format").value};
+  return {folder: byId("search-folder").value.trim(), format: byId("search-format").value,
+    category: byId("search-size").value};
 }
 
 async function search(file, crop = null) {
@@ -377,9 +387,9 @@ for (const button of document.querySelectorAll("[data-match]")) {
 }
 byId("search-filters").addEventListener("submit", event => {
   event.preventDefault();
-  if (state.view === "text") searchText();
+  if (state.mode === "gallery") showGallery(1);
+  else if (state.view === "text") searchText();
   else if (state.image) search(state.image, state.crop);
-  else byId("pick").focus();
 });
 
 const cropDialog = byId("crop-dialog");

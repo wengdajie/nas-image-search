@@ -33,6 +33,7 @@ jobs:
             jq -e '.services.gallery.volumes[0].read_only != true'
           node --check app/static/gallery.js
           node --check app/static/manager.js
+          node --check app/static/catalog.js
       - name: Build and smoke-test the container
         run: |
           docker buildx build --load --platform linux/amd64 --tag nas-gallery-smoke .

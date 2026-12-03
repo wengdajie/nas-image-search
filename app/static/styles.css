@@ -186,15 +186,12 @@ dialog p, dialog li { color: var(--muted); margin-top: 8px; font-size: .86rem; o
   *, *::before, *::after { transition: none !important; }
 }
 
-.search-modes, .search-filters { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
-.search-modes button, .search-filters input, .search-filters select {
+.search-modes { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.search-modes button {
   border-radius: 7px; padding: 7px 10px; color: #ebeaf4; background: #292a40;
   border: 1px solid #535570; font: inherit; font-size: .84rem;
 }
 .search-modes button[aria-pressed="true"] { color: #fff; background: #4b55db; border-color: #8991ff; }
-.search-filters input { width: min(170px, 100%); }
-.search-filters input::placeholder { color: #c6c4d6; }
-.search-filters .button { min-height: 36px; padding: 5px 9px; }
 #crop-open, #crop-clear { color: #d5d8ff; margin-right: 8px; }
 #crop-dialog { max-width: min(94vw, 660px); }
 #crop-stage { position: relative; width: fit-content; margin: 12px auto; touch-action: none; cursor: crosshair; }
@@ -209,3 +206,43 @@ dialog p, dialog li { color: var(--muted); margin-top: 8px; font-size: .86rem; o
 #export-panel .file-inline { margin-top: 7px; }
 #export-link { text-decoration: none; }
 #move-conflicts { font-size: .85rem; padding-left: 22px; overflow-wrap: anywhere; }
+
+.catalog-filters { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; padding: 16px;
+  margin: 16px 0 20px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+.catalog-filters label, .catalog-entry label { display: grid; gap: 5px; min-width: 0; color: var(--muted); font-size: .79rem; }
+.catalog-filters input, .catalog-filters select, .catalog-entry input, .catalog-entry select {
+  max-width: 100%; min-height: 38px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 7px;
+  background: var(--white); color: var(--ink); font: inherit; font-size: .84rem;
+}
+.catalog-filters label { flex: 1 1 118px; }
+.catalog-filters select { text-overflow: ellipsis; }
+.catalog-filters button { min-height: 38px; }
+.dimension { font-size: .72rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.mockup-link { justify-self: start; align-self: start; color: var(--blue); margin-top: 8px; }
+.catalog-dialog { width: min(92vw, 760px); max-width: none; max-height: 88vh; overflow: auto; }
+.catalog-dialog .dialog-top { align-items: center; }
+.catalog-section { margin-top: 18px; border-top: 1px solid var(--line); padding-top: 14px; }
+.catalog-section h3 { margin: 0 0 10px; font-size: 1rem; }
+.catalog-entry { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; margin: 10px 0; }
+.catalog-entry label { flex: 1 1 108px; }
+.catalog-entry.placement { flex: 1 0 100%; margin: 0; }
+.catalog-entry.placement label { flex: 1 1 58px; }
+.catalog-entry.placement input { width: 100%; }
+.catalog-list { padding: 0; list-style: none; }
+.catalog-list li { display: flex; align-items: center; gap: 12px; padding: 7px 0;
+  border-bottom: 1px solid var(--line); font-size: .86rem; }
+.catalog-list li span { flex: 1; overflow-wrap: anywhere; min-width: 0; }
+.catalog-list button { flex-shrink: 0; }
+.template-thumb { width: 36px; height: 40px; object-fit: contain; background: var(--page); border-radius: 5px; }
+.mockup-dialog { width: min(93vw, 1080px); }
+.mockup-select { display: flex; flex-wrap: wrap; gap: 7px; margin: 12px 0 16px; }
+.mockup-option { display: inline-flex; gap: 6px; align-items: center; padding: 6px 10px;
+  border: 1px solid var(--line); border-radius: 100px; background: var(--surface); font-size: .8rem; }
+.mockup-option:has(:checked) { border-color: #9197ed; color: var(--blue); background: #eeefff; }
+.mockup-option input { accent-color: var(--blue); }
+.mockup-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 170px), 1fr));
+  gap: 12px; margin: 0; padding: 0; list-style: none; }
+.mockup-card { display: grid; place-items: center; align-content: start; gap: 9px; padding: 12px;
+  border: 1px solid var(--line); border-radius: 11px; background: var(--surface); }
+.mockup-card strong { text-align: center; font-size: .83rem; overflow-wrap: anywhere; }
+.mockup-card canvas { display: block; width: 100%; height: auto; }

@@ -41,7 +41,7 @@ with TemporaryDirectory() as temp:
 
     app = create_app(dict(LIBRARY_ROOT=share, DATA_DIR=base / 'data',
                           LIBRARY_SUBDIR='test', SCAN_INTERVAL_SECONDS=0,
-                          THUMBNAIL_DIR=base / 'thumbnails'))
+                          THUMBNAIL_DIR=base / 'thumbnails', FILE_PASSWORD='smoke-only-password'))
     with app.test_client() as client:
         assert client.get('/healthz').get_json() == {'ok': True}
         deadline = monotonic() + 10
@@ -112,6 +112,41 @@ with TemporaryDirectory() as temp:
         assert status['indexed'] == 2
         problem, = client.get('/api/errors').get_json()['scan']
         assert problem['path'] == '.' and '读取权限不足' in problem['error']
+
+        category = {'name': '样机图案', 'width': 200, 'height': 100}
+        assert client.post('/api/catalog/sizes', json=category).status_code == 401
+        csrf = client.post('/api/files/session', json={'password': 'smoke-only-password'}).get_json()['csrf']
+        catalog_headers = {'X-NAS-CSRF': csrf}
+        added = client.post('/api/catalog/sizes', json=category, headers=catalog_headers)
+        assert added.status_code == 201
+        category_id = str(added.get_json()['id'])
+        filtered = client.get(f'/api/gallery?format=tif&category={category_id}').get_json()
+        assert filtered['total'] == 1 and filtered['items'][0]['width'] == 200
+        assert image_search(category=category_id, format='tif').get_json()['items'][0]['name'] == 'sample.tif'
+
+        templates = client.post('/api/catalog/templates', headers=catalog_headers, data={
+            'templates': [(BytesIO(data), 'red.png'), (BytesIO(data), 'blue.png')],
+            'x': '10', 'y': '12', 'width': '80', 'height': '76',
+            'radius': '5', 'fit': 'cover', 'layer': 'back'
+        })
+        assert templates.status_code == 201 and templates.get_json()['count'] == 2
+        settings = client.get('/api/catalog').get_json()
+        assert [template['name'] for template in settings['templates']] == ['red', 'blue']
+        for template in settings['templates']:
+            preview = client.get(f"/api/catalog/templates/{template['id']}/image")
+            assert preview.status_code == 200 and preview.mimetype == 'image/png'
+        asset = client.get('/api/catalog/art/' + item['thumbnail'].rsplit('/', 1)[1])
+        assert asset.status_code == 200 and asset.mimetype == 'image/png'
+
+        Image.new('RGB', (92, 60), 'gold').save(folder / 'late.png')
+        with closing(app.extensions['library'].connect()) as db, db:
+            db.execute("UPDATE assets SET added_at=NULL, width=NULL, height=NULL WHERE path='sample.tif'")
+        app.extensions['library']._run_scan(False)
+        assert client.get('/api/gallery').get_json()['items'][0]['name'] == 'late.png'
+        filtered = client.get(f'/api/gallery?order=oldest&category={category_id}').get_json()
+        assert filtered['total'] == 2
+        with closing(app.extensions['library'].connect()) as db:
+            assert db.execute('SELECT COUNT(*) FROM embeddings').fetchone()[0] == 2
 
     reconfigured = create_app(dict(LIBRARY_ROOT=share, DATA_DIR=base / 'data',
                                    LIBRARY_SUBDIR='.', START_SCANNER=False,

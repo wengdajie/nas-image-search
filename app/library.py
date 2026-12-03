@@ -12,13 +12,13 @@ from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
 from threading import Lock, Thread
-from time import monotonic, sleep
+from time import monotonic, sleep, time_ns
 from tempfile import NamedTemporaryFile
 
 from PIL import Image
 
 from .geometry import RegionIndex, Verifier, describe
-from .imaging import ImageRenderError, SUFFIXES, png_bytes, search_images
+from .imaging import ImageRenderError, SUFFIXES, image_dimensions, png_bytes, search_images
 from .matching import SearchIndex, signatures
 
 
@@ -35,7 +35,10 @@ CREATE TABLE IF NOT EXISTS assets (
     ctime INTEGER NOT NULL,
     size INTEGER NOT NULL,
     search_features BLOB,
-    error TEXT
+    error TEXT,
+    width INTEGER,
+    height INTEGER,
+    added_at INTEGER
 );
 CREATE TABLE IF NOT EXISTS thumbnails (
     id TEXT PRIMARY KEY REFERENCES assets(id) ON DELETE CASCADE,
@@ -54,8 +57,8 @@ CREATE INDEX IF NOT EXISTS assets_gallery ON assets(path COLLATE NOCASE) WHERE e
 '''
 
 UPSERT = '''
-INSERT OR REPLACE INTO assets(path, id, format, mtime, ctime, size, search_features, error)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+INSERT OR REPLACE INTO assets(path, id, format, mtime, ctime, size, search_features, error, width, height, added_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 '''
 
 
@@ -120,6 +123,11 @@ class Library:
             columns = {row['name'] for row in db.execute('PRAGMA table_info(assets)')}
             if 'search_features' not in columns:
                 db.execute('ALTER TABLE assets ADD COLUMN search_features BLOB')
+            for column in ('width', 'height', 'added_at'):
+                if column not in columns:
+                    db.execute(f'ALTER TABLE assets ADD COLUMN {column} INTEGER')
+            db.execute('CREATE INDEX IF NOT EXISTS assets_dimensions ON assets(width, height) WHERE error IS NULL')
+            db.execute('CREATE INDEX IF NOT EXISTS assets_added ON assets(added_at DESC) WHERE error IS NULL')
             settings = dict(db.execute('SELECT name, value FROM settings'))
             if settings.get('source') != scope_id or settings.get('folder') != self.folder:
                 with db:
@@ -256,6 +264,7 @@ class Library:
     def _index(self, folder, manual):
         root = self._folder_path(folder)
         incomplete = False
+        scanned_at = time_ns()
 
         def on_walk_error(error, path=None):
             nonlocal incomplete
@@ -268,11 +277,12 @@ class Library:
         with closing(self.connect()) as db:
             db.execute('CREATE TEMP TABLE seen (path TEXT PRIMARY KEY) WITHOUT ROWID')
             previous = {row['path']: tuple(row)[1:] for row in db.execute('''
-                SELECT path, mtime, ctime, size, error, regions.id IS NOT NULL, assets.id FROM assets
+                SELECT path, mtime, ctime, size, error, regions.id IS NOT NULL, added_at, assets.id FROM assets
                 LEFT JOIN regions USING (id)
             ''')}
             seen = []
             changes = []
+            details = []
             previews = []
             regions = []
             checked = updated = 0
@@ -287,6 +297,7 @@ class Library:
                     with db:
                         db.executemany('INSERT INTO seen VALUES (?)', seen)
                         db.executemany(UPSERT, changes)
+                        db.executemany('UPDATE assets SET width=?, height=?, added_at=? WHERE id=?', details)
                         db.executemany('INSERT INTO thumbnails VALUES (?, ?)', previews)
                         db.executemany('INSERT INTO regions VALUES (?, ?, ?)', regions)
                     if changes:
@@ -300,6 +311,7 @@ class Library:
                     self.progress.update(checked=checked, updated=updated)
                 seen.clear()
                 changes.clear()
+                details.clear()
                 previews.clear()
                 regions.clear()
                 last_write = monotonic()
@@ -335,7 +347,8 @@ class Library:
                     if (not old or old[:3] != stamp or (manual and old[3])
                             or (old[3] is None and not old[4])):
                         try:
-                            record = self._convert(folder, path, suffix[1:].upper(), stamp)
+                            added_at = (old[5] or old[0]) if old else scanned_at
+                            record = self._convert(folder, path, suffix[1:].upper(), stamp, added_at)
                         except OSError as error:
                             if error.errno in (errno.ENOENT, errno.ELOOP, errno.ENOTDIR):
                                 continue
@@ -351,6 +364,16 @@ class Library:
                             previews.append((metadata_row[1], preview))
                             regions.append((metadata_row[1], *region))
                         updated += 1
+                    elif old[5] is None:
+                        dimensions = None, None
+                        try:
+                            if old[3] is None:
+                                with self._open_file(str(Path(folder) / path)) as stream:
+                                    dimensions = self._read_dimensions(stream, path)
+                        except OSError as error:
+                            on_walk_error(error, path)
+                        else:
+                            details.append((*dimensions, old[0], old[-1]))
                     seen.append((path,))
                     checked += 1
                     if len(seen) >= BATCH or len(changes) >= 16 or monotonic() - last_write >= 1:
@@ -415,12 +438,21 @@ class Library:
                         db.executemany('UPDATE assets SET search_features=?, error=? WHERE id=?', updates)
                     self.search_revision += 1
 
-    def _convert(self, folder, path, file_format, stamp):
+    @staticmethod
+    def _read_dimensions(stream, path):
+        try:
+            return image_dimensions(stream, path)
+        except Exception as error:
+            LOG.debug('Cannot read dimensions for %r: %s', path, error)
+            return None, None
+
+    def _convert(self, folder, path, file_format, stamp, added_at):
         identity = repr((folder, path, stamp)).encode()
         row = (path, hashlib.sha256(identity).hexdigest(), file_format, *stamp)
         with self._open_file(str(Path(folder) / path)) as stream:
             if _stamp(os.fstat(stream.fileno())) != stamp:
                 return None
+            dimensions = self._read_dimensions(stream, path)
             try:
                 image, analysis = search_images(stream, path)
                 rendered = (signatures(image).tobytes(), png_bytes(image), describe(analysis), None)
@@ -430,7 +462,7 @@ class Library:
             if _stamp(os.fstat(stream.fileno())) != stamp:
                 return None
         descriptor, preview, region, error = rendered
-        return (*row, descriptor, error), preview, region
+        return (*row, descriptor, error, *dimensions, added_at), preview, region
 
     def status(self):
         with self.lock, closing(self.connect()) as db:
@@ -445,14 +477,32 @@ class Library:
             return [dict(row) for row in db.execute(
                 'SELECT path, error FROM assets WHERE error IS NOT NULL ORDER BY path LIMIT 100')]
 
-    def gallery(self, page, size=24):
+    def gallery(self, page, size=24, *, formats=(), dimensions=None, order='newest', folder='.'):
+        sort = {
+            'newest': 'added_at DESC, mtime DESC',
+            'oldest': 'added_at ASC, mtime ASC',
+            'name': 'path COLLATE NOCASE'
+        }[order]
+        conditions = ['error IS NULL']
+        parameters = []
+        if folder != '.':
+            conditions.append('substr(path, 1, ?) = ?')
+            parameters.extend((len(folder) + 1, folder + '/'))
+        if formats:
+            conditions.append('format IN (' + ','.join('?' for _ in formats) + ')')
+            parameters.extend(formats)
+        if dimensions:
+            conditions.append('width = ? AND height = ?')
+            parameters.extend(dimensions)
+        where = ' AND '.join(conditions)
         with closing(self.connect()) as db:
             db.execute('BEGIN')
-            total = db.execute('SELECT COUNT(*) FROM assets WHERE error IS NULL').fetchone()[0]
-            rows = db.execute('''SELECT path, id, format FROM assets WHERE error IS NULL
-                                 ORDER BY path COLLATE NOCASE, path LIMIT ? OFFSET ?''',
-                              (size, (page - 1) * size))
-            return dict(items=[_asset(*row) for row in rows], total=total, page=page,
+            total = db.execute(f'SELECT COUNT(*) FROM assets WHERE {where}', parameters).fetchone()[0]
+            rows = db.execute(f'''SELECT path, id, format, width, height FROM assets WHERE {where}
+                                  ORDER BY {sort}, path LIMIT ? OFFSET ?''',
+                              (*parameters, size, (page - 1) * size))
+            return dict(items=[dict(_asset(path, identity, file_format), width=width, height=height)
+                               for path, identity, file_format, width, height in rows], total=total, page=page,
                         pages=max(1, math.ceil(total / size)), folder=self.folder)
 
     def thumb(self, identity):

@@ -5,10 +5,12 @@ import os
 import json
 from base64 import b64encode
 from pathlib import Path
+from contextlib import closing
 from time import perf_counter
 
 from flask import Flask, jsonify, request, send_file
 
+from .catalog import bind_catalog
 from .files import bind_files
 from .imaging import SUFFIXES, WIDTH, png_bytes, search_images
 from .library import Library, render_error_message
@@ -47,6 +49,7 @@ def create_app(config=None):
                               cache=app.config['SEMANTIC_CACHE'], base_url=app.config['SEMANTIC_ORIGIN'])
     app.extensions['semantic'] = semantic
     bind_files(app, library)
+    bind_catalog(app, library)
     if app.config['START_SCANNER']:
         library.start()
         semantic.start()
@@ -54,22 +57,45 @@ def create_app(config=None):
     def error(message, status):
         return jsonify(error=message), status
 
-    def search_filter(folder, file_format):
+    def formats_for(file_format):
+        if not isinstance(file_format, str):
+            raise ValueError('请选择支持的文件格式')
+        value = file_format.strip().lower()
+        if value and '.' + value not in SUFFIXES:
+            raise ValueError('请选择支持的文件格式')
+        groups = {'jpg': ('JPG', 'JPEG'), 'tif': ('TIF', 'TIFF')}
+        return groups.get(value, (value.upper(),) if value else ())
+
+    def dimensions_for(category):
+        if category == '':
+            return None
+        if not isinstance(category, str) or not category.isascii() or not category.isdecimal() or len(category) > 10:
+            raise ValueError('请选择有效的尺寸分类')
+        with closing(library.connect()) as db:
+            row = db.execute('SELECT width, height FROM size_categories WHERE id=?', (int(category),)).fetchone()
+        if row is None:
+            raise ValueError('该尺寸分类已移除，请重新选择')
+        return tuple(row)
+
+    def search_filter(folder, file_format, category):
         if not isinstance(folder, str) or not isinstance(file_format, str):
             raise ValueError('搜索筛选条件无效')
         folder = library._normalize(folder.strip())
-        file_format = file_format.strip().lower()
-        group = {'jpg': {'jpg', 'jpeg'}, 'tif': {'tif', 'tiff'}}
-        formats = group.get(file_format, {file_format})
-        if file_format and '.' + file_format not in SUFFIXES:
-            raise ValueError('请选择支持的文件格式')
-        if folder == '.' and not file_format:
+        formats = formats_for(file_format)
+        dimensions = dimensions_for(category)
+        allowed = None
+        if dimensions:
+            with closing(library.connect()) as db:
+                allowed = {row[0] for row in db.execute(
+                    'SELECT id FROM assets WHERE width=? AND height=? AND error IS NULL', dimensions)}
+        if folder == '.' and not formats and allowed is None:
             return None
 
         def include(asset):
-            path, _, suffix = asset
-            return (folder == '.' or path.startswith(folder + '/')) and (
-                not file_format or suffix.lower() in formats)
+            path, identity, suffix = asset
+            return ((folder == '.' or path.startswith(folder + '/'))
+                    and (not formats or suffix in formats)
+                    and (allowed is None or identity in allowed))
         return include
 
     @app.after_request
@@ -105,7 +131,16 @@ def create_app(config=None):
         page = request.args.get('page', 1, type=int)
         if not 1 <= page <= 10_000_000:
             return error('页码超出范围', 400)
-        return jsonify(library.gallery(page))
+        order = request.args.get('order', 'newest')
+        if order not in ('newest', 'oldest', 'name'):
+            return error('请选择有效的排序方式', 400)
+        try:
+            formats = formats_for(request.args.get('format', ''))
+            dimensions = dimensions_for(request.args.get('category', ''))
+            folder = library._normalize(request.args.get('folder', '').strip())
+        except ValueError as exception:
+            return error(str(exception), 400)
+        return jsonify(library.gallery(page, formats=formats, dimensions=dimensions, order=order, folder=folder))
 
     @app.get('/api/thumb/<identity>')
     def thumb(identity):
@@ -138,7 +173,8 @@ def create_app(config=None):
         if mode == 'similar' and (semantic.model is None or not semantic.indexed):
             return error('找相似素材需要可用的语义索引，请查看模型状态', 503)
         try:
-            include = search_filter(request.form.get('folder', ''), request.form.get('format', ''))
+            include = search_filter(request.form.get('folder', ''), request.form.get('format', ''),
+                                    request.form.get('category', ''))
             crop = json.loads(request.form.get('crop', 'null'))
             if crop is not None:
                 if (not isinstance(crop, list) or len(crop) != 4
@@ -187,7 +223,8 @@ def create_app(config=None):
         if semantic.model is None or semantic.indexed == 0:
             return error('语义索引正在准备，请查看页面上的模型状态', 503)
         try:
-            include = search_filter(payload.get('folder', ''), payload.get('format', ''))
+            include = search_filter(payload.get('folder', ''), payload.get('format', ''),
+                                    payload.get('category', ''))
         except ValueError as exception:
             return error(str(exception), 400)
         started = perf_counter()
@@ -201,6 +238,8 @@ def create_app(config=None):
 
     @app.errorhandler(413)
     def too_large(_exception):
+        if request.path == '/api/catalog/templates':
+            return error('批量上传模板的总大小上限为 48 MiB', 413)
         if request.path == '/api/files/upload':
             return error('单文件上限为 256 MiB', 413)
         return error('参考图上传上限为 32 MB', 413)

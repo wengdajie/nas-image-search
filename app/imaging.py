@@ -142,6 +142,26 @@ def _decode(stream, filename, target):
     return (*_raster(stream, target), None)
 
 
+def image_dimensions(stream, filename):
+    suffix = Path(filename).suffix.lower()
+    if suffix == '.ai':
+        return None, None
+    try:
+        if suffix in ('.psd', '.psb'):
+            header = stream.read(26)
+            if len(header) != 26 or header[:4] != b'8BPS':
+                return None, None
+            height, width = struct.unpack_from('>II', header, 14)
+            return (width, height) if width and height else (None, None)
+        with Image.open(stream, formats=RASTER_FORMATS) as source:
+            width, height = source.size
+            if source.getexif().get(274, 1) in (5, 6, 7, 8):
+                return height, width
+            return width, height
+    finally:
+        stream.seek(0)
+
+
 def thumbnail(stream, filename):
     with RENDER_LOCK:
         image, ratio, _ = _decode(stream, filename, 300)
