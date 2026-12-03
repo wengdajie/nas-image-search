@@ -63,6 +63,16 @@ with TemporaryDirectory() as tmp:
         member.post('/api/account/register',json=dict(username='worker',password='x'))
         assert member.get(f'/api/ai/jobs/{batch}/archive').status_code==404
 
+    with patch('app.ai_workflows.ask',side_effect=['蓝绿色','Teal & White Phone Case']):
+        response=client.post('/api/ai/jobs',data=dict(tool='titles',images=(BytesIO(png),'case.png')),
+                             headers=csrf)
+        assert response.status_code==202,response.json
+        title_id=response.json['id']
+        assert get(title_id)['state']=='done'
+        title_path=f'/api/ai/jobs/{title_id}/titles'
+        assert client.get(title_path).json['rows']==[['case.png','蓝绿色','蓝绿色','Teal & White Phone Case']]
+        assert member.get(title_path).status_code==404
+
     waiting=Event(); release=Event()
     def slow(*args):
         waiting.set()

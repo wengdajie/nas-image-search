@@ -3,7 +3,7 @@
 const aiForm = byId("ai-submit");
 const aiSettingsForm = byId("ai-settings-form");
 const aiState = {
-  catalog: null, selected: "t2i", rendered: null, files: [], previews: [], drafts: new Map(),
+  catalog: null, selected: "home", rendered: null, files: [], previews: [], drafts: new Map(),
   jobs: [], jobFilter: "all", jobSignature: "", jobTimer: 0, modelTimer: 0, opened: new Set(), submitting: new Set()
 };
 const aiDescriptions = {
@@ -11,6 +11,9 @@ const aiDescriptions = {
   fission:"图案分析与多种变体", alphabet:"参考图风格与 A–Z 字母",
   pattern:"从产品图重建平面印花", lineart:"生成纯白背景黑白线稿"
 };
+const aiIcons = {home:"⌂",t2i:"✦",titles:"≡",fission:"ϟ",alphabet:"A",pattern:"◇",lineart:"✎"};
+const aiBatchTools = new Set(["titles","fission","pattern","lineart"]);
+const aiSubmitLabels = {t2i:"立即生成",titles:"批量生成标题",fission:"批量裂变",alphabet:"生成字母",pattern:"批量提取",lineart:"批量生成"};
 const activeJobs = new Set(["queued","running"]);
 const statusNames = {queued:"排队中",running:"运行中",done:"已完成",error:"失败",partial:"部分完成",
   cancelled:"已停止",skipped:"未执行"};
@@ -42,7 +45,9 @@ function displayModelStatus(info) {
     info.updated ? "更新于 " + new Date(info.updated*1000).toLocaleString("zh-CN") : "当前使用内置模型目录");
   const counts = "绘图 " + info.counts.draw + " · 识图 " + info.counts.chat;
   for (const id of ["ai-model-status","ai-settings-model-status"]) feedback(id,counts+" · "+message,Boolean(info.error));
-  byId("ai-model-sync").hidden = workspaceAccount.role !== "admin";
+  const admin=workspaceAccount.role==="admin";
+  byId("ai-model-sync").hidden=!admin;
+  byId("ai-home-admin").hidden=!admin;
   for (const id of ["ai-model-sync","ai-model-sync-settings"]) byId(id).disabled = info.running;
 }
 
@@ -66,6 +71,8 @@ async function readAiCatalog() {
   const cfg = await api("/api/ai/workflows");
   aiState.catalog = cfg;
   displayModelStatus(cfg.model_status);
+  label("ai-home-key",cfg.configured ? "已配置" : "等待管理员配置");
+  feedback("ai-config-state",cfg.configured ? "API Key 已配置" : "API Key 尚未配置");
   if (aiState.rendered) updateAiModelFields();
   return cfg;
 }
@@ -115,8 +122,9 @@ function refreshAiUploads() {
   const selected = aiState.files.filter(item=>item.selected).length;
   label("ai-upload-count", selected+" / "+aiState.files.length+" 已选");
   byId("ai-upload-actions").hidden = !aiState.files.length;
+  const batch=aiBatchTools.has(aiState.selected);
   list.replaceChildren(...aiState.files.map((item,index)=>{
-    const row = element("li","ai-upload");
+    const row = element(batch ? "tr" : "li",batch ? "" : "ai-upload");
     const labelNode = element("label");
     const checkbox = element("input");
     checkbox.type="checkbox";
@@ -133,16 +141,27 @@ function refreshAiUploads() {
       aiState.files.splice(index,1);
       refreshAiUploads();
     });
-    row.append(thumb,labelNode,remove);
+    if (batch) {
+      const status=element("span","feedback",item.selected ? "待提交" : "未选中");
+      checkbox.addEventListener("change",()=>{status.textContent=checkbox.checked ? "待提交" : "未选中";});
+      const original=element("div","ai-table-original");
+      original.append(thumb,labelNode);
+      row.append(...[String(index+1),original,status,remove].map(aiCell));
+    } else row.append(thumb,labelNode,remove);
     return row;
   }));
+  if (batch) {
+    byId("ai-upload-table").querySelector("table").hidden=!aiState.files.length;
+    byId("ai-upload-table").querySelector(".ai-empty").hidden=Boolean(aiState.files.length);
+  }
   refreshAiSubmitCount();
 }
 
 function refreshAiSubmitCount() {
   const count=aiState.files.filter(item=>item.selected).length;
   label("ai-upload-count",count+" / "+aiState.files.length+" 已选");
-  aiForm.querySelector("[type=submit]").textContent=count ? "提交 "+count+" 张参考图" : "提交 AI 任务";
+  const action=aiSubmitLabels[aiState.selected];
+  aiForm.querySelector("[type=submit]").textContent=count ? action+"（"+count+" 张）" : action;
 }
 
 function addAiFiles(items) {
@@ -166,7 +185,9 @@ function addAiFiles(items) {
 function buildAiUploads(fields,tool) {
   const uploader=element("section","ai-drop");
   uploader.id="ai-uploader";
-  const input=aiField(uploader,tool==="t2i" ? "参考图（可选）" : "参考图","images","input",{
+  const batch=aiBatchTools.has(tool);
+  const title={t2i:"上传参考图（可选）",alphabet:"上传参考风格图",pattern:"上传实物图"}[tool] || "导入参考图";
+  const input=aiField(uploader,title,"images","input",{
     type:"file",accept:".jpg,.jpeg,.png,.webp,.gif,.tif,.tiff,.bmp",multiple:tool!=="alphabet"
   });
   input.onchange=()=>{addAiFiles(input.files);input.value="";};
@@ -176,57 +197,102 @@ function buildAiUploads(fields,tool) {
   bar.append(count,catalogButton("全选",()=>{aiState.files.forEach(item=>item.selected=true);refreshAiUploads();}),
     catalogButton("反选",()=>{aiState.files.forEach(item=>item.selected=!item.selected);refreshAiUploads();}),
     catalogButton("清空",()=>{aiState.files=[];refreshAiUploads();}));
-  const list=element("ul","ai-upload-list"); list.id="ai-upload-list";
-  uploader.append(element("p","feedback","可拖入图片，每批最多 "+aiLimit()+" 张，提交上限 32 MB。"),bar,list);
-  uploader.ondragover=event=>{event.preventDefault();uploader.classList.add("is-dragging");};
-  uploader.ondragleave=event=>{if(!uploader.contains(event.relatedTarget)) uploader.classList.remove("is-dragging");};
-  uploader.ondrop=event=>{event.preventDefault();uploader.classList.remove("is-dragging");addAiFiles(event.dataTransfer.files);};
+  uploader.append(element("p","feedback","可拖入图片，每批最多 "+aiLimit()+" 张，提交上限 32 MB。"),bar);
+  if (batch) {
+    const table=aiTable(["序号","参考图","状态","操作"]);
+    table.querySelector("tbody").id="ai-upload-list";
+    byId("ai-upload-table").replaceChildren(table,element("p","ai-empty","导入参考图后开始批量处理"));
+  } else {
+    const list=element("ul","ai-upload-list");
+    list.id="ai-upload-list";
+    uploader.append(list);
+  }
+  const dropTarget=batch ? aiForm : uploader;
+  dropTarget.ondragover=event=>{event.preventDefault();dropTarget.classList.add("is-dragging");};
+  dropTarget.ondragleave=event=>{if(!dropTarget.contains(event.relatedTarget)) dropTarget.classList.remove("is-dragging");};
+  dropTarget.ondrop=event=>{event.preventDefault();dropTarget.classList.remove("is-dragging");addAiFiles(event.dataTransfer.files);};
   fields.append(uploader);
+}
+
+function aiCell(content) {
+  const cell=element("td");
+  cell.append(content);
+  return cell;
+}
+
+function aiTable(headings) {
+  const table=element("table","ai-table");
+  const row=table.createTHead().insertRow();
+  for (const heading of headings) {
+    const cell=element("th","",heading);
+    cell.scope="col";
+    row.append(cell);
+  }
+  table.createTBody();
+  return table;
 }
 
 function showAiTool(tool) {
   saveAiDraft();
-  aiState.selected = tool;
-  aiState.rendered = tool;
-  const cfg = aiState.catalog;
-  const draft = aiState.drafts.get(tool);
-  aiState.files = draft?.files || [];
+  const cfg=aiState.catalog;
+  const isTool=Boolean(cfg?.tools[tool]);
+  aiState.selected=tool;
+  aiState.rendered=isTool ? tool : null;
   for (const button of byId("ai-tools").children) button.setAttribute("aria-pressed",String(button.value===tool));
+  byId("ai-assets-open").setAttribute("aria-pressed",String(tool==="assets"));
+  byId("ai-home").hidden=tool!=="home";
+  byId("ai-assets").hidden=tool!=="assets";
+  byId("ai-editor").hidden=!isTool;
+  if (tool!=="assets") byId(isTool ? "ai-editor-queue" : "ai-home-queue").append(byId("ai-queue"));
+  if (!isTool) {
+    for (const url of aiState.previews) URL.revokeObjectURL(url);
+    aiState.previews=[];
+    showAiJobs();
+    return;
+  }
+  const draft=aiState.drafts.get(tool);
+  aiState.files=draft?.files || [];
   label("ai-current-tool",cfg.tools[tool]);
-  label("ai-current-description",aiDescriptions[tool]);
-  const fields = byId("ai-fields");
+  label("ai-output-title",tool==="alphabet" ? "生成结果（A–Z）" : aiBatchTools.has(tool) ? "批处理结果" : "生成结果");
+  byId("ai-tool-body").dataset.tool=tool;
+  aiForm.ondragover=aiForm.ondragleave=aiForm.ondrop=null;
+  aiForm.classList.remove("is-dragging");
+  byId("ai-upload-table").replaceChildren();
+  const fields=byId("ai-fields");
+  const params=element("div","ai-parameters");
   fields.replaceChildren();
-  aiForm.elements.tool.value = tool;
+  aiForm.elements.tool.value=tool;
   buildAiUploads(fields,tool);
+  fields.append(params);
   if (tool==="t2i") {
-    const text=aiField(fields,"提示词","prompt","textarea",{rows:5,required:true,maxLength:30000});
-    const presets=aiSelect(fields,"内置提示词","preset",Object.fromEntries([["","选择预设"],...cfg.presets.map((item,index)=>[String(index),item.title])]));
+    const text=aiField(params,"提示词","prompt","textarea",{rows:5,required:true,maxLength:30000});
+    const presets=aiSelect(params,"内置提示词","preset",Object.fromEntries([["","选择预设"],...cfg.presets.map((item,index)=>[String(index),item.title])]));
     presets.onchange=()=>{if(presets.value!=="") text.value=cfg.presets[Number(presets.value)].text;};
   }
   if (tool!=="titles") {
-    const model=aiSelect(fields,"绘图模型","draw_model",cfg.draw);
+    const model=aiSelect(params,"绘图模型","draw_model",cfg.draw);
     model.onchange=updateAiSizes;
-    aiSelect(fields,"画幅","ratio",cfg.ratios,tool==="lineart" ? "auto" : "1:1");
-    if (["t2i","fission"].includes(tool)) aiSelect(fields,"分辨率","image_size",cfg.model_metadata[model.value]?.sizes || ["1K"]);
-    if (tool!=="lineart") aiField(fields,"透明背景","transparent","input",{type:"checkbox",value:"yes"});
+    aiSelect(params,"画幅","ratio",cfg.ratios,tool==="lineart" ? "auto" : "1:1");
+    if (["t2i","fission"].includes(tool)) aiSelect(params,"分辨率","image_size",cfg.model_metadata[model.value]?.sizes || ["1K"]);
+    if (tool!=="lineart") aiField(params,"透明背景","transparent","input",{type:"checkbox",value:"yes"});
   }
-  if (["titles","fission","alphabet"].includes(tool)) aiSelect(fields,"识图模型","chat_model",cfg.chat);
+  if (["titles","fission","alphabet"].includes(tool)) aiSelect(params,"识图模型","chat_model",cfg.chat);
   if (tool==="titles") {
-    aiSelect(fields,"销售平台","platform",cfg.platforms);
+    aiSelect(params,"销售平台","platform",cfg.platforms);
     for (const [key,title] of Object.entries({product:"产品名称",selling_point:"卖点",qty:"数量",scene:"场景",
-      traffic:"流量词",audience:"受众",longtail:"长尾词"})) aiField(fields,title,key,"input",{maxLength:240});
+      traffic:"流量词",audience:"受众",longtail:"长尾词"})) aiField(params,title,key,"input",{maxLength:240});
   }
   if (tool==="fission") {
-    aiSelect(fields,"裂变方式","mode",cfg.fission);
-    aiField(fields,"每张生成数量","count","input",{type:"number",min:"1",max:"8",value:"1"});
+    aiSelect(params,"裂变方式","mode",cfg.fission);
+    aiField(params,"每张生成数量","count","input",{type:"number",min:"1",max:"8",value:"1"});
   }
   if (tool==="alphabet") {
-    aiField(fields,"字母","letters","input",{value:"ABCDEFGHIJKLMNOPQRSTUVWXYZ",required:true,maxLength:52});
-    aiSelect(fields,"渲染方式","style",{flat:"平面",line:"线稿",dimensional:"立体"});
+    aiField(params,"字母","letters","input",{value:"ABCDEFGHIJKLMNOPQRSTUVWXYZ",required:true,maxLength:52});
+    aiSelect(params,"渲染方式","style",{flat:"平面",line:"线稿",dimensional:"立体"});
   }
-  if (tool==="pattern") aiSelect(fields,"图案提取方式","extraction",cfg.patterns);
+  if (tool==="pattern") aiSelect(params,"图案提取方式","extraction",cfg.patterns);
   if (["alphabet","fission","lineart","pattern"].includes(tool)) {
-    aiField(fields,"自定义提示词（可选）","prompt","textarea",{rows:3,maxLength:30000,
+    aiField(params,"自定义提示词（可选）","prompt","textarea",{rows:3,maxLength:30000,
       placeholder:"留空沿用此工作流的内置提示词"});
   }
   for (const [name,value] of Object.entries(draft?.values || {})) {
@@ -237,24 +303,35 @@ function showAiTool(tool) {
     } else if (field) field.value=value;
   }
   updateAiSizes();
-  byId("ai-editor").hidden=false;
   aiForm.querySelector("[type=submit]").disabled=!cfg.configured || aiState.submitting.has(tool);
   feedback("ai-task-feedback","");
   refreshAiUploads();
+  showAiJobs();
 }
+
+byId("ai-assets-open").onclick=()=>showAiTool("assets");
+byId("ai-home-admin").onclick=()=>{
+  catalogState.active="ai";
+  byId("catalog-open").click();
+};
 
 async function loadAiWorkflows() {
   try {
     const cfg=await readAiCatalog();
-    feedback("ai-config-state",cfg.configured ? "任务结果按日期自动存档。" : "等待管理员配置 API Key。");
-    byId("ai-tools").replaceChildren(...Object.entries(cfg.tools).map(([tool,title])=>{
-      const button=element("button","ai-tool");
+    const makeButton=(tool,title,card)=>{
+      const button=element("button",card ? "ai-tool" : "ai-nav-button");
+      const icon=element("span","ai-nav-icon",aiIcons[tool]);
+      icon.setAttribute("aria-hidden","true");
       button.type="button";
       button.value=tool;
-      button.append(element("strong","",title),element("span","",aiDescriptions[tool]));
+      button.append(icon,element("strong","",title));
+      if (card) button.append(element("span","ai-card-description",aiDescriptions[tool]));
       button.onclick=()=>showAiTool(tool);
       return button;
-    }));
+    };
+    const tools=Object.keys(aiDescriptions).filter(tool=>tool in cfg.tools).map(tool=>[tool,cfg.tools[tool]]);
+    byId("ai-tools").replaceChildren(makeButton("home","首页",false),...tools.map(([tool,title])=>makeButton(tool,title,false)));
+    byId("ai-tool-cards").replaceChildren(...tools.map(([tool,title])=>makeButton(tool,title,true)));
     showAiTool(aiState.selected);
     if (cfg.model_status.running) waitForModels();
   } catch (error) { feedback("ai-config-state",error.message,true); }
@@ -265,17 +342,126 @@ async function stopAiJob(job) {
   try {
     await api("/api/ai/jobs/"+job.id+"/stop",{method:"POST",headers:workspaceHeaders()});
     await pollAiJobs();
-  } catch (error) { feedback("ai-task-feedback",error.message,true); }
+  } catch (error) { feedback(aiState.rendered ? "ai-task-feedback" : "ai-queue-feedback",error.message,true); }
 }
 
-function showAiJobs(force=false) {
-  const visible=aiState.jobs.filter(job=>aiState.jobFilter==="all" ||
+function aiDownload(file,title) {
+  const link=element("a","button secondary",title);
+  link.href=file.url+"?download=1";
+  return link;
+}
+
+function aiPreview(file,className="") {
+  const link=element("a",className);
+  link.href=file.url;
+  link.target="_blank";
+  link.rel="noopener";
+  const image=element("img");
+  image.src=file.url;
+  image.alt=file.name;
+  image.loading="lazy";
+  link.append(image);
+  return link;
+}
+
+function renderAiOutput(tool,job) {
+  if (!tool) return;
+  const output=byId("ai-output-content");
+  const actions=byId("ai-output-actions");
+  actions.replaceChildren();
+  const artifacts=job?.artifacts || [];
+  if (job) {
+    const status=job.stop_requested && activeJobs.has(job.state) ? "停止后续项" : statusNames[job.state];
+    actions.append(element("span","feedback",status+" · "+job.done+"/"+job.total));
+    if (activeJobs.has(job.state) && !job.stop_requested) {
+      actions.append(catalogButton(job.state==="queued" ? "取消排队" : "完成当前项后停止",()=>stopAiJob(job)));
+    }
+    if (artifacts.length) {
+      if (tool==="titles") actions.append(aiDownload(artifacts[0],"导出 Excel"));
+      const archive=element("a","button secondary","下载整批 ZIP");
+      archive.href="/api/ai/jobs/"+job.id+"/archive";
+      actions.append(archive);
+    }
+  }
+  if (tool==="alphabet") {
+    const letters=element("div","ai-letter-grid");
+    for (const letter of "ABCDEFGHIJKLMNOPQRSTUVWXYZ") {
+      const tile=element("div","ai-letter-tile");
+      const file=artifacts.find(item=>item.name.startsWith(letter+"-"));
+      const entry=job?.entries.find(item=>item.label===letter);
+      const symbol=element("strong","",letter);
+      if (file) tile.append(aiPreview(file),symbol,aiDownload(file,"下载 "+letter));
+      else tile.append(symbol);
+      if (entry) tile.append(element("span","feedback",entry.error || statusNames[entry.state]));
+      letters.append(tile);
+    }
+    output.replaceChildren(letters);
+  } else if (tool==="t2i" && artifacts.length) {
+    const stage=element("div","ai-image-stage");
+    for (const file of artifacts) stage.append(aiPreview(file),aiDownload(file,"下载图片"));
+    output.replaceChildren(stage);
+  } else if (aiBatchTools.has(tool) && job?.entries.length) {
+    const headings={
+      titles:["序号","文件名","识别关键词","基础标题","AI 优化标题","状态"],
+      fission:["序号","原图文件名","裂变进度","AI 绘图结果"],
+      pattern:["序号","原图文件名","处理状态","提取结果"],
+      lineart:["序号","原图文件名","处理状态","黑白线稿"]
+    };
+    const table=aiTable(headings[tool]);
+    const titleCells=[];
+    for (const entry of job.entries) {
+      const status=element("div","",statusNames[entry.state]+" · "+entry.done+"/"+entry.total);
+      if (entry.error) status.append(element("p","feedback",entry.error));
+      const row=table.tBodies[0].insertRow();
+      row.append(aiCell(String(entry.position+1)),aiCell(entry.label));
+      if (tool==="titles") {
+        const cells=Array.from({length:3},()=>aiCell("—"));
+        row.append(...cells,aiCell(status));
+        if (entry.done) titleCells.push(cells);
+        continue;
+      }
+      const result=element("div","ai-row-results");
+      const prefix=String(entry.position+1).padStart(2,"0")+"-";
+      for (const file of artifacts.filter(item=>item.name.startsWith(prefix))) {
+        result.append(aiPreview(file),aiDownload(file,"下载"));
+      }
+      if (!result.childElementCount) result.textContent="—";
+      row.append(aiCell(status),aiCell(result));
+    }
+    const scroll=element("div","ai-table-scroll");
+    scroll.append(table);
+    output.replaceChildren(scroll);
+    if (tool==="titles" && artifacts.length) loadAiTitleRows(job,table,titleCells);
+  } else {
+    output.replaceChildren(element("p","ai-empty",job?.problem ||
+      (job ? statusNames[job.state] : aiBatchTools.has(tool) ? "提交后在这里查看逐项处理结果" : "等待生成")));
+  }
+}
+
+async function loadAiTitleRows(job,table,cells) {
+  try {
+    const {rows}=await api("/api/ai/jobs/"+job.id+"/titles");
+    if (!table.isConnected) return;
+    for (const [index,columns] of cells.entries()) {
+      if (!rows[index]) continue;
+      columns.forEach((cell,column)=>{cell.textContent=rows[index][column+1] || "—";});
+    }
+  } catch (error) {
+    if (table.isConnected) table.after(element("p","feedback",error.message+"，可尝试下载 Excel。"));
+  }
+}
+
+function showAiJobs() {
+  const tool=aiState.rendered;
+  const scoped=aiState.jobs.filter(job=>!tool || job.tool===tool);
+  const visible=scoped.filter(job=>aiState.jobFilter==="all" ||
     (aiState.jobFilter==="active" && activeJobs.has(job.state)) ||
     (aiState.jobFilter==="error" && ["partial","error"].includes(job.state)));
   label("ai-queue-count",aiState.jobs.filter(job=>activeJobs.has(job.state)).length+" 个进行中");
-  const signature=JSON.stringify([aiState.jobFilter,visible]);
-  if (!force && signature===aiState.jobSignature) return;
+  const signature=JSON.stringify([tool,aiState.jobFilter,visible,scoped[0]]);
+  if (signature===aiState.jobSignature) return;
   aiState.jobSignature=signature;
+  renderAiOutput(tool,scoped[0]);
   byId("ai-jobs").replaceChildren(...visible.map(job=>{
     const item=element("li","ai-job");
     const top=element("div","ai-job-heading");
@@ -340,8 +526,9 @@ async function pollAiJobs() {
     const {jobs}=await api("/api/ai/jobs");
     aiState.jobs=jobs;
     again=jobs.some(job=>activeJobs.has(job.state));
+    feedback("ai-queue-feedback","");
     showAiJobs();
-  } catch (error) { feedback("ai-task-feedback",error.message,true);again=true; }
+  } catch (error) { feedback("ai-queue-feedback",error.message,true);again=true; }
   if (again && state.view==="ai") aiState.jobTimer=setTimeout(pollAiJobs,2500);
 }
 
@@ -366,9 +553,11 @@ aiForm.onsubmit=async event=>{
   for (const item of files) payload.append("images",item.file);
   try {
     await api("/api/ai/jobs",{method:"POST",headers:{"X-NAS-CSRF":workspaceAccount.csrf || ""},body:payload});
-    feedback("ai-task-feedback","已加入任务队列。");
+    if (aiState.selected===tool) feedback("ai-task-feedback","已加入任务队列。");
     await pollAiJobs();
-  } catch (error) { feedback("ai-task-feedback",error.message,true); }
+  } catch (error) {
+    feedback(aiState.selected===tool ? "ai-task-feedback" : "ai-queue-feedback",error.message,true);
+  }
   finally {
     aiState.submitting.delete(tool);
     if (aiState.selected===tool) aiForm.querySelector("[type=submit]").disabled=!aiState.catalog?.configured;
@@ -390,6 +579,7 @@ async function loadAiSettings() {
     value:cfg.folders[tool],required:true,maxLength:1024
   });
   feedback("ai-archive-scope","存档根目录 "+cfg.archive+"。填写根目录下的路径，系统按日期建立子文件夹。");
+  label("ai-home-archive",cfg.archive+" · 按日期存档");
 }
 aiSettingsForm.onsubmit=async event=>{
   event.preventDefault();

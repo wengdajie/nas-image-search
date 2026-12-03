@@ -12,8 +12,9 @@ from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 from threading import BoundedSemaphore, Lock
+from xml.etree import ElementTree
 from xml.sax.saxutils import escape
-from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
+from zipfile import BadZipFile, ZIP_DEFLATED, ZIP_STORED, ZipFile
 
 from flask import jsonify, request, send_file, session
 from PIL import Image, ImageOps
@@ -365,10 +366,10 @@ def bind_ai_workflows(app, library):
                 db.execute('BEGIN')
                 rows = [dict(row,entries=[]) for row in db.execute(
                     'SELECT j.*,EXISTS (SELECT 1 FROM ai_job_stop WHERE job=j.id) AS stop_requested '
-                    'FROM ai_jobs j WHERE user=? ORDER BY created DESC LIMIT 50',(user,))]
+                    'FROM ai_jobs j WHERE user=? ORDER BY created DESC,j.rowid DESC LIMIT 50',(user,))]
                 index = {row['id']:row for row in rows}
                 for item in db.execute('SELECT * FROM ai_job_entries WHERE job IN '
-                                       '(SELECT id FROM ai_jobs WHERE user=? ORDER BY created DESC LIMIT 50) ORDER BY position',(user,)):
+                                       '(SELECT id FROM ai_jobs WHERE user=? ORDER BY created DESC,rowid DESC LIMIT 50) ORDER BY position',(user,)):
                     index[item['job']]['entries'].append(dict(item))
             for row in rows:
                 row['artifacts'] = [dict(name=Path(path).name,url=f"/api/ai/jobs/{row['id']}/{i}")
@@ -456,6 +457,28 @@ def bind_ai_workflows(app, library):
                 shutil.rmtree(item[1],ignore_errors=True)
                 slots.release()
         return jsonify(ok=True)
+
+    @app.get('/api/ai/jobs/<identity>/titles')
+    def ai_title_rows(identity):
+        with closing(library.connect()) as db:
+            row = db.execute("SELECT artifacts FROM ai_jobs WHERE id=? AND user=? AND tool='titles'",
+                             (identity,session['user'])).fetchone()
+        paths = json.loads(row[0]) if row else []
+        if not paths:
+            return jsonify(error='此批次暂无标题表格'),404
+        try:
+            with open_scoped_file(root,paths[0]) as source, ZipFile(source) as book:
+                sheet = book.getinfo('xl/worksheets/sheet1.xml')
+                if sheet.file_size > 8 * 1024 * 1024:
+                    raise ValueError('标题表格过大')
+                xml = book.read(sheet).decode('utf-8')
+                if '<!DOCTYPE' in xml or '<!ENTITY' in xml:
+                    raise ValueError('标题表格格式无效')
+            data = ElementTree.fromstring(xml).findall('./{*}sheetData/{*}row')
+            rows = [[cell.findtext('./{*}is/{*}t',default='') for cell in entry] for entry in data[1:25]]
+        except (OSError,ValueError,KeyError,BadZipFile,ElementTree.ParseError):
+            return jsonify(error='无法预览标题表格'),404
+        return jsonify(rows=rows)
 
     @app.get('/api/ai/jobs/<identity>/archive')
     def ai_archive(identity):

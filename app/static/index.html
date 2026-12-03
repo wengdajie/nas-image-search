@@ -74,42 +74,79 @@
         <button type="button" id="detail-next" class="button secondary">下一页</button>
       </nav>
     </section>
-    <section id="ai-workspace" hidden aria-labelledby="ai-workspace-title">
-      <header class="module-heading"><div><h1 id="ai-workspace-title">AI 工作区</h1>
-        <p id="ai-config-state" class="feedback" role="status"></p></div></header>
-      <div class="ai-layout">
-        <aside class="ai-sidebar">
-          <nav id="ai-tools" class="ai-tool-grid" aria-label="AI 工作流"></nav>
-          <div class="ai-model-state">
-            <p class="feedback" id="ai-model-status" role="status"></p>
-            <button id="ai-model-sync" type="button" class="button secondary" hidden>同步模型</button>
-          </div>
-        </aside>
-        <section class="ai-form-card" id="ai-editor" hidden>
-          <div class="section-top"><h2 id="ai-current-tool"></h2><span id="ai-current-description" class="feedback"></span></div>
-          <form id="ai-submit" class="ai-task-form">
-            <input type="hidden" name="tool">
-            <div id="ai-fields"></div>
-            <div class="ai-submit-row">
-              <button type="submit" class="button primary">提交 AI 任务</button>
-              <p id="ai-task-feedback" class="feedback" role="status"></p>
+    <section id="ai-workspace" class="ai-layout" hidden aria-labelledby="ai-workspace-title">
+      <aside class="ai-sidebar ai-form-card">
+        <h1 id="ai-workspace-title"><span class="ai-nav-icon" aria-hidden="true">✦</span> AI 工作台</h1>
+        <nav id="ai-tools" aria-label="AI 工作流"></nav>
+        <div class="ai-sidebar-footer">
+          <button id="ai-assets-open" type="button" class="ai-nav-button" aria-pressed="false">我的素材库</button>
+          <p id="ai-config-state" class="feedback" role="status"></p>
+        </div>
+      </aside>
+      <div class="ai-main">
+        <section id="ai-home">
+          <section class="ai-form-card ai-home-settings" aria-labelledby="ai-home-settings-title">
+            <div class="ai-panel-heading">
+              <h2 id="ai-home-settings-title">全局基础设置</h2>
+              <div class="ai-inline">
+                <button id="ai-model-sync" type="button" class="button secondary" hidden>同步模型</button>
+                <button id="ai-home-admin" type="button" class="button secondary" hidden>管理设置</button>
+              </div>
             </div>
-          </form>
+            <div class="ai-home-configuration">
+              <div><strong>存档</strong><p id="ai-home-archive" class="feedback">生成结果按日期自动存档。</p></div>
+              <div><strong>主接口 API Key</strong><p id="ai-home-key" class="feedback">正在读取…</p></div>
+              <div class="ai-home-models"><strong>模型目录</strong><p id="ai-model-status" class="feedback" role="status"></p></div>
+            </div>
+            <details class="ai-home-history">
+              <summary><span>全局任务队列</span><span id="ai-queue-count" class="feedback"></span></summary>
+              <div id="ai-home-queue"></div>
+            </details>
+          </section>
+          <nav id="ai-tool-cards" class="ai-tool-grid" aria-label="打开工作流"></nav>
         </section>
-        <section class="ai-form-card ai-queue">
-          <div class="section-top"><h2>批量队列</h2><span id="ai-queue-count" class="feedback"></span></div>
+        <section id="ai-editor" hidden aria-labelledby="ai-current-tool">
+          <div id="ai-tool-body">
+            <form id="ai-submit" class="ai-form-card ai-task-form">
+              <input type="hidden" name="tool">
+              <div class="ai-panel-heading"><h2 id="ai-current-tool"></h2></div>
+              <div id="ai-fields"></div>
+              <div class="ai-submit-row">
+                <button type="submit" class="button primary">开始生成</button>
+                <p id="ai-task-feedback" class="feedback" role="status"></p>
+              </div>
+              <div id="ai-upload-table"></div>
+            </form>
+            <section id="ai-output" class="ai-form-card" aria-labelledby="ai-output-title">
+              <div class="ai-panel-heading">
+                <h2 id="ai-output-title">生成结果</h2>
+                <div class="ai-inline" id="ai-output-actions"></div>
+              </div>
+              <div id="ai-output-content"></div>
+            </section>
+          </div>
+          <details class="ai-form-card ai-tool-history">
+            <summary>历史任务</summary>
+            <div id="ai-editor-queue"></div>
+          </details>
+        </section>
+        <div id="ai-queue" class="ai-queue">
           <div id="ai-job-filters" class="ai-job-filters" role="group" aria-label="筛选任务">
             <button type="button" value="all" aria-pressed="true">全部</button>
             <button type="button" value="active" aria-pressed="false">进行中</button>
             <button type="button" value="error" aria-pressed="false">有失败</button>
           </div>
           <ul id="ai-jobs" class="ai-job-list"></ul>
+          <p id="ai-queue-feedback" class="feedback" role="status"></p>
+        </div>
+        <section id="ai-assets" class="ai-form-card" hidden aria-labelledby="ai-assets-title">
+          <div class="ai-panel-heading">
+            <h2 id="ai-assets-title">我的素材库</h2>
+            <button type="button" class="button secondary" id="ai-pick">去图库选素材</button>
+          </div>
+          <p id="ai-feedback" class="feedback" role="status"></p><ul id="ai-grid" class="grid"></ul>
         </section>
       </div>
-      <details class="ai-form-card"><summary>我的素材库</summary>
-        <button type="button" class="button secondary" id="ai-pick">去图库选素材</button>
-        <p id="ai-feedback" class="feedback" role="status"></p><ul id="ai-grid" class="grid"></ul>
-      </details>
     </section>
     <div id="search-workspace" hidden>
     <div class="module-heading" id="library-heading" hidden><h1>图库</h1>
