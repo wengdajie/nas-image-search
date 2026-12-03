@@ -1,18 +1,46 @@
-"""Cache official market feeds locally; only the scheduler contacts providers."""
+"""Cache the public Pinterest Trends preview without API credentials."""
 import json
 import logging
-from http.client import HTTPException
 from contextlib import closing
+from html.parser import HTMLParser
+from http.client import HTTPException
 from threading import Event, Lock, Thread
 from time import time
-from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from flask import jsonify, request
 
-MARKETS = {'US': '美国', 'DE': '德国', 'FR': '法国', 'ES': '西班牙', 'IT': '意大利',
-           'BR': '巴西', 'MX': '墨西哥', 'MY': '马来西亚', 'PH': '菲律宾', 'TH': '泰国'}
-SOURCES = ('pinterest', 'kalodata')
+TRENDS_URL = 'https://trends.pinterest.com/?trendsForPins=1'
+DESIGN_TERMS = ('wallpaper', 'lockscreen', 'background', 'aesthetic', 'color', 'pattern', 'texture',
+                'christmas', 'holiday', 'winter', 'summer', 'halloween', 'spring', 'fall',
+                '壁纸', '锁屏', '背景', '图案', '圣诞', '春节')
+
+
+class TrendRows(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.rows = []
+        self.row = None
+        self.cell = None
+
+    def handle_starttag(self, tag, attrs):
+        if tag == 'tr':
+            self.row = []
+        if tag in ('td', 'th') and self.row is not None:
+            self.cell = []
+
+    def handle_data(self, data):
+        if self.cell is not None:
+            self.cell.append(data)
+
+    def handle_endtag(self, tag):
+        if tag in ('td', 'th') and self.row is not None and self.cell is not None:
+            self.row.append(' '.join(''.join(self.cell).split()))
+            self.cell = None
+        if tag == 'tr' and self.row is not None:
+            self.rows.append(self.row)
+            self.row = None
+            self.cell = None
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -20,79 +48,63 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def fetch_feed(source, region, key):
-    if source == 'pinterest':
-        req = Request(f'https://api.pinterest.com/v5/trends/keywords/{region}/top/growing?limit=10',
-                      headers={'Authorization': 'Bearer ' + key})
-    else:
-        query = dict(region=region, language='zh-CN', currency='USD', date_range='last7Day',
-                     sort_field={'field': 'revenue', 'type': 'DESC'}, page_size=10, page_number=1)
-        req = Request('https://www.kalodata.com/openapi/v1/tiktok/product/rank',
-                      data=json.dumps(query).encode(), headers={'Content-Type': 'application/json', 'secret-key': key})
-    with build_opener(NoRedirect()).open(req, timeout=15) as response:
-        raw = response.read(2_000_001)
-    if len(raw) > 2_000_000:
-        raise ValueError('response too large')
-    result = json.loads(raw)
-    if source == 'kalodata' and result.get('success') is not True:
-        raise ValueError('provider rejected request')
-    rows = result['trends' if source == 'pinterest' else 'data']
-    if not isinstance(rows, list):
-        raise ValueError('invalid response')
-    if source == 'pinterest':
-        return [dict(name=row['keyword'], growth=row.get('pct_growth_wow')) for row in rows[:10]]
-    return [dict(name=row['product_name'], revenue=row.get('revenue'), sales=row.get('sales_volumn'))
-            for row in rows[:10]]
+def parse_trends(html):
+    parser = TrendRows()
+    parser.feed(html)
+    rows = {}
+    for row in parser.rows:
+        if len(row) < 2:
+            continue
+        name, weekly = row[:2]
+        if 1 <= len(name) <= 120 and len(weekly) <= 20 and '%' in weekly and any(ch.isdigit() for ch in weekly):
+            rows.setdefault(name.casefold(), dict(name=name, weekly=weekly))
+    if not rows:
+        raise ValueError('No public keyword rows in Pinterest preview')
+    return sorted(rows.values(), key=lambda row: not any(term in row['name'].casefold() for term in DESIGN_TERMS))[:10]
+
+
+def fetch_feed():
+    request_ = Request(TRENDS_URL, headers={'Accept': 'text/html', 'Accept-Language': 'en-US,en;q=0.9',
+                                            'User-Agent': 'NAS-Gallery/1.0'})
+    with build_opener(NoRedirect()).open(request_, timeout=12) as response:
+        raw = response.read(4_000_001)
+    if len(raw) > 4_000_000:
+        raise ValueError('Public preview exceeded response limit')
+    return parse_trends(raw.decode('utf-8', errors='replace'))
 
 
 def bind_markets(app, library):
-    with closing(library.connect()) as db, db:
+    with closing(library.connect()) as db:
         db.executescript("""
-            CREATE TABLE IF NOT EXISTS market_config (
-                id INTEGER PRIMARY KEY, pinterest TEXT, kalodata TEXT, hours INTEGER,
-                regions TEXT, revision INTEGER NOT NULL DEFAULT 0);
-            INSERT OR IGNORE INTO market_config VALUES (1,'','',24,'["US"]',0);
-            CREATE TABLE IF NOT EXISTS market_cache (
-                region TEXT, source TEXT, items TEXT, updated INTEGER, attempted INTEGER, error TEXT,
-                PRIMARY KEY(region,source));
+            CREATE TABLE IF NOT EXISTS public_trends (
+                id INTEGER PRIMARY KEY, hours INTEGER NOT NULL, enabled INTEGER NOT NULL,
+                items TEXT NOT NULL, updated INTEGER, attempted INTEGER NOT NULL, error TEXT, revision INTEGER NOT NULL);
+            INSERT OR IGNORE INTO public_trends VALUES (1,24,1,'[]',NULL,0,'',0);
         """)
     wake = Event()
     gate = Lock()
 
     def config():
         with closing(library.connect()) as db:
-            return dict(db.execute('SELECT * FROM market_config WHERE id=1').fetchone())
+            return dict(db.execute('SELECT * FROM public_trends WHERE id=1').fetchone())
 
     def tick():
         with gate:
             cfg = config()
-            for region in json.loads(cfg['regions']):
-                for source in SOURCES:
-                    if not cfg[source]:
-                        continue
-                    with closing(library.connect()) as db:
-                        prev = db.execute('SELECT attempted,error FROM market_cache WHERE region=? AND source=?',
-                                          (region, source)).fetchone()
-                    delay = min(cfg['hours'] * 3600, 1800) if prev and prev['error'] else cfg['hours'] * 3600
-                    if prev and prev['attempted'] + delay > time():
-                        continue
-                    items, error = None, ''
-                    try:
-                        items = json.dumps(fetch_feed(source, region, cfg[source]), ensure_ascii=False, allow_nan=False)
-                    except HTTPError as exc:
-                        error = f'数据源返回 HTTP {exc.code}，请管理员检查凭据、权限或额度。'
-                    except (HTTPException, OSError, ValueError, TypeError, KeyError, AttributeError):
-                        error = '更新失败，请检查网络、接口权限或额度。'
-                    now = int(time())
-                    with closing(library.connect()) as db, db:
-                        db.execute('BEGIN IMMEDIATE')
-                        if db.execute('SELECT revision FROM market_config').fetchone()[0] != cfg['revision']:
-                            return
-                        db.execute("""INSERT INTO market_cache VALUES (?,?,?,?,?,?)
-                            ON CONFLICT(region,source) DO UPDATE SET
-                            items=COALESCE(excluded.items,items), updated=COALESCE(excluded.updated,updated),
-                            attempted=excluded.attempted,error=excluded.error""",
-                                   (region, source, items, now if items is not None else None, now, error))
+            interval = min(cfg['hours'] * 3600, 1800) if cfg['error'] else cfg['hours'] * 3600
+            if cfg['attempted'] != -1 and (not cfg['enabled'] or cfg['attempted'] + interval > time()):
+                return
+            items = None
+            error = ''
+            try:
+                items = json.dumps(fetch_feed(), ensure_ascii=False)
+            except (HTTPException, OSError, ValueError):
+                error = '暂时无法刷新 Pinterest 公开趋势。'
+            now = int(time())
+            with closing(library.connect()) as db, db:
+                db.execute("""UPDATE public_trends SET items=COALESCE(?,items), updated=COALESCE(?,updated),
+                              attempted=?, error=? WHERE id=1 AND revision=?""",
+                           (items, now if items is not None else None, now, error, cfg['revision']))
 
     def worker():
         while True:
@@ -100,61 +112,36 @@ def bind_markets(app, library):
             try:
                 tick()
             except Exception:
-                logging.getLogger(__name__).exception('Market scheduler failed')
+                logging.getLogger(__name__).exception('Public trend refresh failed')
             wake.wait(60)
 
     app.extensions['market_tick'] = tick
     if app.config['START_SCANNER']:
-        Thread(target=worker, daemon=True, name='market-updates').start()
+        Thread(target=worker, daemon=True, name='public-trends').start()
 
     @app.get('/api/market')
     def market():
         cfg = config()
-        allowed = json.loads(cfg['regions'])
-        region = request.args.get('region') or allowed[0]
-        if region not in allowed:
-            return jsonify(error='该国家未启用'), 400
-        feeds = {}
-        with closing(library.connect()) as db:
-            for source in SOURCES:
-                row = db.execute('SELECT * FROM market_cache WHERE region=? AND source=?', (region, source)).fetchone()
-                feeds[source] = dict(configured=bool(cfg[source]), items=json.loads(row['items'] or '[]') if row else [],
-                                     updated=row['updated'] if row else None, error=row['error'] if row else '')
-        return jsonify(region=region, regions={k: MARKETS[k] for k in allowed}, feeds=feeds)
+        return jsonify(items=json.loads(cfg['items']), updated=cfg['updated'], error=cfg['error'],
+                       enabled=bool(cfg['enabled']), url=TRENDS_URL)
 
     @app.route('/api/admin/market', methods=['GET', 'POST'])
     def market_settings():
         if request.method == 'POST':
             data = request.get_json(silent=True)
-            if not isinstance(data, dict):
-                return jsonify(error='设置格式无效'), 400
-            regions, hours = data.get('regions'), data.get('hours')
-            if (not isinstance(regions, list) or not regions or len(regions) > len(MARKETS)
-                    or any(not isinstance(r, str) or r not in MARKETS for r in regions)
-                    or type(hours) is not int or not 1 <= hours <= 168):
-                return jsonify(error='请选择国家，并设置 1 至 168 小时的更新间隔'), 400
-            changes = {s: data[s] for s in SOURCES if s in data}
-            if any(not isinstance(k, str) or len(k) > 8192 or (k and (not k.isascii() or not k.isprintable()))
-                   for k in changes.values()):
-                return jsonify(error='凭据格式无效'), 400
+            hours, enabled = ((data.get('hours'), data.get('enabled')) if isinstance(data, dict) else (None, None))
+            if type(hours) is not int or not 1 <= hours <= 168 or type(enabled) is not bool:
+                return jsonify(error='更新间隔应为 1 至 168 小时'), 400
             with closing(library.connect()) as db, db:
-                db.execute('BEGIN IMMEDIATE')
-                db.execute('UPDATE market_config SET hours=?, regions=?, revision=revision+1 WHERE id=1',
-                           (hours, json.dumps(list(dict.fromkeys(regions)))))
-                for source, key in changes.items():
-                    db.execute(f'UPDATE market_config SET {source}=? WHERE id=1', (key.strip(),))
-                    if key.strip():
-                        db.execute('UPDATE market_cache SET attempted=0 WHERE source=?', (source,))
-                    else:
-                        db.execute('DELETE FROM market_cache WHERE source=?', (source,))
+                db.execute('UPDATE public_trends SET hours=?, enabled=?, revision=revision+1 WHERE id=1',
+                           (hours, enabled))
             wake.set()
         cfg = config()
-        return jsonify(hours=cfg['hours'], regions=json.loads(cfg['regions']), markets=MARKETS,
-                       configured={s: bool(cfg[s]) for s in SOURCES})
+        return jsonify(hours=cfg['hours'], enabled=bool(cfg['enabled']))
 
     @app.post('/api/admin/market/refresh')
     def refresh_market():
         with closing(library.connect()) as db, db:
-            db.execute('UPDATE market_cache SET attempted=0')
+            db.execute('UPDATE public_trends SET attempted=-1,revision=revision+1 WHERE id=1')
         wake.set()
         return jsonify(ok=True), 202

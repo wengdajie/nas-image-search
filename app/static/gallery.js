@@ -5,8 +5,8 @@ const results = document.querySelector(".results");
 const state = {
   folder: null, folderLabel: null, page: 1, mode: "gallery", revision: 0, statusRequest: 0,
   signature: "", scanMessage: "", startingScan: false, running: false, connected: false,
-  image: null, crop: null, match: "original", searchRequest: null, view: "home", semantic: null,
-  galleryFilters: {}, assetPreview: 0
+  image: null, crop: null, match: "original", searchRequest: null, view: "home", referenceUrl: null,
+  galleryFilters: {}, assetPreview: 0, lastGalleryLoad: 0
 };
 
 async function api(url, options) {
@@ -109,7 +109,7 @@ byId("asset-dialog").addEventListener("close", () => {
   byId("asset-stage").replaceChildren();
 });
 
-function makeCard(item, folder, first, natural) {
+function makeCard(item, folder, first, downloadOnly) {
   const path = fullPath(folder, item.path);
   const card = element("li", "card");
   const figure = element("figure");
@@ -130,8 +130,8 @@ function makeCard(item, folder, first, natural) {
   if (item.width && item.height) meta.append(element("span", "dimension", item.width + " × " + item.height));
   if (item.score !== undefined) {
     if (first) card.classList.add("top-match");
-    const score = element("span", "score", item.score.toFixed(1) + (natural ? "" : "%"));
-    score.setAttribute("aria-label", (natural ? "语义相关分 " : "相似度 ") + score.textContent);
+    const score = element("span", "score", item.score.toFixed(1) + "%");
+    score.setAttribute("aria-label", "相似度 " + score.textContent);
     figure.append(score);
   }
   const name = element("p", "file-name", item.name);
@@ -144,36 +144,43 @@ function makeCard(item, folder, first, natural) {
   copy.setAttribute("aria-label", "复制 " + item.name + " 的路径");
   copy.addEventListener("click", () => copyPath(path));
   footer.append(dir, copy);
-  const mockup = element("button", "text-button mockup-link", "样机预览");
-  mockup.type = "button";
-  mockup.setAttribute("aria-label", "预览 " + item.name + " 的样机");
-  mockup.addEventListener("click", () => openMockups(item));
-  const add = element("button", "text-button mockup-link", "加入 AI 素材库");
-  add.type = "button";
-  add.onclick = async () => {
-    add.disabled = true;
-    try {
-      await saveAiAsset(item.thumbnail.split("/").pop());
-      add.textContent = "已入库";
-    } catch (error) { add.textContent = error.message; add.disabled = false; }
-  };
   body.append(meta, name);
   if (item.added_ms != null) body.append(element("time", "card-date", dateLabel.format(item.added_ms)));
   const actions = element("div", "card-actions");
-  actions.append(mockup, add);
+  if (downloadOnly) {
+    const link = element("a", "button secondary card-download", "下载原图");
+    link.href = "/api/files/download?" + new URLSearchParams({path:item.path});
+    link.setAttribute("aria-label", "下载 " + item.name);
+    actions.append(link);
+  } else {
+    const mockup = element("button", "text-button mockup-link", "样机预览");
+    mockup.type = "button";
+    mockup.setAttribute("aria-label", "预览 " + item.name + " 的样机");
+    mockup.onclick = () => openMockups(item);
+    const add = element("button", "text-button mockup-link", "加入 AI 素材库");
+    add.type = "button";
+    add.onclick = async () => {
+      add.disabled = true;
+      try {
+        await saveAiAsset(item.thumbnail.split("/").pop());
+        add.textContent = "已入库";
+      } catch (error) { add.textContent = error.message; add.disabled = false; }
+    };
+    actions.append(mockup, add);
+  }
   body.append(footer, actions);
   card.append(figure, body);
   return card;
 }
 
-function render(payload, search, natural = false) {
+function render(payload, search) {
   results.hidden = false;
-  label("results-title", natural ? "语义搜索结果" : payload.mode === "original" ? "原稿候选" : search ? "相似素材" : "全部素材");
+  label("results-title", payload.mode === "original" ? "原稿候选" : search ? "相似素材" : "全部素材");
   label("results-summary", search
-    ? payload.items.length + " 个结果 · " + (natural ? "按语义相关度排序" : "按相似度排序") + " · 匹配 " + payload.elapsed_ms + " ms"
+    ? payload.items.length + " 个结果 · " + "按相似度排序" + " · 匹配 " + payload.elapsed_ms + " ms"
     : payload.total + " 个已索引素材");
   byId("gallery-display").hidden = search;
-  byId("grid").replaceChildren(...payload.items.map((item, index) => makeCard(item, payload.folder, index === 0, natural)));
+  byId("grid").replaceChildren(...payload.items.map((item, index) => makeCard(item, payload.folder, index === 0, payload.mode === "original")));
   const filtered = Object.values(search ? searchFilters() : state.galleryFilters).some(Boolean);
   byId("empty").hidden = payload.items.length !== 0;
   label("empty-title", search || filtered
@@ -216,6 +223,7 @@ async function showGallery(page = 1) {
   state.searchRequest?.abort();
   state.mode = "gallery";
   const revision = ++state.revision;
+  state.lastGalleryLoad = performance.now();
   try {
     const query = new URLSearchParams({...state.galleryFilters, page, order: byId("gallery-order").value,
       page_size: byId("gallery-page-size").value});
@@ -240,7 +248,8 @@ function resetReference() {
   state.crop = null;
   byId("crop-open").hidden = true;
   byId("crop-clear").hidden = true;
-  byId("reference-panel").hidden = true;
+  releaseReferenceUrl();
+  byId("reference-empty").hidden = false;
   byId("reference").hidden = true;
   byId("reference").removeAttribute("src");
   label("reference-name", "");
@@ -252,19 +261,6 @@ function scanControls() {
 }
 
 function applyStatus(value) {
-  if (value.semantic) {
-    state.semantic = value.semantic;
-    const {state: phase, indexed, downloaded_mb: downloaded} = value.semantic;
-    const messages = {
-      disabled: "在项目中设置 NAS_SEMANTIC_SEARCH=1 后启用。",
-      loading: "正在准备本地图文模型 · " + (downloaded || 0) + " / 191 MB",
-      indexing: "正在建立语义索引 · 已处理 " + indexed + " 张。",
-      ready: "本地语义索引 · 已处理 " + indexed + " 张。",
-      error: "语义索引暂不可用，服务会重试。请检查 NAS 的模型下载网络及存储。"
-    };
-    label("semantic-status", messages[phase] || "");
-    byId("text-submit").disabled = indexed === 0;
-  }
   const changedFolder = value.folder !== state.folder || value.folder_label !== state.folderLabel;
   const signature = [value.folder, value.status, value.updated, value.indexed, value.finished_at].join("|");
   if (changedFolder) {
@@ -304,8 +300,10 @@ function applyStatus(value) {
     feedback("scan-feedback", value.message, Boolean(value.message));
   }
   state.scanMessage = value.message;
-  if (state.view === "gallery" && signature !== state.signature) showGallery(state.page);
+  if (state.view !== "gallery" || signature === state.signature) return;
+  if (!changedFolder && state.running && performance.now() - state.lastGalleryLoad < 8000) return;
   state.signature = signature;
+  showGallery(state.page);
 }
 
 async function poll() {
@@ -347,9 +345,27 @@ function searchFilters() {
     category: byId("search-size").value};
 }
 
+function releaseReferenceUrl() {
+  if (state.referenceUrl) URL.revokeObjectURL(state.referenceUrl);
+  state.referenceUrl = null;
+}
+
 async function search(file, crop = null) {
   if (!file) return;
-  byId("reference-panel").hidden = false;
+  const isNewFile = file !== state.image;
+  const preview = byId("reference");
+  if (isNewFile) {
+    releaseReferenceUrl();
+    preview.removeAttribute("src");
+    preview.hidden = true;
+    byId("reference-empty").hidden = false;
+    if (/^image\/(png|jpeg|webp|gif|bmp|x-icon)$/.test(file.type)) {
+      state.referenceUrl = URL.createObjectURL(file);
+      preview.src = state.referenceUrl;
+      preview.hidden = false;
+      byId("reference-empty").hidden = true;
+    }
+  }
   label("reference-name", file.name || "剪贴板图片");
   if (!state.connected) {
     feedback("search-feedback", "正在连接图库，请稍后重试", true);
@@ -366,7 +382,6 @@ async function search(file, crop = null) {
   const controller = new AbortController();
   state.searchRequest = controller;
   state.mode = "search";
-  byId("reference").hidden = true;
   byId("crop-open").hidden = true;
   byId("crop-clear").hidden = true;
   feedback("search-feedback", state.match === "original" ? "正在查找原稿…" : "正在查找相似素材…");
@@ -385,8 +400,10 @@ async function search(file, crop = null) {
       await poll();
       return;
     }
-    byId("reference").src = payload.preview;
-    byId("reference").hidden = false;
+    preview.src = payload.preview;
+    preview.hidden = false;
+    byId("reference-empty").hidden = true;
+    releaseReferenceUrl();
     byId("crop-open").hidden = false;
     byId("crop-clear").hidden = !crop;
     feedback("search-feedback", crop ? "在所选区域内匹配" : "使用完整参考图");
@@ -402,41 +419,36 @@ async function search(file, crop = null) {
 
 function openView(view) {
   if (view === state.view) return;
+  if (view === "settings" && workspaceAccount.role !== "admin") return;
   state.view = view;
   for (const button of document.querySelectorAll("[data-view]")) {
-    const section = view === "text" ? "image" : view === "files" ? "gallery" : view;
+    const section = view === "files" ? "gallery" : view;
     button.setAttribute("aria-pressed", String(button.dataset.view === section));
   }
-  byId("home-workspace").hidden = view !== "home";
-  byId("ai-workspace").hidden = view !== "ai";
-  byId("details-workspace").hidden = view !== "details";
-  byId("search-workspace").hidden = !["image","text","gallery"].includes(view);
+  for (const name of ["home", "online", "ai", "details"]) byId(name + "-workspace").hidden = view !== name;
+  byId("catalog-dialog").hidden = view !== "settings";
+  byId("search-workspace").hidden = !["image","gallery"].includes(view);
   byId("library-heading").hidden = view !== "gallery";
-  byId("drop-zone").hidden = view === "gallery";
-  byId("search-subnav").hidden = view === "gallery";
-  document.querySelectorAll("[data-mode]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.mode === view)));
+  byId("drop-zone").hidden = view !== "image";
   byId("file-workspace").hidden = view !== "files";
   state.searchRequest?.abort();
   state.revision++;
   if (view === "home") { loadMarket(); return; }
   if (view === "ai") { loadAiAssets(); return; }
   if (view === "details") { loadDetails(); return; }
+  if (view === "settings") { openSettings(); return; }
   if (view === "files") {
     document.dispatchEvent(new Event("manager:open"));
     return;
   }
+  if (view === "online") return;
   results.hidden = view !== "gallery";
   byId("gallery-display").hidden = view !== "gallery";
   byId("gallery-filter-feedback").hidden = view !== "gallery";
   for (const control of document.querySelectorAll("[data-gallery-only]")) control.hidden = view !== "gallery";
   displayGalleryOptions();
-  const text = view === "text";
-  label("search-title", text ? "自然语言搜索" : "以图搜图");
-  label("search-subtitle", text ? "描述颜色、物件或场景，从图库中找相关画面。" : "上传参考图，在当前图库中查找相似素材。");
-  byId("image-tools").hidden = text;
-  byId("text-tools").hidden = !text;
+  if (!catalogState.loaded) refreshCatalog().catch(() => {});
   resetReference();
-  feedback("text-feedback", "");
   if (view === "gallery") {
     try {
       state.galleryFilters = readGalleryFilters();
@@ -446,42 +458,9 @@ function openView(view) {
   }
 }
 
-async function searchText(event) {
-  event?.preventDefault();
-  const query = byId("text-query").value.trim();
-  if (!query) {
-    feedback("text-feedback", "请先填写要查找的画面。", true);
-    return;
-  }
-  state.searchRequest?.abort();
-  const controller = new AbortController();
-  state.searchRequest = controller;
-  const revision = ++state.revision;
-  state.mode = "search";
-  feedback("text-feedback", "正在查找相关画面…");
-  results.hidden = true;
-  results.setAttribute("aria-busy", "true");
-  try {
-    const payload = await api("/api/search/text", {
-      method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({query, ...searchFilters()}), signal: controller.signal
-    });
-    if (revision !== state.revision || state.view !== "text") return;
-    feedback("text-feedback", "");
-    render(payload, true, true);
-  } catch (error) {
-    if (revision !== state.revision || error.name === "AbortError") return;
-    feedback("text-feedback", error.message, true);
-    results.setAttribute("aria-busy", "false");
-  } finally {
-    if (state.searchRequest === controller) state.searchRequest = null;
-  }
-}
-
 for (const button of document.querySelectorAll("[data-view]")) {
   button.addEventListener("click", () => openView(button.dataset.view));
 }
-byId("text-search").addEventListener("submit", searchText);
 for (const button of document.querySelectorAll("[data-match]")) {
   button.addEventListener("click", () => {
     if (button.dataset.match === state.match) return;
@@ -500,7 +479,7 @@ byId("search-filters").addEventListener("submit", event => {
       feedback("gallery-filter-feedback", "");
       showGallery(1);
     } catch (error) { feedback("gallery-filter-feedback", error.message, true); }
-  } else if (state.view === "text" && byId("text-query").value.trim()) searchText();
+  }
   else if (state.image) search(state.image, state.crop);
 });
 
@@ -614,8 +593,7 @@ function schedulePoll(delay) {
   pollTimer = setTimeout(async () => {
     await poll();
     schedulePoll();
-  }, delay ?? (document.hidden ? 25000 : state.running || !state.connected ||
-    (state.view === "text" && state.semantic?.state === "indexing") ? 2000 : 12000));
+  }, delay ?? (document.hidden ? 25000 : state.running || !state.connected ? 2000 : 12000));
 }
 
 document.addEventListener("visibilitychange", () => schedulePoll(document.hidden ? 25000 : 0));

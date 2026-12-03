@@ -17,7 +17,6 @@ from .files import bind_files
 from .details import bind_details
 from .imaging import SUFFIXES, WIDTH, png_bytes, search_images
 from .library import Library, render_error_message
-from .semantic import ORIGIN, SemanticSearch
 
 
 def _enabled(value):
@@ -36,9 +35,6 @@ def create_app(config=None):
         SCAN_INTERVAL_SECONDS=int(os.environ.get('SCAN_INTERVAL_SECONDS', '300')),
         START_SCANNER=True,
         MAX_CONTENT_LENGTH=32 * 1024**2,
-        SEMANTIC_ENABLED=_enabled(os.environ.get('SEMANTIC_ENABLED', '0')),
-        SEMANTIC_CACHE=os.environ.get('SEMANTIC_CACHE') or None,
-        SEMANTIC_ORIGIN=os.environ.get('SEMANTIC_ORIGIN') or ORIGIN,
         ADMIN_USERNAME=os.environ.get('ADMIN_USERNAME') or 'admin',
         ADMIN_PASSWORD=os.environ.get('ADMIN_PASSWORD') or 'adminadmin',
         DETAIL_ROOT=os.environ.get('DETAIL_ROOT', '/detail-templates'),
@@ -51,9 +47,6 @@ def create_app(config=None):
                       app.config['LIBRARY_SUBDIR'], app.config['SCAN_INTERVAL_SECONDS'],
                       app.config['LIBRARY_SOURCE_ID'], app.config['THUMBNAIL_DIR'])
     app.extensions['library'] = library
-    semantic = SemanticSearch(library, enabled=app.config['SEMANTIC_ENABLED'],
-                              cache=app.config['SEMANTIC_CACHE'], base_url=app.config['SEMANTIC_ORIGIN'])
-    app.extensions['semantic'] = semantic
     bind_accounts(app, library)
     bind_markets(app, library)
     bind_files(app, library)
@@ -61,7 +54,6 @@ def create_app(config=None):
     bind_details(app, library)
     if app.config['START_SCANNER']:
         library.start()
-        semantic.start()
 
     def error(message, status):
         return jsonify(error=message), status
@@ -112,7 +104,7 @@ def create_app(config=None):
     def headers(response):
         response.headers['X-Content-Type-Options'] = 'nosniff'
         response.headers['Content-Security-Policy'] = (
-            "default-src 'self'; img-src 'self' data:; object-src 'none'; "
+            "default-src 'self'; img-src 'self' data: blob:; object-src 'none'; "
             "base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
         )
         if request.path.startswith('/api/'):
@@ -129,7 +121,7 @@ def create_app(config=None):
 
     @app.get('/api/status')
     def status():
-        return jsonify(dict(library.status(), semantic=semantic.info(),
+        return jsonify(dict(library.status(),
                             version=app.config['GALLERY_VERSION'], library_path=library.source_id))
 
     @app.get('/api/errors')
@@ -189,8 +181,6 @@ def create_app(config=None):
         mode = request.form.get('mode', 'original')
         if mode not in ('original', 'similar'):
             return error('请选择找原稿或找相似素材', 400)
-        if mode == 'similar' and (semantic.model is None or not semantic.indexed):
-            return error('找相似素材需要可用的语义索引，请查看模型状态', 503)
         try:
             include = search_filter(request.form.get('folder', ''), request.form.get('format', ''),
                                     request.form.get('category', ''))
@@ -218,11 +208,9 @@ def create_app(config=None):
                     return error('所选区域太小', 400)
                 image = analysis.resize((WIDTH, max(1, round(WIDTH * analysis.height / analysis.width))))
             if mode == 'similar':
-                visual = library.search(image, 100, include=include)['items']
-                items = semantic.search(analysis, limit=30, include=include, visual=visual)[:30]
-                response = dict(items=items, folder=library.folder)
+                response = library.search(image, 30, include=include)
             else:
-                response = library.search(image, analysis=analysis, include=include)
+                response = library.search(image, analysis=analysis, include=include, region_limit=12 if crop is None else 36)
         except Exception:
             app.logger.exception('Image retrieval failed')
             return error('以图搜图暂时无法使用，请查看服务日志', 503)
@@ -230,30 +218,6 @@ def create_app(config=None):
         response['preview'] = 'data:image/png;base64,' + b64encode(png_bytes(preview)).decode('ascii')
         response['mode'] = mode
         return jsonify(response)
-
-    @app.post('/api/search/text')
-    def search_text():
-        payload = request.get_json(silent=True)
-        query = payload.get('query') if isinstance(payload, dict) else None
-        if not isinstance(query, str) or not 1 <= len(query.strip()) <= 120:
-            return error('请输入 1 到 120 个字符描述画面', 400)
-        if not semantic.enabled:
-            return error('请在 Docker 项目中开启自然语言搜索', 503)
-        if semantic.model is None or semantic.indexed == 0:
-            return error('语义索引正在准备，请查看页面上的模型状态', 503)
-        try:
-            include = search_filter(payload.get('folder', ''), payload.get('format', ''),
-                                    payload.get('category', ''))
-        except ValueError as exception:
-            return error(str(exception), 400)
-        started = perf_counter()
-        try:
-            items = semantic.search(query.strip(), include=include)
-        except Exception:
-            app.logger.exception('Semantic retrieval failed')
-            return error('本地语义搜索暂时无法使用', 503)
-        return jsonify(items=items, folder=library.folder,
-                       elapsed_ms=max(1, round((perf_counter() - started) * 1000)))
 
     @app.errorhandler(413)
     def too_large(_exception):

@@ -5,7 +5,6 @@ from io import BytesIO
 from contextlib import closing
 import json
 
-import numpy as np
 from os import name as os_name
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -13,14 +12,12 @@ from time import monotonic, sleep
 from zipfile import ZipFile
 from unittest.mock import patch
 
-import onnxruntime
 from PIL import Image, ImageDraw, ImageOps
 
 from app import create_app
 from app.geometry import Verifier, describe
+from app.markets import parse_trends
 
-
-assert 'CPUExecutionProvider' in onnxruntime.get_available_providers()
 
 with TemporaryDirectory() as temp:
     base = Path(temp)
@@ -49,8 +46,9 @@ with TemporaryDirectory() as temp:
     Image.new('RGB', (1289, 537), 'navy').save(nested / '图 10.tif')
     (nested / '说明.txt').write_text('ignored')
     app = create_app(dict(LIBRARY_ROOT=share, DATA_DIR=base / 'data',
-                          LIBRARY_SUBDIR='test', SCAN_INTERVAL_SECONDS=0,
+                          LIBRARY_SUBDIR='test', SCAN_INTERVAL_SECONDS=0, START_SCANNER=False,
                           THUMBNAIL_DIR=base / 'thumbnails', DETAIL_ROOT=detail_root))
+    app.extensions['library'].start()
     with app.test_client() as client:
         assert client.get('/healthz').get_json() == {'ok': True}
         assert client.get('/api/status').status_code == 401
@@ -138,23 +136,9 @@ with TemporaryDirectory() as temp:
         assert image_search(folder='..').status_code == 400
         assert image_search(crop='[0,0,0.01,1]').status_code == 400
 
-        semantic = app.extensions['semantic']
-        semantic.enabled = True
-
-        class MockClip:
-            def text(self, query):
-                return np.ones(512, dtype=np.float32) / np.sqrt(512)
-
-            def image(self, query):
-                return self.text(None)
-
-        semantic.model = MockClip()
-        vector = semantic.model.text(None).astype('<f2').tobytes()
+        assert client.post('/api/search/text', json={'query':'sample 蓝色'}).status_code == 404
         with closing(app.extensions['library'].connect()) as db, db:
-            db.execute('INSERT INTO embeddings SELECT id, ? FROM assets WHERE error IS NULL', (vector,))
-        semantic._publish()
-        match = client.post('/api/search/text', json={'query': 'sample 蓝色'}).get_json()
-        assert match['items'][0]['name'] == 'sample.tif'
+            db.execute('INSERT INTO embeddings SELECT id, ? FROM assets WHERE error IS NULL', (bytes(1024),))
         similar = image_search(mode='similar', format='png').get_json()
         assert similar['mode'] == 'similar' and len(similar['items']) == 1
         assert similar['items'][0]['name'] == 'distractor.png'
@@ -198,12 +182,11 @@ with TemporaryDirectory() as temp:
             db.execute("UPDATE assets SET width=?,height=?,added_at=? WHERE path='distractor.png'", previous_dimensions)
         assert client.post('/api/catalog/sizes/' + category_id, json=category, headers=catalog_headers).status_code == 200
 
-        semantic = app.extensions['semantic']
-        with patch.object(semantic, 'model', object()), patch.object(semantic, 'indexed', 31), \
-                patch.object(semantic, 'search', return_value=[{'name': str(i)} for i in range(31)]) as fuzzy:
+        library = app.extensions['library']
+        with patch.object(library, 'search', wraps=library.search) as fuzzy:
             response = image_search(mode='similar')
-            assert response.status_code == 200 and len(response.json['items']) == 30
-            assert fuzzy.call_args.kwargs['limit'] == 30
+            assert response.status_code == 200 and len(response.json['items']) == 2
+            assert fuzzy.call_args.args[1] == 30
 
         templates = client.post('/api/catalog/templates', headers=catalog_headers, data={
             'templates': [(BytesIO(data), 'red.png'), (BytesIO(data), 'blue.png')],
@@ -242,6 +225,11 @@ with TemporaryDirectory() as temp:
         assert filtered['total'] == 2
         with closing(app.extensions['library'].connect()) as db:
             assert db.execute('SELECT COUNT(*) FROM embeddings').fetchone()[0] == 2
+        late = client.get('/api/gallery').json['items'][0]
+        (folder / 'late.png').unlink()
+        app.extensions['library']._run_scan(False)
+        assert client.get('/api/status').json['removed'] == 1
+        assert client.get(late['thumbnail']).status_code == 404
 
     reconfigured = create_app(dict(LIBRARY_ROOT=share, DATA_DIR=base / 'data',
                                    LIBRARY_SUBDIR='.', START_SCANNER=False,
@@ -254,20 +242,23 @@ with TemporaryDirectory() as temp:
         assert client.get('/api/status').get_json()['folder'] == '.'
         assert client.get(item['thumbnail']).status_code == 404
         credentials.update(client.get('/api/files/session').json)
-        assert client.get('/api/market').json['region'] == 'US'
-        with patch('app.markets.fetch_feed', return_value=[{'name':'checked'}]) as fetch:
-            config = dict(hours=24, regions=['US','FR'], pinterest='test-token', kalodata='test-key')
-            result = client.post('/api/admin/market', json=config, headers={'X-NAS-CSRF':credentials['csrf']})
-            assert result.status_code == 200 and 'test-token' not in result.get_data(as_text=True)
+        assert client.get('/api/market').json['items'] == []
+        preview = '<table><tr><td>sports game</td><td>10%</td></tr><tr><td>icy wallpaper</td><td>200%</td></tr></table>'
+        items = parse_trends(preview)
+        assert items[0]['name'] == 'icy wallpaper'
+        with patch('app.markets.fetch_feed', return_value=items) as fetch:
+            cfg = dict(hours=24, enabled=True)
+            result = client.post('/api/admin/market', json=cfg, headers={'X-NAS-CSRF':credentials['csrf']})
+            assert result.json == cfg
             reconfigured.extensions['market_tick']()
             reconfigured.extensions['market_tick']()
-            assert fetch.call_count == 4
-            assert client.get('/api/market?region=FR').json['feeds']['kalodata']['items'][0]['name'] == 'checked'
+            assert fetch.call_count == 1
+            assert client.get('/api/market').json['items'][0]['name'] == 'icy wallpaper'
             client.post('/api/admin/market/refresh', headers={'X-NAS-CSRF':credentials['csrf']})
             fetch.side_effect = OSError()
             reconfigured.extensions['market_tick']()
-            feed = client.get('/api/market?region=FR').json['feeds']['kalodata']
-            assert feed['error'] and feed['items'][0]['name'] == 'checked'
+            feed = client.get('/api/market').json
+            assert feed['error'] and feed['items'][0]['name'] == 'icy wallpaper'
         assert credentials['writable']
         headers = {'X-NAS-CSRF': credentials['csrf']}
         assert client.get('/api/files?folder=../escape').status_code == 400
@@ -329,7 +320,7 @@ with TemporaryDirectory() as temp:
         assert client.post('/api/files/move', headers=headers,
                            json={'paths': paths, 'folder': '.'}).get_json()['items'][1]['ok']
         assert (share / 'first.png').read_bytes() == content and not (share / paths[0]).exists()
-        assert client.post('/api/search/text', json={'query': '红色包装'}).status_code == 503
+        assert client.post('/api/search/text', json={'query': '红色包装'}).status_code == 404
         reconfigured.extensions['library'].scan(queue=True)
         deadline = monotonic() + 10
         while reconfigured.extensions['library'].progress['running'] and monotonic() < deadline:

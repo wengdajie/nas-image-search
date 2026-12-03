@@ -154,6 +154,7 @@ class Library:
         self.search_lock = Lock()
         self.search_revision = 0
         self.cached_revision = -1
+        self.search_cached_at = 0.0
         self.search_index = None
         self.region_index = None
         self.scan_pending = False
@@ -285,12 +286,12 @@ class Library:
             self._scan_issue(error, path)
 
         with closing(self.connect()) as db:
-            db.execute('CREATE TEMP TABLE seen (path TEXT PRIMARY KEY) WITHOUT ROWID')
             previous = {row['path']: tuple(row)[1:] for row in db.execute('''
                 SELECT path, mtime, ctime, size, error, regions.id IS NOT NULL, added_at, assets.id FROM assets
                 LEFT JOIN regions USING (id)
             ''')}
-            seen = []
+            missing = set(previous)
+            visited_since_flush = 0
             changes = []
             details = []
             previews = []
@@ -299,18 +300,18 @@ class Library:
             last_write = monotonic()
 
             def flush():
-                nonlocal last_write
+                nonlocal last_write, visited_since_flush
                 if self.thumbnails:
                     for identity, image in previews:
                         self._save_thumbnail(identity, image)
-                with self.lock:
+                if changes or details:
                     with db:
-                        db.executemany('INSERT INTO seen VALUES (?)', seen)
                         db.executemany(UPSERT, changes)
                         db.executemany('UPDATE assets SET width=?, height=?, added_at=? WHERE id=?', details)
                         db.executemany('INSERT INTO thumbnails VALUES (?, ?)', previews)
                         db.executemany('INSERT INTO regions VALUES (?, ?, ?)', regions)
-                    if changes:
+                if changes:
+                    with self.lock:
                         self.search_revision += 1
                 if self.thumbnails:
                     for path, identity, *_ in changes:
@@ -319,7 +320,7 @@ class Library:
                             (self.thumbnails / (old[-1] + '.png')).unlink(missing_ok=True)
                 with self.lock:
                     self.progress.update(checked=checked, updated=updated)
-                seen.clear()
+                visited_since_flush = 0
                 changes.clear()
                 details.clear()
                 previews.clear()
@@ -365,10 +366,10 @@ class Library:
                             if error.errno in (errno.ENOENT, errno.ELOOP, errno.ENOTDIR):
                                 continue
                             on_walk_error(error, path)
-                            seen.append((path,))
+                            missing.discard(path)
                             continue
                         if record is None:
-                            seen.append((path,))
+                            missing.discard(path)
                             continue
                         metadata_row, preview, region = record
                         changes.append(metadata_row)
@@ -386,9 +387,10 @@ class Library:
                             on_walk_error(error, path)
                         else:
                             details.append((*dimensions, old[0], old[-1]))
-                    seen.append((path,))
+                    missing.discard(path)
+                    visited_since_flush += 1
                     checked += 1
-                    if len(seen) >= BATCH or len(changes) >= 16 or monotonic() - last_write >= 1:
+                    if visited_since_flush >= BATCH or len(changes) >= 16 or monotonic() - last_write >= 1:
                         flush()
             flush()
             if incomplete:
@@ -396,14 +398,15 @@ class Library:
                 if first['path'] == '.' and not checked:
                     return first['error'], 0
                 return '部分目录或文件读取失败，暂时保留此前的索引记录', 0
-            expired = db.execute('SELECT id FROM assets WHERE path NOT IN (SELECT path FROM seen)').fetchall() if self.thumbnails else ()
-            with self.lock:
+            removed = 0
+            if missing:
                 with db:
-                    removed = db.execute('DELETE FROM assets WHERE path NOT IN (SELECT path FROM seen)').rowcount
-                if removed:
+                    removed = db.executemany('DELETE FROM assets WHERE path=?', ((path,) for path in missing)).rowcount
+                with self.lock:
                     self.search_revision += 1
-            for identity, in expired:
-                (self.thumbnails / (identity + '.png')).unlink(missing_ok=True)
+                if self.thumbnails:
+                    for path in missing:
+                        (self.thumbnails / (previous[path][-1] + '.png')).unlink(missing_ok=True)
         return '', removed
 
     def _save_thumbnail(self, identity, image):
@@ -543,7 +546,9 @@ class Library:
     def _current_search_index(self):
         with self.search_lock:
             revision = self.search_revision
-            if self.cached_revision != revision:
+            scan_cache_fresh = (self.cached_revision >= 0 and self.progress['running']
+                                and monotonic() - self.search_cached_at < 5)
+            if self.cached_revision != revision and not scan_cache_fresh:
                 with closing(self.connect()) as db:
                     rows = db.execute('''SELECT path, id, format, search_features FROM assets
                                          WHERE error IS NULL AND search_features IS NOT NULL
@@ -552,18 +557,19 @@ class Library:
                     regions = db.execute('SELECT id, sketch FROM regions WHERE length(sketch) > 0')
                     self.region_index = RegionIndex(regions)
                 self.cached_revision = revision
+                self.search_cached_at = monotonic()
             return self.search_index, self.region_index
 
-    def search(self, query, limit=60, *, analysis=None, include=None):
+    def search(self, query, limit=60, *, analysis=None, include=None, region_limit=36):
         index, regions = self._current_search_index()
         ranked = index.search(query, limit, include)
         if analysis is not None:
             allowed = {asset[1] for asset in index.assets if include(asset)} if include else None
-            ranked = self._verify_regions(analysis, ranked, regions, limit, allowed)
+            ranked = self._verify_regions(analysis, ranked, regions, limit, allowed, region_limit)
         return dict(items=[dict(_asset(*asset), score=score) for asset, score in ranked],
                     folder=self.folder)
 
-    def _verify_regions(self, query, ranked, regions, limit, allowed=None):
+    def _verify_regions(self, query, ranked, regions, limit, allowed=None, region_limit=36):
         if not ranked or not regions.ids:
             return ranked
         if ranked[0][1] == 100 and (len(ranked) < 2 or ranked[1][1] < 100):
@@ -571,7 +577,10 @@ class Library:
         packed, sketch = describe(query)
         if not packed:
             return ranked
-        candidates = {*regions.candidates(sketch, allowed=allowed), *(asset[1] for asset, _ in ranked[:20])}
+        # Whole-image matches retain the leading global candidates and need fewer local probes.
+        shortlist = ranked[:min(20, region_limit)]
+        candidates = {*regions.candidates(sketch, limit=region_limit, allowed=allowed),
+                      *(asset[1] for asset, _ in shortlist)}
         placeholders = ','.join('?' for _ in candidates)
         results = {asset[1]: (asset, score) for asset, score in ranked}
         verified = {}

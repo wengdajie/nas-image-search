@@ -1,6 +1,6 @@
 # NAS 图库
 
-一个在 NAS 或局域网主机上运行的 Docker 图库。支持以图搜图、中文自然语言搜索、原件下载和批量文件管理。
+一个在 NAS 或局域网主机上运行的 Docker 图库。支持以图搜图、Pinterest 和 Google 在线搜图、原件下载和批量文件管理。
 
 ## 群晖 Container Manager 全新部署
 
@@ -15,16 +15,16 @@
    docker compose -f compose.nas.yaml up -d --pull never
    ```
 
-6. 在浏览器打开 `http://NAS的IP:6680`。沿用旧项目时，将旧 `.env` 的 `NAS_GALLERY_PORT` 改为 `6680`。默认仅映射宿主机端口 `6680`，使用管理员账号登录工作台。点击「扫描更新」，或等待首次自动扫描。在 `/api/status` 查看 `version`、`indexed`、`scan_failures` 和 `semantic`。成功索引一个文件后，项目应有 `data/gallery.sqlite3` 和 `thumbnails/*.png`。用一张已知图片测试「找原稿」；模型下载和语义索引就绪后再测试中文搜索。管理员在「管理设置」中可配置尺寸分类与样机。
+6. 在浏览器打开 `http://NAS的IP:6680`。沿用旧项目时，将旧 `.env` 的 `NAS_GALLERY_PORT` 改为 `6680`。默认仅映射宿主机端口 `6680`，使用管理员账号登录工作台。点击「扫描更新」，或等待首次自动扫描。在 `/api/status` 查看 `version`、`indexed`、`scan_failures`。成功索引一个文件后，项目应有 `data/gallery.sqlite3` 和 `thumbnails/*.png`。用一张已知图片测试「找原稿」和「找相似素材」。管理员在「管理设置」中可配置尺寸分类与样机。
 
 ### 更新、恢复和排错
 
-- **更新**：使用 `latest` 时先拉取，再重建；仅重启旧容器会继续使用它原来的镜像。如要固定版本，将 YAML 的 `image` 改为包含 `sha-…` 标签的完整镜像名。固定版本更新时需要更换标签。沿用同一个项目目录即可复用索引、模型、模板和缩略图。
+- **更新**：使用 `latest` 时先拉取，再重建；仅重启旧容器会继续使用它原来的镜像。如要固定版本，将 YAML 的 `image` 改为包含 `sha-…` 标签的完整镜像名。固定版本更新时需要更换标签。沿用同一个项目目录即可复用索引、模板和缩略图。
 - **全新建库**：默认 Compose 挂载原图库、独立详情模板目录、项目的 `data/` 和 `thumbnails/`。项目目录已有数据库时会继续使用；想从零测试可以另选空项目目录。备份已投入使用的项目时，先停止图库，再复制这两个数据目录及项目配置。
 - **恢复历史命名卷**：需要导入旧版 `gallery_data` 时，可另外下载 [compose.legacy.yaml](compose.legacy.yaml) 到同一目录。先停止旧服务，在原项目名下运行 `docker compose -f compose.nas.yaml -f compose.legacy.yaml up -d`。旧卷以只读方式挂载到 `/previous-data`，在 `data/gallery.sqlite3` 尚不存在时迁移数据库。更换过项目名时，在附加 YAML 的 `volumes.gallery_data.name` 填写实际旧卷名。
 - **下载出现 unexpected EOF**：重新拉取同一镜像，成功后再启动。连续失败时检查 NAS 的容器存储剩余空间和到 GHCR 的连接。
 - **端口占用**：调整 `NAS_GALLERY_PORT` 后重新部署。打开网页时使用对应的浏览器端口。
-- **启动后索引为零**：先看 `/api/status` 和「查看扫描问题」。遇到 `Permission denied: /library` 时核对实际挂载路径、目录 ACL 和 `NAS_LIBRARY_GID`。模型准备期间仍可使用「找原稿」。日志中若出现 `previous.backup(destination)`，请核对容器实际镜像版本并重新拉取、重建。
+- **启动后索引为零**：先看 `/api/status` 和「查看扫描问题」。遇到 `Permission denied: /library` 时核对实际挂载路径、目录 ACL 和 `NAS_LIBRARY_GID`。日志中若出现 `previous.backup(destination)`，请核对容器实际镜像版本并重新拉取、重建。
 
 ## 从源码部署
 
@@ -41,13 +41,13 @@
 
 扫描范围由 Docker 项目配置决定。网页显示当前目录、素材数量和扫描状态。修改 `NAS_LIBRARY_PATH` 或 `NAS_LIBRARY_SUBDIR` 后重新部署项目，容器会按新范围建立索引。若希望将文件系统读取范围限制在某个子目录，直接把该目录作为 `NAS_LIBRARY_PATH`。
 
-## 首页与 AI 素材库
+## 壁纸灵感与在线搜索
 
-首页分别展示 Pinterest 增长关键词周环比、Kalodata 近七天按销售额降序的 TikTok 商品榜单（美元）。管理员在「管理设置 → 首页数据与定时更新」中填写 Pinterest OAuth 访问令牌和 Kalodata Secret Key，选择需要订阅的国家与更新间隔（1–168 小时）。默认订阅美国，每 24 小时更新。首页读取本地缓存，每次切换国家无需额外调用供应商；同一国家同步失败时保留此前数据。凭据保存在项目数据目录的 SQLite 中，备份应按敏感文件管理。Kalodata 可能按订阅和调用量扣费。
+首页展示 Pinterest Trends 公开页面中可读取的趋势词，优先显示壁纸、配色、图案和节日相关词。后台默认每日缓存一次，在「管理设置 → Pinterest 趋势」可调整。若公开页面暂时无法获取，首页显示最新缓存、Pinterest 官网入口及独立标注的壁纸灵感。节日示意图为生成视觉参考。
 
-接口说明见 [Pinterest Trends](https://dev.pinterest.com/docs/analytics-and-reports/trends/) 和 [Kalodata 商品榜单](https://www.kalodata.com/open-center/docs?endpoint=%2Fopenapi%2Fv1%2Ftiktok%2Fproduct%2Frank)。
+「在线搜素材」用关键词打开 Pinterest 搜索或 Google 图片页。实现参考 [RSSHub 的 Pinterest 路由](https://github.com/DIYgod/RSSHub/blob/master/lib/routes/pinterest/user.ts) 的公开内容订阅思路，并读取 [Pinterest Trends 的公开预览](https://trends.pinterest.com/?trendsForPins=1)。冰川蓝灵感来自 [Pinterest Predicts 的 Cool Blue](https://business.pinterest.com/pdf/pinterest-predicts/2026-trend-report/#page=7)。
 
-「以图搜图」支持参考图和自然语言两种查询。「图库」包含素材浏览、样机预览和文件管理。「AI 工作区」可从图库加入或移出个人素材，存储索引引用，不调用 AI 推理。
+「AI 工作区」可从图库加入或移出个人素材，存储索引引用。
 
 ## 详情模板
 
@@ -68,21 +68,15 @@
 
 ### 以图搜图
 
-图库仍保存 100 像素宽的 PNG 缩略图。检索使用整体、裁切区域的结构和颜色筛出候选，然后比较长边最多 640 像素的局部纹理特征，通过几何验证提升裁切、旋转和缩放后同一素材的排名。平色图案和纹理少的素材继续使用全局匹配。「找原稿」最多返回 60 张，「找相似素材」最多返回 30 张。页面耗时包含参考图解码和匹配。找原稿支持上传后框选截图区域。找相似素材使用本地图像语义向量，结合颜色和构图排序。两个模式均可按子目录与文件格式筛选。
+图库仍保存 100 像素宽的 PNG 缩略图。检索使用整体、裁切区域的结构和颜色筛出候选，然后比较长边最多 640 像素的局部纹理特征，通过几何验证提升裁切、旋转和缩放后同一素材的排名。平色图案和纹理少的素材继续使用全局匹配。「找原稿」最多返回 60 张，「找相似素材」最多返回 30 张。页面耗时包含参考图解码和匹配。找原稿支持上传后框选截图区域。找相似素材使用索引中的视觉特征，按色彩和结构排序。两个模式均可按子目录与文件格式筛选。
 
 已有数据卷会在后台为原图补建局部特征，过程中可继续浏览旧缩略图、使用全局检索。参考图由本机服务临时处理。
-
-### 自然语言搜索
-
-更新到新版 Compose 后，`NAS_SEMANTIC_SEARCH=1` 默认启用。首次下载约 191 MB 的量化 Chinese-CLIP 模型，校验后缓存到 `gallery_data`。图库和查询均由 NAS 在 CPU 上本地处理。可搜索「白色背景上的蓝色包装」「木纹桌面上的咖啡杯」等画面描述。自然语言同时参考文件名和目录名。项目名和画面描述之间可用空格分开，例如「春季上新 蓝白包装盒」。语义索引在后台合并更新，首次建立时长取决于图库大小和 NAS CPU。
-
-如 NAS 下载模型受限，可用同一固定模型版本的下载镜像设置 `NAS_CLIP_BASE_URL`，其路径需包含 `vocab.txt` 和 `onnx/model_quantized.onnx`。也可将这两个文件预置到数据卷的 `models/f26904860903e70e050b8f48255e5f48401816e9/` 下。原始模型文件在 [Hugging Face 固定版本](https://huggingface.co/Xenova/chinese-clip-vit-base-patch16/tree/f26904860903e70e050b8f48255e5f48401816e9) 下载。设置 `NAS_SEMANTIC_SEARCH=0` 后仍可使用「找原稿」。
 
 ### 分类、排序和样机
 
 图库默认按最新入库时间排序，也可按最早入库或文件名查看，按起始和截止日期过滤。支持网格、瀑布流和列表，缩略图大小可调，每页可选 24、48、100 或 200 张。点击缩略图打开大图、下载或查看样机。以图搜图工作区在开始查询后显示匹配结果。已有索引首次补齐时，使用文件修改时间作为可追溯的入库时间；新素材记录首次被扫描到的时间。
 
-管理员登录后打开「管理设置」。每个尺寸分类可手动录入多组宽高，命中任一组即可，按原图的像素宽高精确匹配，PSD/PSB 使用画布像素，AI 矢量画板无固定像素尺寸。图库、以图搜图和中文搜索都可按分类和格式筛选。
+管理员登录后打开「管理设置」。每个尺寸分类可手动录入多组宽高，命中任一组即可，按原图的像素宽高精确匹配，PSD/PSB 使用画布像素，AI 矢量画板无固定像素尺寸。图库与以图搜图都可按分类和格式筛选。
 
 设置中可一次添加最多 8 套样机。每套使用同尺寸的底图和透明蒙版，支持 PNG 或 WebP，底图也支持 JPG。图案夹在两者之间，按比例居中填满画布。将镜头、边框或反光放在蒙版上，透明部分露出图案。旧模板保留原有预览，也可上传新的一对图层进行替换。
 

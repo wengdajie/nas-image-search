@@ -3,10 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#f5f4f1">
+  <meta name="theme-color" content="#f5f2eb">
   <title>NAS 图库 · 内部工作台</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/static/styles.css">
+  <link rel="stylesheet" href="/static/studio.css">
   <script defer src="/static/gallery.js"></script>
   <script defer src="/static/manager.js"></script>
   <script defer src="/static/catalog.js"></script>
@@ -20,6 +21,7 @@
       <nav class="workspace-tabs" aria-label="工作区">
         <button type="button" data-view="home" aria-pressed="true">首页</button>
         <button type="button" data-view="image" aria-pressed="false">以图搜图</button>
+        <button type="button" data-view="online" aria-pressed="false">在线搜素材</button>
         <button type="button" data-view="gallery" aria-pressed="false">图库</button>
         <button type="button" data-view="details" aria-pressed="false">详情模板</button>
         <button type="button" data-view="ai" aria-pressed="false">AI 工作区</button>
@@ -31,15 +33,40 @@
   </header>
 
   <main class="frame">
-    <section id="home-workspace">
-      <header class="market-hero"><div><p class="market-date" id="market-date"></p><h1>市场趋势</h1></div>
-        <label>数据市场<select id="market-region" aria-label="数据市场"></select></label></header>
-      <div class="market-columns">
-        <section class="market-card"><header><p>Pinterest</p><h2>流行趋势</h2><small>热门增长关键词 · 周环比</small></header>
-          <p id="pinterest-status" class="feed-status" role="status"></p><ol id="pinterest-rows"></ol></section>
-        <section class="market-card"><header><p>Kalodata · TikTok Shop</p><h2>商品榜单</h2><small>近 7 天销售额 · 美元</small></header>
-          <p id="kalodata-status" class="feed-status" role="status"></p><ol id="kalodata-rows"></ol></section>
+    <section id="home-workspace" aria-labelledby="home-title">
+      <header class="studio-home">
+        <div><p class="studio-date" id="market-date"></p><h1 id="home-title">图案灵感</h1>
+          <p>从壁纸、配色和节日主题开始，发现可用于新图案的视觉元素。</p>
+          <div class="file-inline">
+            <button type="button" class="button primary" id="home-search">以图搜图</button>
+            <button type="button" class="button secondary" id="home-online">在线搜素材</button>
+          </div>
+        </div>
+        <div class="studio-home-art" aria-hidden="true"></div>
+      </header>
+      <div class="inspiration-layout">
+        <section aria-labelledby="inspiration-title">
+          <div class="section-top"><h2 id="inspiration-title">壁纸灵感</h2></div>
+          <ul id="inspiration-grid" class="inspiration-grid"></ul>
+        </section>
+        <section class="trend-panel" aria-labelledby="trend-title">
+          <div class="section-top"><h2 id="trend-title">Pinterest 流行趋势</h2></div>
+          <p id="pinterest-status" class="feedback" role="status"></p>
+          <ul id="pinterest-rows" class="trend-list"></ul>
+          <a class="text-button" href="https://trends.pinterest.com/" target="_blank" rel="noopener noreferrer">查看 Pinterest Trends ↗</a>
+        </section>
       </div>
+    </section>
+    <section id="online-workspace" hidden aria-labelledby="online-title">
+      <header class="module-heading"><div><h1 id="online-title">在线搜素材</h1>
+        <p class="feedback">输入关键词，在 Pinterest 搜设计灵感，或在 Google 图片查找素材。</p></div></header>
+      <form class="online-query" id="online-query">
+        <label>素材关键词<input name="q" id="online-keyword" type="search" placeholder="例如，冰蓝色手机壁纸" required maxlength="160"></label>
+        <div class="file-inline">
+          <button type="submit" class="button primary" value="pinterest">Pinterest 搜索 ↗</button>
+          <button type="submit" class="button secondary" value="google">Google 图片 ↗</button>
+        </div>
+      </form>
     </section>
     <section id="details-workspace" hidden aria-labelledby="detail-title">
       <header class="module-heading">
@@ -64,14 +91,10 @@
     <div id="search-workspace" hidden>
     <div class="module-heading" id="library-heading" hidden><h1>图库</h1>
       <button type="button" class="button secondary" id="browse-files">文件管理</button></div>
-    <div class="subnav" id="search-subnav"><button type="button" data-mode="image">参考图搜索</button>
-      <button type="button" data-mode="text">自然语言</button></div>
-    <section id="drop-zone" class="hero" aria-labelledby="search-title">
-      <div class="hero-art" aria-hidden="true"></div>
+    <section id="drop-zone" class="hero search-studio" aria-labelledby="search-title">
       <div class="hero-content">
         <h1 id="search-title">以图搜图</h1>
-        <p id="search-subtitle" class="subtitle">上传参考图，在当前图库中查找相似素材。</p>
-        <div id="image-tools">
+        <p class="subtitle">在图库中找出参考图的原稿或相似图案。</p>
         <div class="search-modes" role="group" aria-label="匹配方式">
           <button type="button" data-match="original" aria-pressed="true">找原稿</button>
           <button type="button" data-match="similar" aria-pressed="false">找相似素材</button>
@@ -79,28 +102,20 @@
         <div class="upload-actions">
           <button id="pick" class="button primary" type="button"><span class="plus" aria-hidden="true"></span>选择参考图</button>
           <input id="image" type="file" accept=".jpg,.jpeg,.png,.tif,.tiff,.webp,.gif,.bmp,.ico,.psd,.psb,.ai" hidden>
-          <span class="drop-hint">或拖入图片、粘贴截图</span>
+          <span class="drop-hint">也可拖入图片或粘贴截图</span>
         </div>
         <p class="formats">PSD、PSB、TIF、AI、JPG、PNG 等 · 最大 32 MB</p>
-        <div id="reference-panel" class="reference-panel" hidden>
-          <img id="reference" alt="参考图缩略图" hidden>
-          <div>
-            <strong id="reference-name"></strong>
-            <p id="search-feedback" class="feedback" role="status"></p>
-            <button id="crop-open" class="text-button" type="button" hidden>框选区域</button>
-            <button id="crop-clear" class="text-button" type="button" hidden>搜索整张</button>
-          </div>
-        </div>
-        </div>
-        <div id="text-tools" hidden>
-          <form id="text-search" class="text-search">
-            <input id="text-query" maxlength="120" aria-label="描述想找的画面" placeholder="例如，红底白字的包装设计">
-            <button id="text-submit" class="button primary" type="submit" disabled>搜索</button>
-          </form>
-          <p id="semantic-status" class="formats" role="status">正在读取语义索引状态</p>
-          <p id="text-feedback" class="formats" role="status"></p>
-        </div>
       </div>
+      <section id="reference-panel" class="reference-panel" aria-label="参考图预览">
+        <div class="reference-stage"><img id="reference" alt="参考图" hidden>
+          <span id="reference-empty">参考图预览</span>
+        </div>
+        <div class="reference-meta">
+          <div><strong id="reference-name"></strong><p id="search-feedback" class="feedback" role="status"></p></div>
+          <div class="file-inline"><button id="crop-open" class="text-button" type="button" hidden>框选区域</button>
+            <button id="crop-clear" class="text-button" type="button" hidden>搜索整张</button></div>
+        </div>
+      </section>
     </section>
 
     <section class="source" aria-label="图库索引">
@@ -210,6 +225,54 @@
         </nav>
       </div>
     </section>
+    <section id="catalog-dialog" class="settings-workspace" aria-labelledby="catalog-title" hidden>
+      <header class="module-heading"><h1 id="catalog-title">管理设置</h1><button class="button secondary" id="catalog-close" type="button">返回</button></header>
+      <div class="settings-layout">
+        <nav class="settings-nav" aria-label="设置分类">
+          <button type="button" data-setting="sizes" aria-pressed="true">尺寸分类</button>
+          <button type="button" data-setting="mockups" aria-pressed="false">样机模板</button>
+          <button type="button" data-setting="trends" aria-pressed="false">Pinterest 趋势</button>
+        </nav>
+        <div id="catalog-editor" class="settings-editor">
+          <p id="catalog-feedback" class="feedback" role="status"></p>
+          <section class="catalog-section" data-settings-panel="trends" hidden>
+            <h2>Pinterest 趋势</h2>
+            <form id="market-settings" class="catalog-entry">
+              <label class="trend-switch"><input type="checkbox" name="enabled">定时获取公开趋势</label>
+              <label>间隔（小时）<input name="hours" type="number" value="24" min="1" max="168" required></label>
+              <button type="submit" class="button primary">保存</button>
+              <button id="market-refresh" type="button" class="button secondary">立即更新</button>
+            </form>
+          </section>
+      <section class="catalog-section" data-settings-panel="sizes">
+        <h2>尺寸分类</h2>
+        <form id="size-form" class="catalog-entry">
+          <label>名称<input name="name" maxlength="60" placeholder="例如，通用壳" required></label>
+          <div id="size-rows" class="catalog-rows"></div>
+          <div class="file-inline">
+            <button class="button secondary" id="size-add" type="button">添加一组尺寸</button>
+            <button class="button primary" id="size-save" type="submit">新增分类</button>
+            <button class="button secondary" id="size-cancel" type="button" hidden>取消编辑</button>
+          </div>
+        </form>
+        <ul id="size-list" class="catalog-list"></ul>
+      </section>
+      <section class="catalog-section" data-settings-panel="mockups" hidden>
+        <h2>样机模板</h2>
+        <p class="feedback">底图和蒙版使用相同画布尺寸。蒙版的透明区域露出图案，图案等比居中填满画布。</p>
+        <form id="template-form" class="catalog-entry">
+          <div id="template-rows" class="catalog-rows"></div>
+          <div class="file-inline">
+            <button id="template-add" class="button secondary" type="button">添加一套样机</button>
+            <button id="template-save" class="button primary" type="submit">保存样机</button>
+            <button id="template-cancel" class="button secondary" type="button" hidden>取消编辑</button>
+          </div>
+        </form>
+        <ul id="template-list" class="catalog-list"></ul>
+      </section>
+        </div>
+      </div>
+    </section>
   </main>
 
   <dialog id="file-dialog" aria-labelledby="file-dialog-title">
@@ -250,51 +313,7 @@
     </form>
   </dialog>
 
-  <dialog id="catalog-dialog" class="catalog-dialog" aria-labelledby="catalog-title">
-    <div class="dialog-top"><h2 id="catalog-title">管理设置</h2><button class="button secondary" id="catalog-close" type="button">关闭</button></div>
-    <p id="catalog-feedback" class="feedback" role="status"></p>
-    <div id="catalog-editor" hidden>
-      <section class="catalog-section"><h3>首页数据与定时更新</h3>
-        <form id="market-settings" class="catalog-entry">
-          <label>Pinterest 访问令牌<input name="pinterest" type="password" maxlength="8192" autocomplete="new-password" placeholder="未配置"></label>
-          <label class="mockup-option" hidden><input type="checkbox" name="clear-pinterest">停用 Pinterest 并清除缓存</label>
-          <label>Kalodata Secret Key<input name="kalodata" type="password" maxlength="8192" autocomplete="new-password" placeholder="未配置"></label>
-          <label class="mockup-option" hidden><input type="checkbox" name="clear-kalodata">停用 Kalodata 并清除缓存</label>
-          <label>更新间隔（小时）<input name="hours" type="number" min="1" max="168" value="24" required></label>
-          <fieldset><legend>定时更新的国家</legend><div id="market-countries" class="mockup-select"></div></fieldset>
-          <p class="feedback">保存凭据后开始同步；每个已选国家每轮最多请求一次商品榜单，按 Kalodata 套餐计费。</p>
-          <button type="submit" class="button primary">保存更新计划</button>
-          <button type="button" id="market-refresh" class="button secondary">立即更新</button>
-        </form>
-      </section>
-      <section class="catalog-section">
-        <h3>尺寸分类</h3>
-        <form id="size-form" class="catalog-entry">
-          <label>名称<input name="name" maxlength="60" placeholder="例如，通用壳" required></label>
-          <div id="size-rows" class="catalog-rows"></div>
-          <div class="file-inline">
-            <button class="button secondary" id="size-add" type="button">添加一组尺寸</button>
-            <button class="button primary" id="size-save" type="submit">新增分类</button>
-            <button class="button secondary" id="size-cancel" type="button" hidden>取消编辑</button>
-          </div>
-        </form>
-        <ul id="size-list" class="catalog-list"></ul>
-      </section>
-      <section class="catalog-section">
-        <h3>样机模板</h3>
-        <p class="feedback">底图和蒙版使用相同画布尺寸。蒙版的透明区域露出图案，图案等比居中填满画布。</p>
-        <form id="template-form" class="catalog-entry">
-          <div id="template-rows" class="catalog-rows"></div>
-          <div class="file-inline">
-            <button id="template-add" class="button secondary" type="button">添加一套样机</button>
-            <button id="template-save" class="button primary" type="submit">保存样机</button>
-            <button id="template-cancel" class="button secondary" type="button" hidden>取消编辑</button>
-          </div>
-        </form>
-        <ul id="template-list" class="catalog-list"></ul>
-      </section>
-    </div>
-  </dialog>
+
 
   <dialog id="asset-dialog" class="catalog-dialog asset-dialog" aria-labelledby="asset-title">
     <div class="dialog-top">

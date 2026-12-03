@@ -1,10 +1,11 @@
 "use strict";
 
 const catalogState = {categories: [], templates: [], csrf: null, edit: null, sizeEdit: null,
-  selected: null, art: null, preview: 0};
+  selected: null, art: null, preview: 0, loaded: false, active: "sizes", ticket: 0, returnView: "gallery"};
 
 async function refreshCatalog() {
   const data = await api("/api/catalog");
+  catalogState.loaded = true;
   catalogState.categories = data.categories;
   catalogState.templates = data.templates;
   const select = byId("search-size");
@@ -15,7 +16,7 @@ async function refreshCatalog() {
   if (state.galleryFilters.category && !data.categories.some(category => String(category.id) === state.galleryFilters.category)) {
     delete state.galleryFilters.category;
   }
-  if (!byId("catalog-editor").hidden) renderCatalog();
+  if (state.view === "settings") renderCatalog();
 }
 
 async function catalogWrite(route, method, body) {
@@ -58,14 +59,14 @@ function removeCatalogItem(route, name) {
 }
 
 function renderCatalog() {
-  byId("size-list").replaceChildren(...catalogState.categories.map(item => {
+  if (catalogState.active === "sizes") byId("size-list").replaceChildren(...catalogState.categories.map(item => {
     const li = element("li");
     const sizes = item.sizes.map(size => size.width + "×" + size.height).join("、");
     li.append(element("span", "", item.name + " · " + sizes + " px"),
       catalogButton("编辑", () => setSizeEdit(item)), removeCatalogItem("/sizes/" + item.id, item.name));
     return li;
   }));
-  byId("template-list").replaceChildren(...catalogState.templates.map(item => {
+  if (catalogState.active === "mockups") byId("template-list").replaceChildren(...catalogState.templates.map(item => {
     const li = element("li");
     const thumb = element("img", "template-thumb");
     thumb.src = templateUrl(item.id);
@@ -136,19 +137,34 @@ function setTemplateEdit(item = null) {
   label("template-save", item ? "保存修改" : "保存样机");
 }
 
-byId("catalog-open").addEventListener("click", async () => {
-  byId("catalog-dialog").showModal();
-  byId("catalog-editor").hidden = true;
-  feedback("catalog-feedback", "正在加载设置…");
+async function selectSettings(section) {
+  catalogState.active = section;
+  const ticket = ++catalogState.ticket;
+  for (const panel of document.querySelectorAll("[data-settings-panel]")) panel.hidden = panel.dataset.settingsPanel !== section;
+  for (const button of document.querySelectorAll("[data-setting]")) button.setAttribute("aria-pressed", String(button.dataset.setting === section));
+  feedback("catalog-feedback", "");
+  if (section !== "trends" && catalogState.loaded) renderCatalog();
+  else feedback("catalog-feedback", "正在读取当前设置…");
   try {
-    await Promise.all([refreshCatalog(), loadMarketSettings()]);
-    catalogState.csrf = workspaceAccount.csrf;
-    byId("catalog-editor").hidden = false;
-    renderCatalog();
-    feedback("catalog-feedback", "");
-  } catch (error) { feedback("catalog-feedback", error.message, true); }
-});
-byId("catalog-close").addEventListener("click", () => byId("catalog-dialog").close());
+    await (section === "trends" ? loadMarketSettings() : refreshCatalog());
+    if (catalogState.ticket === ticket) feedback("catalog-feedback", "");
+  } catch (error) {
+    if (catalogState.ticket === ticket) feedback("catalog-feedback", error.message, true);
+  }
+}
+
+function openSettings() {
+  catalogState.csrf = workspaceAccount.csrf;
+  selectSettings(catalogState.active);
+}
+
+byId("catalog-open").onclick = () => {
+  if (state.view === "settings") return;
+  catalogState.returnView = state.view;
+  openView("settings");
+};
+byId("catalog-close").onclick = () => openView(catalogState.returnView);
+for (const button of document.querySelectorAll("[data-setting]")) button.onclick = () => selectSettings(button.dataset.setting);
 byId("size-add").onclick = () => addSizeRow();
 byId("size-cancel").onclick = () => setSizeEdit();
 byId("template-add").onclick = () => addTemplateRow();
@@ -287,4 +303,3 @@ byId("mockup-dialog").addEventListener("close", () => {
   catalogState.art?.then(bitmap => bitmap.close()).catch(() => {});
   catalogState.art = null;
 });
-refreshCatalog().catch(() => {});
