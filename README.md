@@ -7,7 +7,7 @@
 1. 在 File Station 中选择项目存放位置，例如 `/volume1/docker/nas-gallery-new`。新建一个空目录，并在其中创建 `data` 和 `thumbnails`。Docker Compose 也能自动创建这两个目录。原图库使用另一个现有目录，安装包和项目数据都放在原图库之外。
 2. 下载[完整 NAS YAML](compose.nas.yaml) 到项目目录，可命名为 `compose.nas.yaml`。修改顶部的 `/volume1/design` 为真实的图库绝对路径。只扫描其中一个子目录时，可设置 `NAS_LIBRARY_SUBDIR`。群晖用上传 YAML 或粘贴内容的方式均可。
 3. 配置读取权限。容器用 UID/GID `10001` 运行。已有图库读者组时使用该组，否则在「控制面板 → 用户与群组」创建本地组，例如 `gallery-readers`。在原图库「属性 → 权限」授予该组读取文件、列出目录和遍历目录权限，应用到文件夹、子文件夹和文件。在群晖终端执行 `getent group gallery-readers`，第三列是数字 GID；也可以查看 `/etc/group` 中该组的记录。在 YAML 的 `group_add` 中填写该数字，或设置 `NAS_LIBRARY_GID`。已有属于 UID/GID 10001 的读取权限时保留默认值。空的项目数据目录会在首次启动时初始化；复用有内容的目录时，UID 10001 需要有读写和遍历权限。
-4. 如需使用设置、样机模板和文件管理，在项目环境变量或同目录的 `.env` 中设置 `NAS_FILE_MANAGER_PASSWORD`，至少 12 个字符。也可直接填写 YAML 的 `FILE_PASSWORD`。默认 `NAS_LIBRARY_READ_ONLY=true`，支持索引、检索、设置、下载和转换。需要上传或移动原件时，在项目环境中设置 `NAS_LIBRARY_READ_ONLY=false`，并授予图库组相应写入权限。
+4. 在项目环境变量或同目录的 `.env` 设置独立的管理员账号 `NAS_ADMIN_USERNAME` 和密码 `NAS_ADMIN_PASSWORD`（至少 12 个字符）。首次升级需要明确设置新密码。若要开放内部注册，另设 `NAS_REGISTRATION_CODE`（至少 12 个字符），通过内部渠道分发；留空即关闭注册。成员使用自己的账号登录，可使用图库、检索、样机、AI 素材库及已启用的文件操作；数据源、更新计划、尺寸与样机设置由管理员管理。默认图库只读；需要写入时设置 `NAS_LIBRARY_READ_ONLY=false` 并授权相应目录。
 5. 在「Container Manager → 项目 → 新增」中选择刚建的项目路径，导入 YAML，创建并启动。若改用终端，则进入项目目录后执行下面两行。GUI 和终端任选一种，使用同一个项目名管理后续更新。
 
    ```sh
@@ -15,7 +15,7 @@
    docker compose -f compose.nas.yaml up -d --pull never
    ```
 
-6. 在浏览器打开 `http://NAS的IP:6680`。默认另有 `6666` 供命令行或反向代理访问，浏览器通常拦截直接访问该端口。点击「扫描更新」，或等待首次自动扫描。在 `/api/status` 查看 `version`、`indexed`、`scan_failures` 和 `semantic`。成功索引一个文件后，项目应有 `data/gallery.sqlite3` 和 `thumbnails/*.png`。用一张已知图片测试「找原稿」；模型下载和语义索引就绪后再测试中文搜索。在「设置」登录后可配置尺寸分类与样机。
+6. 在浏览器打开 `http://NAS的IP:6680`。沿用旧项目时，将旧 `.env` 的 `NAS_GALLERY_PORT` 改为 `6680`。默认仅映射宿主机端口 `6680`，使用管理员账号登录工作台。点击「扫描更新」，或等待首次自动扫描。在 `/api/status` 查看 `version`、`indexed`、`scan_failures` 和 `semantic`。成功索引一个文件后，项目应有 `data/gallery.sqlite3` 和 `thumbnails/*.png`。用一张已知图片测试「找原稿」；模型下载和语义索引就绪后再测试中文搜索。管理员在「管理设置」中可配置尺寸分类与样机。
 
 ### 更新、恢复和排错
 
@@ -23,13 +23,13 @@
 - **全新建库**：默认 Compose 只挂载原图库、项目的 `data/`、`thumbnails/`。项目目录已有数据库时会继续使用；想从零测试可以另选空项目目录。备份已投入使用的项目时，先停止图库，再复制这两个数据目录及项目配置。
 - **恢复历史命名卷**：需要导入旧版 `gallery_data` 时，可另外下载 [compose.legacy.yaml](compose.legacy.yaml) 到同一目录。先停止旧服务，在原项目名下运行 `docker compose -f compose.nas.yaml -f compose.legacy.yaml up -d`。旧卷以只读方式挂载到 `/previous-data`，在 `data/gallery.sqlite3` 尚不存在时迁移数据库。更换过项目名时，在附加 YAML 的 `volumes.gallery_data.name` 填写实际旧卷名。
 - **下载出现 unexpected EOF**：重新拉取同一镜像，成功后再启动。连续失败时检查 NAS 的容器存储剩余空间和到 GHCR 的连接。
-- **端口占用**：调整 `NAS_BROWSER_PORT` 或 `NAS_GALLERY_PORT` 后重新部署。打开网页时使用对应的浏览器端口。
+- **端口占用**：调整 `NAS_GALLERY_PORT` 后重新部署。打开网页时使用对应的浏览器端口。
 - **启动后索引为零**：先看 `/api/status` 和「查看扫描问题」。遇到 `Permission denied: /library` 时核对实际挂载路径、目录 ACL 和 `NAS_LIBRARY_GID`。模型准备期间仍可使用「找原稿」。日志中若出现 `previous.backup(destination)`，请核对容器实际镜像版本并重新拉取、重建。
 
 ## 从源码部署
 
 1. 将项目目录放到有 Docker Compose 的主机上。例如在群晖上，可将共享目录设为 `/volume1/design`。
-2. 复制 `.env.example` 为 `.env`，把 `NAS_LIBRARY_PATH` 设为 **Docker 主机** 上真实存在的共享目录绝对路径。Docker 运行在另一台 Linux 主机时，先将 SMB 或 NFS 共享挂到该主机，再填写挂载点。
+2. 复制 `.env.example` 为 `.env`，填写管理员密码及可选的内部邀请码，把 `NAS_LIBRARY_PATH` 设为 **Docker 主机** 上真实存在的共享目录绝对路径。Docker 运行在另一台 Linux 主机时，先将 SMB 或 NFS 共享挂到该主机，再填写挂载点。
 3. 在项目目录运行以下命令。
 
    ```sh
@@ -40,6 +40,14 @@
 4. 在浏览器访问 `http://NAS的IP:6680`。容器使用 UID/GID `10001`，需要共享目录的读取和目录遍历权限。设置 `NAS_GALLERY_BIND=127.0.0.1` 可限制为本机访问。
 
 扫描范围由 Docker 项目配置决定。网页显示当前目录、素材数量和扫描状态。修改 `NAS_LIBRARY_PATH` 或 `NAS_LIBRARY_SUBDIR` 后重新部署项目，容器会按新范围建立索引。若希望将文件系统读取范围限制在某个子目录，直接把该目录作为 `NAS_LIBRARY_PATH`。
+
+## 首页与 AI 素材库
+
+首页分别展示 Pinterest 增长关键词周环比、Kalodata 近七天按销售额降序的 TikTok 商品榜单（美元）。管理员在「管理设置 → 首页数据与定时更新」中填写 Pinterest OAuth 访问令牌和 Kalodata Secret Key，选择需要订阅的国家与更新间隔（1–168 小时）。默认订阅美国，每 24 小时更新。首页读取本地缓存，每次切换国家无需额外调用供应商；同一国家同步失败时保留此前数据。凭据保存在项目数据目录的 SQLite 中，备份应按敏感文件管理。Kalodata 可能按订阅和调用量扣费。
+
+接口说明见 [Pinterest Trends](https://dev.pinterest.com/docs/analytics-and-reports/trends/) 和 [Kalodata 商品榜单](https://www.kalodata.com/open-center/docs?endpoint=%2Fopenapi%2Fv1%2Ftiktok%2Fproduct%2Frank)。
+
+「以图搜图」支持参考图和自然语言两种查询。「图库」包含素材浏览、样机预览和文件管理。「AI 工作区」可从图库加入或移出个人素材，存储索引引用，不调用 AI 推理。
 
 ## 格式与搜索
 
@@ -68,7 +76,7 @@
 
 图库默认按最新入库时间排序，也可按最早入库或文件名查看。已有索引首次补齐时，使用文件修改时间作为可追溯的入库时间；新素材记录首次被扫描到的时间。
 
-「设置」可用文件管理密码登录。尺寸分类按原图的像素宽高精确匹配，PSD/PSB 使用画布像素，AI 矢量画板无固定像素尺寸。图库、以图搜图和中文搜索都可按分类和格式筛选。
+管理员登录后打开「管理设置」。尺寸分类按原图的像素宽高精确匹配，PSD/PSB 使用画布像素，AI 矢量画板无固定像素尺寸。图库、以图搜图和中文搜索都可按分类和格式筛选。
 
 设置中可一次添加最多 8 张 PNG、JPG 或 WebP 模板，之后可逐个调整图案位置、大小、圆角和叠放方式。素材卡片上的「样机预览」支持同时勾选多个模板。带透明印刷窗口的 PNG 可放在图案上层，用于保留镜头等遮挡细节。
 

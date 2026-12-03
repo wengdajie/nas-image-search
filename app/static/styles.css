@@ -246,3 +246,35 @@ dialog p, dialog li { color: var(--muted); margin-top: 8px; font-size: .86rem; o
   border: 1px solid var(--line); border-radius: 11px; background: var(--surface); }
 .mockup-card strong { text-align: center; font-size: .83rem; overflow-wrap: anywhere; }
 .mockup-card canvas { display: block; width: 100%; height: auto; }
+
+.account-menu, .subnav, .module-heading, .market-hero, .account-form { display:flex; gap:12px; align-items:center; }
+.module-heading, .market-hero { justify-content:space-between; margin:32px 0 20px; flex-wrap:wrap; }
+.module-heading h1,.market-hero h1,.login-card h1 { font-size:clamp(2rem,4vw,3.25rem); letter-spacing:-.05em; margin:0; }
+.subnav { margin-top:24px; }
+.subnav button { background:transparent; border:0; padding:8px 14px; border-radius:8px; cursor:pointer; }
+.subnav [aria-pressed="true"] { background:var(--ink); color:white; }
+.market-hero { min-height:160px; padding:30px clamp(20px,4vw,48px); border-radius:18px; background:#20243b; color:#fff; }
+.market-date { color:#c4c9e5; font: .84rem monospace; margin:0 0 12px; }
+.market-hero label { display:grid; gap:5px; font-size:.82rem; }
+.market-hero select,.account-form input { min-height:40px; padding:7px 12px; border:1px solid var(--line); border-radius:7px; background:white; color:var(--ink); }
+.market-columns { display:grid; grid-template-columns:1fr 1fr; gap:18px; }
+.market-card { min-width:0; background:var(--surface); border:1px solid var(--line); border-radius:15px; padding:24px; }
+.market-card header p { color:var(--blue); margin:0; font-weight:650; }
+.market-card h2 { margin:6px 0 2px; }
+.market-card small,.feed-status { font-size:.81rem; color:var(--muted); }
+.feed-status { margin:18px 0 8px; }
+.market-card ol { margin:0; padding:0; }
+.market-card li { display:grid; grid-template-columns:28px 1fr auto; align-items:baseline; gap:10px; padding:14px 0; border-top:1px solid var(--line); }
+.rank-name { overflow-wrap:anywhere; }
+.rank-position,.rank-value { font-variant-numeric:tabular-nums; font-size:.86rem; }
+.rank-position { color:var(--muted); }
+.login-screen { min-height:100vh; display:grid; place-content:center; background:var(--page); padding:16px; }
+.login-card { width:min(90vw,390px); padding:28px; background:var(--surface); border:1px solid var(--line); border-radius:18px; }
+.login-card h1 { margin:24px 0; font-size:1.85rem; }
+.account-form { flex-direction:column; align-items:stretch; }
+.account-form label { display:grid; gap:6px; }
+#market-settings fieldset { width:100%; border:1px solid var(--line); border-radius:8px; padding:10px; }
+#market-countries label { display:inline-flex; flex:0 0 auto; align-items:center; }
+#market-countries input { min-height:0; }
+@media(max-width:700px){ .market-columns { grid-template-columns:1fr; } .masthead-inner { flex-wrap:wrap; }
+  .account-menu { margin-left:auto; } .workspace-tabs { order:3; width:100%; justify-content:space-between; } }

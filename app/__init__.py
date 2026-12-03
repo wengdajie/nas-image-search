@@ -10,6 +10,8 @@ from time import perf_counter
 
 from flask import Flask, jsonify, request, send_file
 
+from .accounts import bind_accounts
+from .markets import bind_markets
 from .catalog import bind_catalog
 from .files import bind_files
 from .imaging import SUFFIXES, WIDTH, png_bytes, search_images
@@ -36,7 +38,9 @@ def create_app(config=None):
         SEMANTIC_ENABLED=_enabled(os.environ.get('SEMANTIC_ENABLED', '0')),
         SEMANTIC_CACHE=os.environ.get('SEMANTIC_CACHE') or None,
         SEMANTIC_ORIGIN=os.environ.get('SEMANTIC_ORIGIN') or ORIGIN,
-        FILE_PASSWORD=os.environ.get('FILE_PASSWORD', ''),
+        ADMIN_USERNAME=os.environ.get('ADMIN_USERNAME', 'admin'),
+        ADMIN_PASSWORD=os.environ.get('ADMIN_PASSWORD', ''),
+        REGISTRATION_CODE=os.environ.get('REGISTRATION_CODE', ''),
         FILE_WRITES=not _enabled(os.environ.get('LIBRARY_READ_ONLY', 'true')),
     )
     if config:
@@ -48,6 +52,8 @@ def create_app(config=None):
     semantic = SemanticSearch(library, enabled=app.config['SEMANTIC_ENABLED'],
                               cache=app.config['SEMANTIC_CACHE'], base_url=app.config['SEMANTIC_ORIGIN'])
     app.extensions['semantic'] = semantic
+    bind_accounts(app, library)
+    bind_markets(app, library)
     bind_files(app, library)
     bind_catalog(app, library)
     if app.config['START_SCANNER']:

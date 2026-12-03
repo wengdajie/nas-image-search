@@ -4,29 +4,49 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#f5f4f1">
-  <title>NAS 图库 · 以图搜图</title>
+  <title>NAS 图库 · 内部工作台</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/static/styles.css">
   <script defer src="/static/gallery.js"></script>
   <script defer src="/static/manager.js"></script>
   <script defer src="/static/catalog.js"></script>
+  <script defer src="/static/workspace.js"></script>
 </head>
 <body>
   <header class="masthead">
     <div class="frame masthead-inner">
       <a class="brand" href="/" aria-label="NAS 图库首页"><span class="mark" aria-hidden="true"></span>NAS 图库</a>
       <nav class="workspace-tabs" aria-label="工作区">
-        <button type="button" data-view="image" aria-pressed="true">以图搜图</button>
-        <button type="button" data-view="text" aria-pressed="false">自然语言</button>
-        <button type="button" data-view="files" aria-pressed="false">文件管理</button>
-        <button type="button" id="catalog-open">设置</button>
+        <button type="button" data-view="home" aria-pressed="true">首页</button>
+        <button type="button" data-view="image" aria-pressed="false">以图搜图</button>
+        <button type="button" data-view="gallery" aria-pressed="false">图库</button>
+        <button type="button" data-view="ai" aria-pressed="false">AI 工作区</button>
       </nav>
-      <span id="index-state" class="index-state" role="status" data-state="idle">正在连接</span>
+      <div class="account-menu"><button type="button" id="catalog-open" class="text-button" hidden>管理设置</button>
+        <button type="button" id="sign-out" class="text-button">退出</button></div>
+      <span hidden id="index-state" class="index-state" role="status" data-state="idle">正在连接</span>
     </div>
   </header>
 
   <main class="frame">
-    <div id="search-workspace">
+    <section id="home-workspace">
+      <header class="market-hero"><div><p class="market-date" id="market-date"></p><h1>市场趋势</h1></div>
+        <label>数据市场<select id="market-region" aria-label="数据市场"></select></label></header>
+      <div class="market-columns">
+        <section class="market-card"><header><p>Pinterest</p><h2>流行趋势</h2><small>热门增长关键词 · 周环比</small></header>
+          <p id="pinterest-status" class="feed-status" role="status"></p><ol id="pinterest-rows"></ol></section>
+        <section class="market-card"><header><p>Kalodata · TikTok Shop</p><h2>商品榜单</h2><small>近 7 天销售额 · 美元</small></header>
+          <p id="kalodata-status" class="feed-status" role="status"></p><ol id="kalodata-rows"></ol></section>
+      </div>
+    </section>
+    <section id="ai-workspace" hidden><header class="module-heading"><h1>AI 素材库</h1>
+      <button type="button" class="button secondary" id="ai-pick">去图库选素材</button></header>
+      <p id="ai-feedback" class="feedback" role="status"></p><ul id="ai-grid" class="grid"></ul></section>
+    <div id="search-workspace" hidden>
+    <div class="module-heading" id="library-heading" hidden><h1>图库</h1>
+      <button type="button" class="button secondary" id="browse-files">文件管理</button></div>
+    <div class="subnav" id="search-subnav"><button type="button" data-mode="image">参考图搜索</button>
+      <button type="button" data-mode="text">自然语言</button></div>
     <section id="drop-zone" class="hero" aria-labelledby="search-title">
       <div class="hero-art" aria-hidden="true"></div>
       <div class="hero-content">
@@ -74,7 +94,7 @@
       </div>
       <div class="source-actions">
         <button id="errors" class="text-button warning" type="button" hidden></button>
-        <button id="rescan" class="button secondary scan-button" type="button" disabled><span aria-hidden="true">↻</span>扫描更新</button>
+        <button hidden id="rescan" class="button secondary scan-button" type="button" disabled><span aria-hidden="true">↻</span>扫描更新</button>
       </div>
     </section>
     <p id="scan-feedback" class="feedback scan-feedback" role="status"></p>
@@ -116,15 +136,8 @@
     <section id="file-workspace" class="file-workspace" aria-labelledby="files-title" hidden>
       <header class="file-heading">
         <div><h1 id="files-title">文件管理</h1><p id="file-path">图库文件与格式导出</p></div>
-        <button id="file-logout" class="button secondary" type="button" hidden>退出管理</button>
+        <button id="back-library" class="button secondary" type="button">返回图库</button>
       </header>
-      <div id="file-locked" class="file-surface">
-        <p id="file-config">正在读取文件管理配置。</p>
-        <form id="file-login" class="file-inline" hidden>
-          <input id="file-password" type="password" aria-label="文件管理密码" placeholder="文件管理密码" maxlength="1024" autocomplete="current-password">
-          <button class="button primary" type="submit">解锁</button>
-        </form>
-      </div>
       <p id="file-notice" class="feedback file-notice" role="status"></p>
       <div id="file-browser" class="file-surface file-browser" hidden>
         <div class="file-toolbar">
@@ -207,13 +220,22 @@
   </dialog>
 
   <dialog id="catalog-dialog" class="catalog-dialog" aria-labelledby="catalog-title">
-    <div class="dialog-top"><h2 id="catalog-title">图库设置</h2><button class="button secondary" id="catalog-close" type="button">关闭</button></div>
+    <div class="dialog-top"><h2 id="catalog-title">管理设置</h2><button class="button secondary" id="catalog-close" type="button">关闭</button></div>
     <p id="catalog-feedback" class="feedback" role="status"></p>
-    <form id="catalog-login" class="file-inline" hidden>
-      <input id="catalog-password" type="password" aria-label="管理密码" autocomplete="current-password" placeholder="文件管理密码" required>
-      <button class="button primary" type="submit">登录</button>
-    </form>
     <div id="catalog-editor" hidden>
+      <section class="catalog-section"><h3>首页数据与定时更新</h3>
+        <form id="market-settings" class="catalog-entry">
+          <label>Pinterest 访问令牌<input name="pinterest" type="password" maxlength="8192" autocomplete="new-password" placeholder="未配置"></label>
+          <label class="mockup-option" hidden><input type="checkbox" name="clear-pinterest">停用 Pinterest 并清除缓存</label>
+          <label>Kalodata Secret Key<input name="kalodata" type="password" maxlength="8192" autocomplete="new-password" placeholder="未配置"></label>
+          <label class="mockup-option" hidden><input type="checkbox" name="clear-kalodata">停用 Kalodata 并清除缓存</label>
+          <label>更新间隔（小时）<input name="hours" type="number" min="1" max="168" value="24" required></label>
+          <fieldset><legend>定时更新的国家</legend><div id="market-countries" class="mockup-select"></div></fieldset>
+          <p class="feedback">保存凭据后开始同步；每个已选国家每轮最多请求一次商品榜单，按 Kalodata 套餐计费。</p>
+          <button type="submit" class="button primary">保存更新计划</button>
+          <button type="button" id="market-refresh" class="button secondary">立即更新</button>
+        </form>
+      </section>
       <section class="catalog-section">
         <h3>尺寸分类</h3>
         <form id="size-form" class="catalog-entry">

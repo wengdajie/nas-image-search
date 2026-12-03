@@ -5,11 +5,12 @@ const results = document.querySelector(".results");
 const state = {
   folder: null, folderLabel: null, page: 1, mode: "gallery", revision: 0, statusRequest: 0,
   signature: "", scanMessage: "", startingScan: false, running: false, connected: false,
-  image: null, crop: null, match: "original", searchRequest: null, view: "image", semantic: null
+  image: null, crop: null, match: "original", searchRequest: null, view: "home", semantic: null
 };
 
 async function api(url, options) {
   const response = await fetch(url, options);
+  if (response.status === 401) location.replace("/");
   if (!response.ok) {
     const payload = await response.json().catch(() => ({}));
     const error = new Error(payload.error || "请求失败，请稍后重试");
@@ -104,7 +105,16 @@ function makeCard(item, folder, first, natural) {
   mockup.type = "button";
   mockup.setAttribute("aria-label", "预览 " + item.name + " 的样机");
   mockup.addEventListener("click", () => openMockups(item));
-  body.append(meta, name, footer, mockup);
+  const add = element("button", "text-button mockup-link", "加入 AI 素材库");
+  add.type = "button";
+  add.onclick = async () => {
+    add.disabled = true;
+    try {
+      await saveAiAsset(item.thumbnail.split("/").pop());
+      add.textContent = "已入库";
+    } catch (error) { add.textContent = error.message; add.disabled = false; }
+  };
+  body.append(meta, name, footer, mockup, add);
   card.append(figure, body);
   return card;
 }
@@ -221,7 +231,7 @@ function applyStatus(value) {
     feedback("scan-feedback", value.message, Boolean(value.message));
   }
   state.scanMessage = value.message;
-  if (state.mode === "gallery" && signature !== state.signature) showGallery(state.page);
+  if (["gallery","image","text"].includes(state.view) && state.mode === "gallery" && signature !== state.signature) showGallery(state.page);
   state.signature = signature;
 }
 
@@ -248,7 +258,7 @@ async function startScan() {
   feedback("scan-feedback", "");
   try {
     const value = await api("/api/scan", { method: "POST",
-      headers: { "Content-Type": "application/json" }, body: "{}" });
+      headers: workspaceHeaders(), body: "{}" });
     applyStatus(value);
   } catch (error) {
     feedback("scan-feedback", error.message, true);
@@ -320,12 +330,21 @@ function openView(view) {
   if (view === state.view) return;
   state.view = view;
   for (const button of document.querySelectorAll("[data-view]")) {
-    button.setAttribute("aria-pressed", String(button.dataset.view === view));
+    const section = view === "text" ? "image" : view === "files" ? "gallery" : view;
+    button.setAttribute("aria-pressed", String(button.dataset.view === section));
   }
-  byId("search-workspace").hidden = view === "files";
+  byId("home-workspace").hidden = view !== "home";
+  byId("ai-workspace").hidden = view !== "ai";
+  byId("search-workspace").hidden = !["image","text","gallery"].includes(view);
+  byId("library-heading").hidden = view !== "gallery";
+  byId("drop-zone").hidden = view === "gallery";
+  byId("search-subnav").hidden = view === "gallery";
+  document.querySelectorAll("[data-mode]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.mode === view)));
   byId("file-workspace").hidden = view !== "files";
   state.searchRequest?.abort();
   state.revision++;
+  if (view === "home") { loadMarket(); return; }
+  if (view === "ai") { loadAiAssets(); return; }
   if (view === "files") {
     document.dispatchEvent(new Event("manager:open"));
     return;

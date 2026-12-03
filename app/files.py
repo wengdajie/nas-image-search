@@ -1,7 +1,6 @@
 """Authenticated operations within the configured gallery directory."""
 
 import errno
-import hashlib
 import hmac
 import io
 import os
@@ -9,8 +8,6 @@ import secrets
 import shutil
 import stat
 import tempfile
-from collections import OrderedDict
-from datetime import timedelta
 from pathlib import Path
 from threading import Lock, Thread
 from time import monotonic, sleep
@@ -212,16 +209,9 @@ def _move(library, path, destination, name):
 
 
 def bind_files(app, library):
-    password = app.config['FILE_PASSWORD']
-    enabled = len(password) >= 12
+    enabled = len(app.config['ADMIN_PASSWORD']) >= 12
     writable = enabled and app.config['FILE_WRITES']
-    if enabled:
-        app.secret_key = hashlib.pbkdf2_hmac('sha256', password.encode(), b'nas-file-manager-v1', 300000)
-        app.config.update(SESSION_COOKIE_NAME='nas_gallery_manager', SESSION_COOKIE_HTTPONLY=True,
-                          SESSION_COOKIE_SAMESITE='Strict', PERMANENT_SESSION_LIFETIME=timedelta(hours=8))
     routes = Blueprint('files', __name__, url_prefix='/api/files')
-    attempts = OrderedDict()
-    auth_lock = Lock()
     transfers_lock = Lock()
     uploads = {}
     exports = {}
@@ -257,10 +247,10 @@ def bind_files(app, library):
     @routes.before_request
     def guard():
         name = request.endpoint
-        if name in ('files.session_info', 'files.login'):
+        if name == 'files.session_info':
             return
         if not enabled:
-            raise FileError('请在项目中设置文件管理密码', 403)
+            raise FileError('请先配置 Docker 项目的管理员密码', 403)
         csrf = session.get('nas_csrf')
         if not csrf:
             raise FileError('请先登录文件管理', 401)
@@ -285,39 +275,6 @@ def bind_files(app, library):
         return jsonify(enabled=enabled, writable=writable, csrf=session.get('nas_csrf') if enabled else None,
                        max_selection=MAX_SELECTED, max_upload_mb=MAX_RESUMABLE // 1024**2,
                        chunk_size=CHUNK_SIZE)
-
-    @routes.post('/session')
-    def login():
-        if not enabled:
-            raise FileError('请在项目中设置至少 12 字符的文件管理密码', 403)
-        data = request.get_json(silent=True)
-        entered = data.get('password') if isinstance(data, dict) else None
-        if not isinstance(entered, str) or len(entered) > 1024:
-            raise FileError('请输入管理密码')
-        address = request.remote_addr
-        with auth_lock:
-            now = monotonic()
-            previous, count = attempts.get(address, (0, 0))
-            if now - previous >= 60:
-                count, previous = 0, now
-            if count >= 8:
-                raise FileError('尝试次数过多，请稍后重试', 429)
-            if not hmac.compare_digest(entered.encode(), password.encode()):
-                attempts[address] = (previous, count + 1)
-                attempts.move_to_end(address)
-                if len(attempts) > 1024:
-                    attempts.popitem(last=False)
-                raise FileError('管理密码错误', 401)
-            attempts.pop(address, None)
-        session.clear()
-        session.permanent = True
-        session['nas_csrf'] = secrets.token_urlsafe(24)
-        return session_info()
-
-    @routes.post('/logout')
-    def logout():
-        session.clear()
-        return jsonify(ok=True)
 
     @routes.get('')
     def listing():

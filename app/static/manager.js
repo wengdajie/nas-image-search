@@ -111,11 +111,6 @@ async function configureFiles(sessionInfo) {
   files.limit = sessionInfo.max_selection;
   files.chunkSize = sessionInfo.chunk_size || files.chunkSize;
   byId("file-browser").hidden = !files.csrf;
-  byId("file-locked").hidden = Boolean(files.csrf);
-  byId("file-logout").hidden = !files.csrf;
-  byId("file-login").hidden = !sessionInfo.enabled;
-  label("file-config", sessionInfo.enabled ? "登录后可管理当前图库的文件。" :
-    "请在 Docker 项目中设置至少 12 字符的 NAS_FILE_MANAGER_PASSWORD。开启上传和移动还需设置 NAS_LIBRARY_READ_ONLY=false。");
   if (files.csrf) {
     feedback("file-notice", files.writable ? "" : "当前为只读管理，可下载和转换格式。");
     await listFiles();
@@ -129,29 +124,6 @@ async function configureFiles(sessionInfo) {
 
 document.addEventListener("manager:open", async () => {
   try {
-    await configureFiles(await api("/api/files/session"));
-  } catch (error) {
-    feedback("file-notice", error.message, true);
-  }
-});
-
-byId("file-login").addEventListener("submit", async event => {
-  event.preventDefault();
-  const field = byId("file-password");
-  try {
-    await configureFiles(await filePost("/session", {password: field.value}));
-  } catch (error) {
-    feedback("file-notice", error.message, true);
-  } finally {
-    field.value = "";
-  }
-});
-
-byId("file-logout").addEventListener("click", async () => {
-  if (files.busy) return;
-  try {
-    await filePost("/logout", {});
-    feedback("file-notice", "");
     await configureFiles(await api("/api/files/session"));
   } catch (error) {
     feedback("file-notice", error.message, true);

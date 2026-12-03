@@ -31,12 +31,14 @@ jobs:
           docker compose -f compose.nas.yaml config --format json |
             jq -e '[.services.gallery.volumes[].target] | sort == ["/data", "/library", "/thumbnails"]'
           docker compose -f compose.nas.yaml config --format json |
-            jq -e '[.services.gallery.ports[].published | tonumber] | sort == [6666, 6680]'
+            jq -e '[.services.gallery.ports[].published | tonumber] | sort == [6680]'
           NAS_LIBRARY_READ_ONLY=false docker compose -f compose.nas.yaml config --format json |
             jq -e '.services.gallery.volumes[0].read_only != true'
           node --check app/static/gallery.js
           node --check app/static/manager.js
           node --check app/static/catalog.js
+          node --check app/static/login.js
+          node --check app/static/workspace.js
       - name: Build and smoke-test the container
         run: |
           docker buildx build --load --platform linux/amd64 --tag nas-gallery-smoke .
@@ -86,7 +88,8 @@ jobs:
           cp compose.nas.yaml "$project/compose.yaml"
           mkdir "$project/library"
           export NAS_LIBRARY_PATH="$project/library" NAS_GALLERY_IMAGE=nas-gallery-smoke
-          export NAS_GALLERY_PORT=16666 NAS_BROWSER_PORT=16680 NAS_GALLERY_BIND=127.0.0.1
+          export NAS_ADMIN_PASSWORD=ci-only-gallery-admin
+          export NAS_GALLERY_PORT=16680 NAS_GALLERY_BIND=127.0.0.1
           export NAS_SEMANTIC_SEARCH=0 NAS_LIBRARY_GID=12001
           cd "$project"
           docker run --rm -i --user 0:0 --volume "$NAS_LIBRARY_PATH:/seed" --entrypoint python nas-gallery-smoke - <<'PY'
@@ -102,8 +105,10 @@ jobs:
           docker compose up -d --pull never
           check_gallery() {
             for retry in {1..30}; do
-              if curl -fsS http://127.0.0.1:16680/api/status 2>/dev/null |
-                jq -e '.status == "complete" and .indexed == 1 and .scan_failures == 0' >/dev/null; then
+              if curl -fsS -c "$project/session" -H 'Content-Type: application/json' \
+                -d '{"username":"admin","password":"ci-only-gallery-admin"}' http://127.0.0.1:16680/api/account/login >/dev/null 2>&1 &&
+                curl -fsS -b "$project/session" http://127.0.0.1:16680/api/status 2>/dev/null |
+                jq -se 'length == 1 and (.[0] | .status == "complete" and .indexed == 1 and .scan_failures == 0)' >/dev/null; then
                 return 0
               fi
               sleep 1

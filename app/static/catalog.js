@@ -91,33 +91,20 @@ function setTemplateEdit(item = null) {
   }
 }
 
-function catalogSession(sessionInfo) {
-  catalogState.csrf = sessionInfo.csrf;
-  byId("catalog-login").hidden = !sessionInfo.enabled || Boolean(sessionInfo.csrf);
-  byId("catalog-editor").hidden = !sessionInfo.csrf;
-  feedback("catalog-feedback", !sessionInfo.enabled ? "请在 Docker 项目设置 NAS_FILE_MANAGER_PASSWORD 后启用设置。" : "");
-  if (sessionInfo.csrf) renderCatalog();
-}
-
 byId("catalog-open").addEventListener("click", async () => {
   byId("catalog-dialog").showModal();
   byId("catalog-editor").hidden = true;
-  byId("catalog-login").hidden = true;
   feedback("catalog-feedback", "正在加载设置…");
   try {
-    const [sessionInfo] = await Promise.all([api("/api/files/session"), refreshCatalog()]);
-    catalogSession(sessionInfo);
+    await Promise.all([refreshCatalog(), loadMarketSettings()]);
+    catalogState.csrf = workspaceAccount.csrf;
+    byId("catalog-editor").hidden = false;
+    renderCatalog();
+    feedback("catalog-feedback", "");
   } catch (error) { feedback("catalog-feedback", error.message, true); }
 });
 byId("catalog-close").addEventListener("click", () => byId("catalog-dialog").close());
 byId("template-cancel").addEventListener("click", () => setTemplateEdit());
-catalogAction(byId("catalog-login"), async () => {
-  const field = byId("catalog-password");
-  try {
-    catalogSession(await api("/api/files/session", {method: "POST",
-      headers: {"Content-Type": "application/json"}, body: JSON.stringify({password: field.value})}));
-  } finally { field.value = ""; }
-});
 catalogAction(byId("size-form"), async data => {
   await catalogWrite("/sizes", "POST", {name: data.get("name"),
     width: Number(data.get("width")), height: Number(data.get("height"))});

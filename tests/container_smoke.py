@@ -44,9 +44,20 @@ with TemporaryDirectory() as temp:
 
     app = create_app(dict(LIBRARY_ROOT=share, DATA_DIR=base / 'data',
                           LIBRARY_SUBDIR='test', SCAN_INTERVAL_SECONDS=0,
-                          THUMBNAIL_DIR=base / 'thumbnails', FILE_PASSWORD='smoke-only-password'))
+                          THUMBNAIL_DIR=base / 'thumbnails', ADMIN_PASSWORD='smoke-only-password', REGISTRATION_CODE='smoke-invite-code'))
     with app.test_client() as client:
         assert client.get('/healthz').get_json() == {'ok': True}
+        assert client.get('/api/status').status_code == 401
+        auth = dict(username='admin', password='smoke-only-password')
+        member = app.test_client()
+        assert member.post('/api/account/register', json=dict(auth, invite='bad')).status_code == 403
+        registered = member.post('/api/account/register', json=dict(username='colleague', password='private-password', invite='smoke-invite-code'))
+        assert registered.status_code == 201 and registered.json['role'] == 'member'
+        mh = {'X-NAS-CSRF': registered.json['csrf']}
+        assert member.get('/api/admin/market').status_code == 403
+        assert member.post('/api/catalog/sizes', json={}, headers=mh).status_code == 403
+        assert member.post('/api/scan', json={}, headers=mh).status_code == 403
+        csrf = client.post('/api/account/login', json=auth).json['csrf']
         deadline = monotonic() + 10
         status = client.get('/api/status').get_json()
         while status['running'] and monotonic() < deadline:
@@ -59,6 +70,10 @@ with TemporaryDirectory() as temp:
         assert len(previews) == 2
         assert all(Image.open(path).width == 100 for path in previews)
         item = next(item for item in items if item['name'] == 'sample.tif')
+        identity = item['thumbnail'].split('/')[-1]
+        assert member.post('/api/ai/library', json={'id': identity}, headers=mh).status_code == 200
+        assert member.get('/api/ai/library').json['items'][0]['id'] == identity
+        assert client.get('/api/ai/library').json['items'] == []
         with Image.open(BytesIO(client.get(item['thumbnail']).data)) as thumb:
             assert thumb.size == (100, 50)
         for variant in (image, ImageOps.mirror(image), ImageOps.expand(image, 19, 'white')):
@@ -101,7 +116,7 @@ with TemporaryDirectory() as temp:
         similar = image_search(mode='similar', format='png').get_json()
         assert similar['mode'] == 'similar' and len(similar['items']) == 1
         assert similar['items'][0]['name'] == 'distractor.png'
-        assert client.post('/api/scan', json={'folder': '.'}).status_code == 400
+        assert client.post('/api/scan', json={'folder': '.'}, headers={'X-NAS-CSRF': csrf}).status_code == 400
         assert client.get('/api/status').get_json()['folder'] == 'test'
 
         def denied(root, *, onerror):
@@ -117,8 +132,7 @@ with TemporaryDirectory() as temp:
         assert problem['path'] == '.' and '读取权限不足' in problem['error']
 
         category = {'name': '样机图案', 'width': 200, 'height': 100}
-        assert client.post('/api/catalog/sizes', json=category).status_code == 401
-        csrf = client.post('/api/files/session', json={'password': 'smoke-only-password'}).get_json()['csrf']
+        assert client.post('/api/catalog/sizes', json=category).status_code == 403
         catalog_headers = {'X-NAS-CSRF': csrf}
         added = client.post('/api/catalog/sizes', json=category, headers=catalog_headers)
         assert added.status_code == 201
@@ -153,13 +167,28 @@ with TemporaryDirectory() as temp:
 
     reconfigured = create_app(dict(LIBRARY_ROOT=share, DATA_DIR=base / 'data',
                                    LIBRARY_SUBDIR='.', START_SCANNER=False,
-                                   FILE_PASSWORD='smoke-only-password', FILE_WRITES=True))
+                                   ADMIN_PASSWORD='smoke-only-password', REGISTRATION_CODE='smoke-invite-code', FILE_WRITES=True))
     with reconfigured.test_client() as client:
+        assert client.get('/api/files').status_code == 401
+        assert client.post('/api/account/login', json=dict(auth,password='bad')).status_code == 401
+        credentials = client.post('/api/account/login', json=auth).json
         assert client.get('/api/status').get_json()['folder'] == '.'
         assert client.get(item['thumbnail']).status_code == 404
-        assert client.get('/api/files').status_code == 401
-        assert client.post('/api/files/session', json={'password': 'bad'}).status_code == 401
-        credentials = client.post('/api/files/session', json={'password': 'smoke-only-password'}).get_json()
+        credentials.update(client.get('/api/files/session').json)
+        assert client.get('/api/market').json['region'] == 'US'
+        with patch('app.markets.fetch_feed', return_value=[{'name':'checked'}]) as fetch:
+            config = dict(hours=24, regions=['US','FR'], pinterest='test-token', kalodata='test-key')
+            result = client.post('/api/admin/market', json=config, headers={'X-NAS-CSRF':credentials['csrf']})
+            assert result.status_code == 200 and 'test-token' not in result.get_data(as_text=True)
+            reconfigured.extensions['market_tick']()
+            reconfigured.extensions['market_tick']()
+            assert fetch.call_count == 4
+            assert client.get('/api/market?region=FR').json['feeds']['kalodata']['items'][0]['name'] == 'checked'
+            client.post('/api/admin/market/refresh', headers={'X-NAS-CSRF':credentials['csrf']})
+            fetch.side_effect = OSError()
+            reconfigured.extensions['market_tick']()
+            feed = client.get('/api/market?region=FR').json['feeds']['kalodata']
+            assert feed['error'] and feed['items'][0]['name'] == 'checked'
         assert credentials['writable']
         headers = {'X-NAS-CSRF': credentials['csrf']}
         assert client.get('/api/files?folder=../escape').status_code == 400
