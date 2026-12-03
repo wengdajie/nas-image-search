@@ -29,7 +29,7 @@ jobs:
           NAS_LIBRARY_PATH=/tmp docker compose config --quiet
           docker compose -f compose.nas.yaml -f compose.legacy.yaml config --quiet
           docker compose -f compose.nas.yaml config --format json |
-            jq -e '[.services.gallery.volumes[].target] | sort == ["/data", "/library", "/thumbnails"]'
+            jq -e '[.services.gallery.volumes[].target] | sort == ["/data", "/detail-templates", "/library", "/thumbnails"]'
           docker compose -f compose.nas.yaml config --format json |
             jq -e '[.services.gallery.ports[].published | tonumber] | sort == [6680]'
           NAS_LIBRARY_READ_ONLY=false docker compose -f compose.nas.yaml config --format json |
@@ -39,6 +39,7 @@ jobs:
           node --check app/static/catalog.js
           node --check app/static/login.js
           node --check app/static/workspace.js
+          node --check app/static/details.js
       - name: Build and smoke-test the container
         run: |
           docker buildx build --load --platform linux/amd64 --tag nas-gallery-smoke .

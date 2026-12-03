@@ -14,14 +14,14 @@ services:
     ports:
       - "${NAS_GALLERY_BIND:-0.0.0.0}:${NAS_GALLERY_PORT:-${NAS_BROWSER_PORT:-6680}}:8080"
     environment:
+      DETAIL_SOURCE_ID: "${NAS_DETAIL_TEMPLATE_PATH:-./detail-templates}"
       LIBRARY_SUBDIR: "${NAS_LIBRARY_SUBDIR:-.}"
       LIBRARY_SOURCE_ID: *library-path
       SCAN_INTERVAL_SECONDS: "${NAS_SCAN_INTERVAL_SECONDS:-300}"
       SEMANTIC_ENABLED: "${NAS_SEMANTIC_SEARCH:-1}"
       SEMANTIC_ORIGIN: "${NAS_CLIP_BASE_URL:-}"
       ADMIN_USERNAME: "${NAS_ADMIN_USERNAME:-admin}"
-      ADMIN_PASSWORD: "${NAS_ADMIN_PASSWORD:-}"
-      REGISTRATION_CODE: "${NAS_REGISTRATION_CODE:-}"
+      ADMIN_PASSWORD: "${NAS_ADMIN_PASSWORD:-adminadmin}"
       LIBRARY_READ_ONLY: "${NAS_LIBRARY_READ_ONLY:-true}"
     volumes:
       - type: bind
@@ -30,6 +30,10 @@ services:
         read_only: "${NAS_LIBRARY_READ_ONLY:-true}"
         bind:
           create_host_path: false
+      - type: bind
+        source: "${NAS_DETAIL_TEMPLATE_PATH:-./detail-templates}"
+        target: /detail-templates
+        read_only: true
       - type: bind
         source: ./data
         target: /data

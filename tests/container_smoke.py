@@ -42,22 +42,64 @@ with TemporaryDirectory() as temp:
         if os_name != 'nt' or getattr(error, 'winerror', None) != 1314:
             raise
 
+    detail_root = base / 'detail-root'
+    nested = detail_root / '详情' / '款式 2' / 'SKU'
+    nested.mkdir(parents=True)
+    Image.new('RGB', (437, 163), 'teal').save(nested / '图 2.png')
+    Image.new('RGB', (1289, 537), 'navy').save(nested / '图 10.tif')
+    (nested / '说明.txt').write_text('ignored')
     app = create_app(dict(LIBRARY_ROOT=share, DATA_DIR=base / 'data',
                           LIBRARY_SUBDIR='test', SCAN_INTERVAL_SECONDS=0,
-                          THUMBNAIL_DIR=base / 'thumbnails', ADMIN_PASSWORD='smoke-only-password', REGISTRATION_CODE='smoke-invite-code'))
+                          THUMBNAIL_DIR=base / 'thumbnails', DETAIL_ROOT=detail_root))
     with app.test_client() as client:
         assert client.get('/healthz').get_json() == {'ok': True}
         assert client.get('/api/status').status_code == 401
-        auth = dict(username='admin', password='smoke-only-password')
+        auth = dict(username='admin', password='adminadmin')
         member = app.test_client()
-        assert member.post('/api/account/register', json=dict(auth, invite='bad')).status_code == 403
-        registered = member.post('/api/account/register', json=dict(username='colleague', password='private-password', invite='smoke-invite-code'))
+        assert member.post('/api/account/register', json=auth).status_code == 409
+        registered = member.post('/api/account/register', json=dict(username='colleague', password='1'))
         assert registered.status_code == 201 and registered.json['role'] == 'member'
         mh = {'X-NAS-CSRF': registered.json['csrf']}
         assert member.get('/api/admin/market').status_code == 403
         assert member.post('/api/catalog/sizes', json={}, headers=mh).status_code == 403
         assert member.post('/api/scan', json={}, headers=mh).status_code == 403
         csrf = client.post('/api/account/login', json=auth).json['csrf']
+        headers = {'X-NAS-CSRF': csrf}
+        assert member.get('/api/admin/detail').status_code == 403
+        assert member.post('/api/admin/detail/scan', json={}, headers=mh).status_code == 403
+        assert client.post('/api/admin/detail/scan', json={'source': 'templates', 'folder': '../'}, headers=headers).status_code == 400
+
+        def scan_details(folder):
+            assert client.post('/api/admin/detail/scan', json={'source': 'templates', 'folder': folder},
+                               headers=headers).status_code == 202
+            deadline = monotonic() + 5
+            while monotonic() < deadline:
+                status = client.get('/api/admin/detail').json
+                if not status['running']:
+                    return status
+                sleep(0.02)
+            raise AssertionError('Detail template scan timed out')
+
+        assert not scan_details('详情')['error']
+        templates = member.get('/api/detail').json
+        scope = templates['scope']
+        template, = templates['items']
+        assert template['name'] == '款式 2' and template['files'] == ['SKU/图 2.png', 'SKU/图 10.tif']
+        for filename, expected in zip(template['files'], [(437, 163), (1289, 537)]):
+            url = dict(scope=scope, template=template['id'], file=filename)
+            with member.get('/api/detail/preview', query_string=url) as view:
+                assert view.status_code == 200
+                assert Image.open(BytesIO(view.data)).size == expected
+        groups = dict(groups=[dict(name='产品分类', options=['菲林', 'UV'])])
+        assert client.post('/api/admin/detail/groups', json=groups, headers=headers).status_code == 200
+        labels = dict(id=template['id'], scope=scope, labels={'产品分类': 'UV'}, tags=['磨砂'])
+        assert member.post('/api/admin/detail/labels', json=labels, headers=mh).status_code == 403
+        assert client.post('/api/admin/detail/labels', json=labels, headers=headers).status_code == 200
+        assert not scan_details('详情')['error']
+        assert scan_details('不存在')['error']
+        query = {'group:产品分类': 'UV', 'q': '磨砂'}
+        assert member.get('/api/detail', query_string=query).json['total'] == 1
+        assert member.get('/api/detail', query_string={'group:产品分类': '菲林'}).json['total'] == 0
         deadline = monotonic() + 10
         status = client.get('/api/status').get_json()
         while status['running'] and monotonic() < deadline:
@@ -167,8 +209,9 @@ with TemporaryDirectory() as temp:
 
     reconfigured = create_app(dict(LIBRARY_ROOT=share, DATA_DIR=base / 'data',
                                    LIBRARY_SUBDIR='.', START_SCANNER=False,
-                                   ADMIN_PASSWORD='smoke-only-password', REGISTRATION_CODE='smoke-invite-code', FILE_WRITES=True))
+                                   ADMIN_PASSWORD='smoke-only-password', FILE_WRITES=True))
     with reconfigured.test_client() as client:
+        auth = dict(auth, password='smoke-only-password')
         assert client.get('/api/files').status_code == 401
         assert client.post('/api/account/login', json=dict(auth,password='bad')).status_code == 401
         credentials = client.post('/api/account/login', json=auth).json

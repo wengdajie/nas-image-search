@@ -11,6 +11,7 @@
   <script defer src="/static/manager.js"></script>
   <script defer src="/static/catalog.js"></script>
   <script defer src="/static/workspace.js"></script>
+  <script defer src="/static/details.js"></script>
 </head>
 <body>
   <header class="masthead">
@@ -20,6 +21,7 @@
         <button type="button" data-view="home" aria-pressed="true">首页</button>
         <button type="button" data-view="image" aria-pressed="false">以图搜图</button>
         <button type="button" data-view="gallery" aria-pressed="false">图库</button>
+        <button type="button" data-view="details" aria-pressed="false">详情模板</button>
         <button type="button" data-view="ai" aria-pressed="false">AI 工作区</button>
       </nav>
       <div class="account-menu"><button type="button" id="catalog-open" class="text-button" hidden>管理设置</button>
@@ -38,6 +40,23 @@
         <section class="market-card"><header><p>Kalodata · TikTok Shop</p><h2>商品榜单</h2><small>近 7 天销售额 · 美元</small></header>
           <p id="kalodata-status" class="feed-status" role="status"></p><ol id="kalodata-rows"></ol></section>
       </div>
+    </section>
+    <section id="details-workspace" hidden aria-labelledby="detail-title">
+      <header class="module-heading">
+        <div><h1 id="detail-title">详情模板</h1><p id="detail-summary" class="feedback" role="status"></p></div>
+        <button class="button secondary" type="button" id="detail-settings-open" hidden>目录与分类设置</button>
+      </header>
+      <form id="detail-filters" class="detail-filters">
+        <label>搜索<input name="q" type="search" maxlength="120" placeholder="模板名称或标签"></label>
+        <div id="detail-facets"></div>
+        <button class="button primary" type="submit">筛选</button>
+      </form>
+      <ul id="detail-grid" class="detail-grid"></ul>
+      <nav id="detail-pager" class="pager" aria-label="模板分页" hidden>
+        <button type="button" id="detail-prev" class="button secondary">上一页</button>
+        <span id="detail-page"></span>
+        <button type="button" id="detail-next" class="button secondary">下一页</button>
+      </nav>
     </section>
     <section id="ai-workspace" hidden><header class="module-heading"><h1>AI 素材库</h1>
       <button type="button" class="button secondary" id="ai-pick">去图库选素材</button></header>
@@ -276,6 +295,41 @@
     <ul id="mockup-grid" class="mockup-grid"></ul>
   </dialog>
 
+  <dialog id="detail-settings-dialog" class="catalog-dialog" aria-labelledby="detail-settings-title">
+    <div class="dialog-top"><h2 id="detail-settings-title">目录与分类设置</h2>
+      <form method="dialog"><button class="button secondary">关闭</button></form></div>
+    <section class="catalog-section"><h3>抓取模板目录</h3>
+      <form id="detail-scan-form" class="detail-form">
+        <label>目录来源<select name="source"><option value="library">现有图库共享目录</option>
+          <option value="templates">独立模板共享目录</option></select></label>
+        <label>目录内相对路径<input name="folder" maxlength="1024" placeholder="例如 商品设计/详情模板，根目录填 ."></label>
+        <p class="feedback">每个一级子文件夹为一套模板，包含其中所有子目录里的图片。根目录散放的图片也会单独组合展示。</p>
+        <button type="submit" class="button primary">保存路径并抓取</button>
+        <p id="detail-scan-status" class="feedback" role="status"></p>
+      </form>
+    </section>
+    <section class="catalog-section"><h3>筛选分类</h3>
+      <form id="detail-group-form" class="detail-form">
+        <div id="detail-group-rows"></div>
+        <div class="file-inline"><button type="button" class="button secondary" id="detail-group-add">添加分类</button>
+          <button type="submit" class="button primary">保存分类</button></div>
+        <p id="detail-group-status" class="feedback" role="status"></p>
+      </form>
+    </section>
+  </dialog>
+
+  <dialog id="detail-preview-dialog" class="catalog-dialog detail-preview-dialog" aria-labelledby="detail-preview-title">
+    <div class="dialog-top"><h2 id="detail-preview-title"></h2>
+      <form method="dialog"><button class="button secondary">关闭</button></form></div>
+    <p id="detail-preview-meta" class="feedback"></p>
+    <form id="detail-label-form" class="detail-form" hidden>
+      <div id="detail-label-groups"></div>
+      <label>标签<input name="tags" placeholder="用逗号分隔多个标签"></label>
+      <button type="submit" class="button secondary">保存分类和标签</button>
+      <p id="detail-label-status" class="feedback" role="status"></p>
+    </form>
+    <ul id="detail-preview-images" class="detail-preview-images"></ul>
+  </dialog>
   <div id="toast" class="toast" role="status" hidden></div>
 </body>
 </html>

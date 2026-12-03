@@ -58,9 +58,9 @@ def _psd_thumbnail(stream):
     return None
 
 
-def _photoshop(stream, target):
+def _photoshop(stream, target, *, embedded=True):
     try:
-        preview = _psd_thumbnail(stream)
+        preview = _psd_thumbnail(stream) if embedded else None
     except (OSError, struct.error, Image.DecompressionBombError):
         preview = None
     if preview is not None and max(preview[0].size) >= target:
@@ -107,7 +107,10 @@ def _illustrator(stream, target):
             width, height = page.get_size()
             if width <= 0 or height <= 0:
                 raise ImageRenderError('AI 画板尺寸无效')
-            bitmap = page.render(scale=target / max(width, height), rev_byteorder=True)
+            if target is None and (width + 1) * (height + 1) > MAX_RASTER_PIXELS:
+                raise ImageRenderError('AI 画板超过 6400 万像素')
+            scale = 1 if target is None else target / max(width, height)
+            bitmap = page.render(scale=scale, rev_byteorder=True)
             try:
                 return bitmap.to_pil().copy(), height / width
             finally:
@@ -121,7 +124,7 @@ def _raster(stream, target):
         if source.width * source.height > MAX_RASTER_PIXELS:
             raise ImageRenderError('图片超过 6400 万像素')
         ratio = None
-        if source.format == 'JPEG':
+        if source.format == 'JPEG' and target is not None:
             ratio = source.height / source.width
             if source.getexif().get(274, 1) in (5, 6, 7, 8):
                 ratio = 1 / ratio
@@ -179,6 +182,24 @@ def analysis_image(stream, filename):
     with RENDER_LOCK:
         image, ratio, _ = _decode(stream, filename, ANALYSIS_SIDE)
         return _bounded(_srgb(image), ratio, ANALYSIS_SIDE)
+
+
+def detail_png(stream, filename):
+    """Encode the native canvas as PNG without resampling it."""
+    suffix = Path(filename).suffix.lower()
+    try:
+        with RENDER_LOCK:
+            if suffix in ('.psd', '.psb'):
+                image, _, _ = _photoshop(stream, None, embedded=False)
+            elif suffix == '.ai':
+                image, _ = _illustrator(stream, None)
+            else:
+                image, _ = _raster(stream, None)
+            return png_bytes(_srgb(image, preserve_alpha=True))
+    except ImageRenderError:
+        raise
+    except Exception as error:
+        raise ImageRenderError('无法解码原尺寸预览') from error
 
 
 def export_image(stream, filename, side, *, alpha):

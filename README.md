@@ -7,7 +7,7 @@
 1. 在 File Station 中选择项目存放位置，例如 `/volume1/docker/nas-gallery-new`。新建一个空目录，并在其中创建 `data` 和 `thumbnails`。Docker Compose 也能自动创建这两个目录。原图库使用另一个现有目录，安装包和项目数据都放在原图库之外。
 2. 下载[完整 NAS YAML](compose.nas.yaml) 到项目目录，可命名为 `compose.nas.yaml`。修改顶部的 `/volume1/design` 为真实的图库绝对路径。只扫描其中一个子目录时，可设置 `NAS_LIBRARY_SUBDIR`。群晖用上传 YAML 或粘贴内容的方式均可。
 3. 配置读取权限。容器用 UID/GID `10001` 运行。已有图库读者组时使用该组，否则在「控制面板 → 用户与群组」创建本地组，例如 `gallery-readers`。在原图库「属性 → 权限」授予该组读取文件、列出目录和遍历目录权限，应用到文件夹、子文件夹和文件。在群晖终端执行 `getent group gallery-readers`，第三列是数字 GID；也可以查看 `/etc/group` 中该组的记录。在 YAML 的 `group_add` 中填写该数字，或设置 `NAS_LIBRARY_GID`。已有属于 UID/GID 10001 的读取权限时保留默认值。空的项目数据目录会在首次启动时初始化；复用有内容的目录时，UID 10001 需要有读写和遍历权限。
-4. 在项目环境变量或同目录的 `.env` 设置独立的管理员账号 `NAS_ADMIN_USERNAME` 和密码 `NAS_ADMIN_PASSWORD`（至少 12 个字符）。首次升级需要明确设置新密码。若要开放内部注册，另设 `NAS_REGISTRATION_CODE`（至少 12 个字符），通过内部渠道分发；留空即关闭注册。成员使用自己的账号登录，可使用图库、检索、样机、AI 素材库及已启用的文件操作；数据源、更新计划、尺寸与样机设置由管理员管理。默认图库只读；需要写入时设置 `NAS_LIBRARY_READ_ONLY=false` 并授权相应目录。
+4. 默认管理员账号为 `admin`，密码为 `adminadmin`。可在项目环境变量或同目录的 `.env` 中通过 `NAS_ADMIN_USERNAME` 和 `NAS_ADMIN_PASSWORD` 覆盖，已有设置会继续生效。成员在登录页仅用用户名和密码注册，分类、标签、目录及数据源设置由管理员管理。默认图库只读，如需上传和移动请设置 `NAS_LIBRARY_READ_ONLY=false` 并授予目录写权限。
 5. 在「Container Manager → 项目 → 新增」中选择刚建的项目路径，导入 YAML，创建并启动。若改用终端，则进入项目目录后执行下面两行。GUI 和终端任选一种，使用同一个项目名管理后续更新。
 
    ```sh
@@ -20,7 +20,7 @@
 ### 更新、恢复和排错
 
 - **更新**：使用 `latest` 时先拉取，再重建；仅重启旧容器会继续使用它原来的镜像。如要固定版本，将 YAML 的 `image` 改为包含 `sha-…` 标签的完整镜像名。固定版本更新时需要更换标签。沿用同一个项目目录即可复用索引、模型、模板和缩略图。
-- **全新建库**：默认 Compose 只挂载原图库、项目的 `data/`、`thumbnails/`。项目目录已有数据库时会继续使用；想从零测试可以另选空项目目录。备份已投入使用的项目时，先停止图库，再复制这两个数据目录及项目配置。
+- **全新建库**：默认 Compose 挂载原图库、独立详情模板目录、项目的 `data/` 和 `thumbnails/`。项目目录已有数据库时会继续使用；想从零测试可以另选空项目目录。备份已投入使用的项目时，先停止图库，再复制这两个数据目录及项目配置。
 - **恢复历史命名卷**：需要导入旧版 `gallery_data` 时，可另外下载 [compose.legacy.yaml](compose.legacy.yaml) 到同一目录。先停止旧服务，在原项目名下运行 `docker compose -f compose.nas.yaml -f compose.legacy.yaml up -d`。旧卷以只读方式挂载到 `/previous-data`，在 `data/gallery.sqlite3` 尚不存在时迁移数据库。更换过项目名时，在附加 YAML 的 `volumes.gallery_data.name` 填写实际旧卷名。
 - **下载出现 unexpected EOF**：重新拉取同一镜像，成功后再启动。连续失败时检查 NAS 的容器存储剩余空间和到 GHCR 的连接。
 - **端口占用**：调整 `NAS_GALLERY_PORT` 后重新部署。打开网页时使用对应的浏览器端口。
@@ -29,7 +29,7 @@
 ## 从源码部署
 
 1. 将项目目录放到有 Docker Compose 的主机上。例如在群晖上，可将共享目录设为 `/volume1/design`。
-2. 复制 `.env.example` 为 `.env`，填写管理员密码及可选的内部邀请码，把 `NAS_LIBRARY_PATH` 设为 **Docker 主机** 上真实存在的共享目录绝对路径。Docker 运行在另一台 Linux 主机时，先将 SMB 或 NFS 共享挂到该主机，再填写挂载点。
+2. 复制 `.env.example` 为 `.env`，核对管理员凭据，把 `NAS_LIBRARY_PATH` 设为 **Docker 主机** 上真实存在的共享目录绝对路径。Docker 运行在另一台 Linux 主机时，先将 SMB 或 NFS 共享挂到该主机，再填写挂载点。
 3. 在项目目录运行以下命令。
 
    ```sh
@@ -48,6 +48,12 @@
 接口说明见 [Pinterest Trends](https://dev.pinterest.com/docs/analytics-and-reports/trends/) 和 [Kalodata 商品榜单](https://www.kalodata.com/open-center/docs?endpoint=%2Fopenapi%2Fv1%2Ftiktok%2Fproduct%2Frank)。
 
 「以图搜图」支持参考图和自然语言两种查询。「图库」包含素材浏览、样机预览和文件管理。「AI 工作区」可从图库加入或移出个人素材，存储索引引用，不调用 AI 推理。
+
+## 详情模板
+
+1. 管理员打开「详情模板 → 目录与分类设置」，选择目录来源，填写共享目录内的相对路径或用 `.` 表示共享根目录，再点击「保存路径并抓取」。模板在现有图库中时直接选「现有图库共享目录」。若模板位于另一个 NAS 共享目录，在 `.env` 填写 `NAS_DETAIL_TEMPLATE_PATH` 并重建容器，再选择「独立模板共享目录」。该来源默认指向项目下的 `detail-templates/`。
+2. 每个一级子文件夹作为一套组合模板，展示下方各层子目录里的受支持图片。根目录散放的受支持图片组合为一套。打开模板可查看全套，并点开单张原尺寸预览。常见网页图片直接读取原件，TIFF 和可渲染的 PSD/PSB 按原像素尺寸展示，PDF 兼容的 AI 按第一画板渲染。用于组合的网页显示尺寸由布局控制。
+3. 管理员可自行定义分类及选项，在单套模板内分配分类、录入多个标签。成员可按分类筛选、搜索模板名称或标签。更改文件内容后再次抓取相同目录，保留同名模板的分类和标签。
 
 ## 格式与搜索
 

@@ -1,4 +1,4 @@
-"""Internal accounts, invite-only enrollment and application-wide authorization."""
+"""Internal accounts, self-service registration and application-wide authorization."""
 import hmac
 import re
 import secrets
@@ -16,8 +16,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 def bind_accounts(app, library):
     admin = app.config['ADMIN_USERNAME'].strip().casefold()
     password = app.config['ADMIN_PASSWORD']
-    invite = app.config['REGISTRATION_CODE']
-    ready = bool(admin and len(password) >= 12)
+    ready = bool(admin and password)
     app.config.update(SESSION_COOKIE_NAME='nas_workspace', SESSION_COOKIE_HTTPONLY=True,
                       SESSION_COOKIE_SAMESITE='Strict', PERMANENT_SESSION_LIFETIME=timedelta(hours=12))
     with closing(library.connect()) as db, db:
@@ -58,19 +57,19 @@ def bind_accounts(app, library):
     @app.get('/api/account')
     def account_info():
         return jsonify(user=session.get('user'), role=session.get('role'), csrf=session.get('nas_csrf'),
-                       configured=ready, registration=ready and len(invite) >= 12)
+                       configured=ready, registration=ready)
 
     def credentials():
         data = request.get_json(silent=True)
         if not isinstance(data, dict):
             return None
         name, entered = data.get('username'), data.get('password')
-        if not isinstance(name, str) or not isinstance(entered, str) or len(entered) > 256:
+        if not isinstance(name, str) or not isinstance(entered, str) or not entered:
             return None
         name = name.strip().casefold()
         if not 1 <= len(name) <= 64:
             return None
-        return name, entered, data
+        return name, entered
 
     def attempt():
         key, now = request.remote_addr, monotonic()
@@ -98,7 +97,7 @@ def bind_accounts(app, library):
             return jsonify(error='请稍后再试'), 429
         values = credentials()
         if values:
-            name, entered, _ = values
+            name, entered = values
             if name == admin:
                 if hmac.compare_digest(password.encode(), entered.encode()):
                     return sign_in(name, 'admin')
@@ -111,19 +110,16 @@ def bind_accounts(app, library):
 
     @app.post('/api/account/register')
     def account_register():
-        if not ready or len(invite) < 12:
-            return jsonify(error='管理员尚未开放内部注册'), 403
+        if not ready:
+            return jsonify(error='管理员账号尚未配置'), 503
         if not attempt():
             return jsonify(error='请稍后再试'), 429
         values = credentials()
         if not values:
-            return jsonify(error='请填写账号、密码和内部邀请码'), 400
-        name, entered, data = values
-        code = data.get('invite')
-        if not isinstance(code, str) or not hmac.compare_digest(code.encode(), invite.encode()):
-            return jsonify(error='邀请码无效'), 403
-        if not re.fullmatch(r'[\w.-]{2,48}', name) or len(entered) < 12:
-            return jsonify(error='账号需 2 至 48 个字母、汉字、数字或 ._-，密码至少 12 字符'), 400
+            return jsonify(error='请填写用户名和密码'), 400
+        name, entered = values
+        if not re.fullmatch(r'[\w.-]{1,64}', name):
+            return jsonify(error='用户名可使用字母、汉字、数字及 ._-'), 400
         if name == admin:
             return jsonify(error='该账号不可用'), 409
         try:

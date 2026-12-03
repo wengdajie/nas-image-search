@@ -14,6 +14,7 @@ from .accounts import bind_accounts
 from .markets import bind_markets
 from .catalog import bind_catalog
 from .files import bind_files
+from .details import bind_details
 from .imaging import SUFFIXES, WIDTH, png_bytes, search_images
 from .library import Library, render_error_message
 from .semantic import ORIGIN, SemanticSearch
@@ -38,9 +39,10 @@ def create_app(config=None):
         SEMANTIC_ENABLED=_enabled(os.environ.get('SEMANTIC_ENABLED', '0')),
         SEMANTIC_CACHE=os.environ.get('SEMANTIC_CACHE') or None,
         SEMANTIC_ORIGIN=os.environ.get('SEMANTIC_ORIGIN') or ORIGIN,
-        ADMIN_USERNAME=os.environ.get('ADMIN_USERNAME', 'admin'),
-        ADMIN_PASSWORD=os.environ.get('ADMIN_PASSWORD', ''),
-        REGISTRATION_CODE=os.environ.get('REGISTRATION_CODE', ''),
+        ADMIN_USERNAME=os.environ.get('ADMIN_USERNAME') or 'admin',
+        ADMIN_PASSWORD=os.environ.get('ADMIN_PASSWORD') or 'adminadmin',
+        DETAIL_ROOT=os.environ.get('DETAIL_ROOT', '/detail-templates'),
+        DETAIL_SOURCE_ID=os.environ.get('DETAIL_SOURCE_ID', ''),
         FILE_WRITES=not _enabled(os.environ.get('LIBRARY_READ_ONLY', 'true')),
     )
     if config:
@@ -56,6 +58,7 @@ def create_app(config=None):
     bind_markets(app, library)
     bind_files(app, library)
     bind_catalog(app, library)
+    bind_details(app, library)
     if app.config['START_SCANNER']:
         library.start()
         semantic.start()

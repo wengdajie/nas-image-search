@@ -86,6 +86,50 @@ def _asset(path, identity, file_format):
             'format': file_format, 'thumbnail': f'/api/thumb/{identity}'}
 
 
+def scoped_folder(root, folder):
+    target = root
+    for part in Path(folder).parts:
+        target /= part
+        metadata = target.lstat()
+        if _linked(metadata) or not stat.S_ISDIR(metadata.st_mode):
+            raise ValueError('请使用共享目录下的普通文件夹')
+    if not target.is_dir():
+        raise ValueError('共享目录不可用')
+    return target
+
+@contextmanager
+def open_scoped_directory(root, relative):
+    if os.name == 'posix':
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY
+        directory = os.open(root, flags)
+        try:
+            for part in Path(relative).parts:
+                child = os.open(part, flags, dir_fd=directory)
+                os.close(directory)
+                directory = child
+            yield directory
+        finally:
+            os.close(directory)
+    else:
+        yield scoped_folder(root, relative)
+
+def open_scoped_file(root, relative):
+    path = Path(relative)
+    with open_scoped_directory(root, str(path.parent)) as directory:
+        if os.name == 'posix':
+            fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+            stream = os.fdopen(fd, 'rb')
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                stream.close()
+                raise OSError('Expected a regular file')
+            return stream
+        file = directory / path.name
+        metadata = file.lstat()
+        if _linked(metadata) or not stat.S_ISREG(metadata.st_mode):
+            raise OSError('Expected a regular file')
+        return file.open('rb')
+
+
 class Library:
     def __init__(self, source, data, default_folder='.', interval=300, source_id='', thumbnails=None):
         self.source = Path(source).resolve()
@@ -154,47 +198,13 @@ class Library:
         return '/'.join(parts) or '.'
 
     def _folder_path(self, folder):
-        target = self.source
-        for part in Path(folder).parts:
-            target /= part
-            metadata = target.lstat()
-            if _linked(metadata) or not stat.S_ISDIR(metadata.st_mode):
-                raise ValueError('请使用共享目录下的普通文件夹')
-        if not target.is_dir():
-            raise ValueError('共享目录不可用')
-        return target
+        return scoped_folder(self.source, folder)
 
-    @contextmanager
     def open_directory(self, relative):
-        if os.name == 'posix':
-            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY
-            directory = os.open(self.source, flags)
-            try:
-                for part in Path(relative).parts:
-                    child = os.open(part, flags, dir_fd=directory)
-                    os.close(directory)
-                    directory = child
-                yield directory
-            finally:
-                os.close(directory)
-        else:
-            yield self._folder_path(relative)
+        return open_scoped_directory(self.source, relative)
 
     def _open_file(self, relative):
-        path = Path(relative)
-        with self.open_directory(str(path.parent)) as directory:
-            if os.name == 'posix':
-                fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
-                stream = os.fdopen(fd, 'rb')
-                if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-                    stream.close()
-                    raise OSError('Expected a regular file')
-                return stream
-            file = directory / path.name
-            metadata = file.lstat()
-            if _linked(metadata) or not stat.S_ISREG(metadata.st_mode):
-                raise OSError('Expected a regular file')
-            return file.open('rb')
+        return open_scoped_file(self.source, relative)
 
     def start(self):
         self.scan()

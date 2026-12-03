@@ -108,6 +108,7 @@ label("market-date", new Intl.DateTimeFormat("zh-CN",{dateStyle:"full"}).format(
 api("/api/account").then(account => {
   workspaceAccount = account;
   byId("catalog-open").hidden = account.role !== "admin";
+  byId("detail-settings-open").hidden = account.role !== "admin";
   byId("rescan").hidden = account.role !== "admin";
   byId("sign-out").title = account.user + " · 退出";
 });

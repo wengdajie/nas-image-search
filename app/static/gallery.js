@@ -335,6 +335,7 @@ function openView(view) {
   }
   byId("home-workspace").hidden = view !== "home";
   byId("ai-workspace").hidden = view !== "ai";
+  byId("details-workspace").hidden = view !== "details";
   byId("search-workspace").hidden = !["image","text","gallery"].includes(view);
   byId("library-heading").hidden = view !== "gallery";
   byId("drop-zone").hidden = view === "gallery";
@@ -345,6 +346,7 @@ function openView(view) {
   state.revision++;
   if (view === "home") { loadMarket(); return; }
   if (view === "ai") { loadAiAssets(); return; }
+  if (view === "details") { loadDetails(); return; }
   if (view === "files") {
     document.dispatchEvent(new Event("manager:open"));
     return;

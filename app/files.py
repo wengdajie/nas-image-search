@@ -209,7 +209,7 @@ def _move(library, path, destination, name):
 
 
 def bind_files(app, library):
-    enabled = len(app.config['ADMIN_PASSWORD']) >= 12
+    enabled = bool(app.config['ADMIN_PASSWORD'])
     writable = enabled and app.config['FILE_WRITES']
     routes = Blueprint('files', __name__, url_prefix='/api/files')
     transfers_lock = Lock()
