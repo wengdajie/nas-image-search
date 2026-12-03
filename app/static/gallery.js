@@ -6,7 +6,7 @@ const state = {
   folder: null, folderLabel: null, page: 1, mode: "gallery", revision: 0, statusRequest: 0,
   signature: "", scanMessage: "", startingScan: false, running: false, connected: false,
   image: null, crop: null, match: "original", searchRequest: null, view: "home", referenceUrl: null,
-  galleryFilters: {}, assetPreview: 0, lastGalleryLoad: 0
+  galleryFilters: {}, assetPreview: 0, lastGalleryLoad: 0, paint: 0, webPreview: null
 };
 
 async function api(url, options) {
@@ -101,6 +101,16 @@ function openAsset(item, folder) {
   large.src = "/api/catalog/art/" + item.thumbnail.split("/").pop();
   byId("asset-download").href = "/api/files/download?" + new URLSearchParams({path:item.path});
   byId("asset-mockup").onclick = () => openMockups(item);
+  const ai = byId("asset-ai");
+  ai.disabled = false;
+  ai.textContent = "加入 AI 素材库";
+  ai.onclick = async () => {
+    ai.disabled = true;
+    try {
+      await saveAiAsset(item.thumbnail.split("/").pop());
+      ai.textContent = "已入库";
+    } catch (error) { feedback("asset-feedback", error.message, true); ai.disabled = false; }
+  };
   dialog.showModal();
 }
 
@@ -147,26 +157,16 @@ function makeCard(item, folder, first, downloadOnly) {
   body.append(meta, name);
   if (item.added_ms != null) body.append(element("time", "card-date", dateLabel.format(item.added_ms)));
   const actions = element("div", "card-actions");
-  if (downloadOnly) {
-    const link = element("a", "button secondary card-download", "下载原图");
-    link.href = "/api/files/download?" + new URLSearchParams({path:item.path});
-    link.setAttribute("aria-label", "下载 " + item.name);
-    actions.append(link);
-  } else {
+  const link = element("a", "button secondary card-download", "下载原图");
+  link.href = "/api/files/download?" + new URLSearchParams({path:item.path});
+  link.setAttribute("aria-label", "下载 " + item.name);
+  actions.append(link);
+  if (!downloadOnly) {
     const mockup = element("button", "text-button mockup-link", "样机预览");
     mockup.type = "button";
     mockup.setAttribute("aria-label", "预览 " + item.name + " 的样机");
     mockup.onclick = () => openMockups(item);
-    const add = element("button", "text-button mockup-link", "加入 AI 素材库");
-    add.type = "button";
-    add.onclick = async () => {
-      add.disabled = true;
-      try {
-        await saveAiAsset(item.thumbnail.split("/").pop());
-        add.textContent = "已入库";
-      } catch (error) { add.textContent = error.message; add.disabled = false; }
-    };
-    actions.append(mockup, add);
+    actions.append(mockup);
   }
   body.append(footer, actions);
   card.append(figure, body);
@@ -180,8 +180,18 @@ function render(payload, search) {
     ? payload.items.length + " 个结果 · " + "按相似度排序" + " · 匹配 " + payload.elapsed_ms + " ms"
     : payload.total + " 个已索引素材");
   byId("gallery-display").hidden = search;
-  byId("grid").replaceChildren(...payload.items.map((item, index) => makeCard(item, payload.folder, index === 0, payload.mode === "original")));
-  const filtered = Object.values(search ? searchFilters() : state.galleryFilters).some(Boolean);
+  const grid = byId("grid");
+  const paint = ++state.paint;
+  grid.replaceChildren();
+  const batch = search ? 12 : payload.items.length || 1;
+  function append(offset) {
+    if (paint !== state.paint || grid.offsetParent === null) return;
+    grid.append(...payload.items.slice(offset, offset + batch).map((item, index) =>
+      makeCard(item, payload.folder, offset + index === 0, payload.mode === "original")));
+    if (offset + batch < payload.items.length) requestAnimationFrame(() => append(offset + batch));
+  }
+  append(0);
+  const filtered = !search && Object.values(state.galleryFilters).some(Boolean);
   byId("empty").hidden = payload.items.length !== 0;
   label("empty-title", search || filtered
     ? "索引中没有符合条件的结果" : state.running ? "正在建立索引" : "图库暂无可用素材");
@@ -246,6 +256,9 @@ async function showGallery(page = 1) {
 function resetReference() {
   state.image = null;
   state.crop = null;
+  state.webPreview = null;
+  byId("online-image-tools").hidden = true;
+  byId("lens-reference").hidden = true;
   byId("crop-open").hidden = true;
   byId("crop-clear").hidden = true;
   releaseReferenceUrl();
@@ -355,6 +368,8 @@ async function search(file, crop = null) {
   const isNewFile = file !== state.image;
   const preview = byId("reference");
   if (isNewFile) {
+    state.webPreview = null;
+    byId("lens-reference").hidden = true;
     releaseReferenceUrl();
     preview.removeAttribute("src");
     preview.hidden = true;
@@ -378,6 +393,12 @@ async function search(file, crop = null) {
   const revision = ++state.revision;
   state.image = file;
   state.crop = crop;
+  byId("online-image-tools").hidden = false;
+  if (state.referenceUrl) {
+    byId("lens-reference").href = state.referenceUrl;
+    byId("lens-reference").download = file.name || "reference.png";
+    byId("lens-reference").hidden = false;
+  }
   state.searchRequest?.abort();
   const controller = new AbortController();
   state.searchRequest = controller;
@@ -390,7 +411,6 @@ async function search(file, crop = null) {
   const form = new FormData();
   form.set("image", file, file.name || "clipboard.png");
   form.set("mode", state.match);
-  Object.entries(searchFilters()).forEach(([name, value]) => form.set(name, value));
   if (crop) form.set("crop", JSON.stringify(crop));
   try {
     const payload = await api("/api/search", { method: "POST", body: form, signal: controller.signal });
@@ -400,10 +420,15 @@ async function search(file, crop = null) {
       await poll();
       return;
     }
-    preview.src = payload.preview;
-    preview.hidden = false;
-    byId("reference-empty").hidden = true;
-    releaseReferenceUrl();
+    if (payload.preview) {
+      state.webPreview = payload.preview;
+      byId("lens-reference").href = payload.preview;
+      byId("lens-reference").download = "reference.png";
+      byId("lens-reference").hidden = false;
+      if (!state.referenceUrl) preview.src = payload.preview;
+      preview.hidden = false;
+      byId("reference-empty").hidden = true;
+    }
     byId("crop-open").hidden = false;
     byId("crop-clear").hidden = !crop;
     feedback("search-feedback", crop ? "在所选区域内匹配" : "使用完整参考图");
@@ -425,23 +450,24 @@ function openView(view) {
     const section = view === "files" ? "gallery" : view;
     button.setAttribute("aria-pressed", String(button.dataset.view === section));
   }
-  for (const name of ["home", "online", "ai", "details"]) byId(name + "-workspace").hidden = view !== name;
+  for (const name of ["home", "ai", "details"]) byId(name + "-workspace").hidden = view !== name;
   byId("catalog-dialog").hidden = view !== "settings";
   byId("search-workspace").hidden = !["image","gallery"].includes(view);
   byId("library-heading").hidden = view !== "gallery";
   byId("drop-zone").hidden = view !== "image";
+  for (const control of ["gallery-source","search-filters","scan-feedback"]) byId(control).hidden = view !== "gallery";
+  state.paint++;
   byId("file-workspace").hidden = view !== "files";
   state.searchRequest?.abort();
   state.revision++;
   if (view === "home") { loadMarket(); return; }
-  if (view === "ai") { loadAiAssets(); return; }
+  if (view === "ai") { loadAiWorkflows(); loadAiAssets(); return; }
   if (view === "details") { loadDetails(); return; }
   if (view === "settings") { openSettings(); return; }
   if (view === "files") {
     document.dispatchEvent(new Event("manager:open"));
     return;
   }
-  if (view === "online") return;
   results.hidden = view !== "gallery";
   byId("gallery-display").hidden = view !== "gallery";
   byId("gallery-filter-feedback").hidden = view !== "gallery";
@@ -481,6 +507,29 @@ byId("search-filters").addEventListener("submit", event => {
     } catch (error) { feedback("gallery-filter-feedback", error.message, true); }
   }
   else if (state.image) search(state.image, state.crop);
+});
+
+byId("lens-google").addEventListener("click", event => {
+  const reference = state.image;
+  if (!reference || !["image/png","image/jpeg","image/webp"].includes(reference.type)) return;
+  const transfer = new DataTransfer();
+  transfer.items.add(reference);
+  const form = element("form");
+  form.action = "https://lens.google.com/v3/upload?hl=zh-CN";
+  form.method = "POST";
+  form.enctype = "multipart/form-data";
+  form.target = "_blank";
+  form.rel = "noopener noreferrer";
+  const file = element("input");
+  file.type = "file";
+  file.name = "encoded_image";
+  file.files = transfer.files;
+  form.hidden = true;
+  form.append(file);
+  document.body.append(form);
+  event.preventDefault();
+  form.submit();
+  setTimeout(() => form.remove(), 1000);
 });
 
 const cropDialog = byId("crop-dialog");

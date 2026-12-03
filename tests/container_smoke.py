@@ -16,7 +16,7 @@ from PIL import Image, ImageDraw, ImageOps
 
 from app import create_app
 from app.geometry import Verifier, describe
-from app.markets import parse_trends
+from app.pinterest_public import parse_trends
 
 
 with TemporaryDirectory() as temp:
@@ -47,8 +47,9 @@ with TemporaryDirectory() as temp:
     (nested / '说明.txt').write_text('ignored')
     app = create_app(dict(LIBRARY_ROOT=share, DATA_DIR=base / 'data',
                           LIBRARY_SUBDIR='test', SCAN_INTERVAL_SECONDS=0, START_SCANNER=False,
-                          THUMBNAIL_DIR=base / 'thumbnails', DETAIL_ROOT=detail_root))
-    app.extensions['library'].start()
+                          THUMBNAIL_DIR=base / 'thumbnails', DETAIL_ROOT=detail_root,
+                          DETAIL_SOURCE_ID='/volume1/detail'))
+    app.extensions['library']._run_scan(False)
     with app.test_client() as client:
         assert client.get('/healthz').get_json() == {'ok': True}
         assert client.get('/api/status').status_code == 401
@@ -67,8 +68,8 @@ with TemporaryDirectory() as temp:
         assert member.post('/api/admin/detail/scan', json={}, headers=mh).status_code == 403
         assert client.post('/api/admin/detail/scan', json={'source': 'templates', 'folder': '../'}, headers=headers).status_code == 400
 
-        def scan_details(folder):
-            assert client.post('/api/admin/detail/scan', json={'source': 'templates', 'folder': folder},
+        def scan_details(folder, source='templates'):
+            assert client.post('/api/admin/detail/scan', json={'source': source, 'folder': folder},
                                headers=headers).status_code == 202
             deadline = monotonic() + 5
             while monotonic() < deadline:
@@ -78,7 +79,7 @@ with TemporaryDirectory() as temp:
                 sleep(0.02)
             raise AssertionError('Detail template scan timed out')
 
-        assert not scan_details('详情')['error']
+        assert not scan_details('/volume1/detail/详情','library')['error']
         templates = member.get('/api/detail').json
         scope = templates['scope']
         template, = templates['items']
@@ -259,7 +260,8 @@ with TemporaryDirectory() as temp:
             assert client.get('/api/market').json['items'][0]['name'] == 'icy wallpaper'
             client.post('/api/admin/market/refresh', headers={'X-NAS-CSRF':credentials['csrf']})
             fetch.side_effect = OSError()
-            reconfigured.extensions['market_tick']()
+            with patch('app.markets.mirror_feed', side_effect=OSError()):
+                reconfigured.extensions['market_tick']()
             feed = client.get('/api/market').json
             assert feed['error'] and feed['items'][0]['name'] == 'icy wallpaper'
         assert credentials['writable']

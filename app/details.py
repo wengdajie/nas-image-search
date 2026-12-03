@@ -7,7 +7,7 @@ import os
 import re
 import stat
 from contextlib import closing
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from threading import Lock, Thread
 
 from flask import jsonify, request, send_file
@@ -205,15 +205,30 @@ def bind_details(app, library):
         raw = data.get('folder', '')
         if not isinstance(raw, str):
             return jsonify(error='模板路径无效'), 400
+        source = data['source']
         try:
-            folder = library._normalize(raw.strip())
+            value = raw.strip()
+            absolute = PurePosixPath(value)
+            if absolute.is_absolute():
+                if '..' in absolute.parts:
+                    raise ValueError('模板路径不能包含上级目录')
+                matches = []
+                for name, (_, source_id) in sources.items():
+                    mounted = PurePosixPath(source_id)
+                    if mounted.is_absolute() and mounted != PurePosixPath('/') and absolute.is_relative_to(mounted):
+                        matches.append((len(mounted.parts), name == source, name, absolute.relative_to(mounted)))
+                if not matches:
+                    raise ValueError('此 NAS 绝对路径不在已挂载的图库或模板共享目录内')
+                _, _, source, relative = max(matches)
+                value = relative.as_posix()
+            folder = library._normalize(value)
         except ValueError as error:
             return jsonify(error=str(error)), 400
         with scan_lock:
             if scan_state['running']:
                 return jsonify(error='正在抓取模板'), 409
             scan_state.update(running=True, error='')
-            Thread(target=scan, args=(data['source'], folder), daemon=True, name='detail-scan').start()
+            Thread(target=scan, args=(source, folder), daemon=True, name='detail-scan').start()
         return jsonify(ok=True), 202
 
     @app.post('/api/admin/detail/groups')

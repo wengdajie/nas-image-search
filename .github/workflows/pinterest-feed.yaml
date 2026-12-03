@@ -1,0 +1,68 @@
+name: Refresh public Pinterest trends
+
+on:
+  schedule:
+    - cron: '23 */6 * * *'
+  push:
+    branches: [main]
+    paths: ['.github/workflows/pinterest-feed.yaml', 'app/pinterest_public.py']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: pinterest-trend-feed
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - name: Fetch and publish the public preview
+        env:
+          GH_API_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python - <<'PY'
+          import base64, importlib.util, json, os, time
+          from urllib.error import HTTPError
+          from urllib.request import Request, urlopen
+
+          spec = importlib.util.spec_from_file_location('public_feed', 'app/pinterest_public.py')
+          feed = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(feed)
+          try:
+              items = feed.fetch_feed()
+          except (OSError, ValueError) as exc:
+              print(f'::warning::Pinterest public preview unavailable ({type(exc).__name__}); previous data retained')
+              raise SystemExit(0)
+          data = json.dumps(dict(items=items, updated=int(time.time())),ensure_ascii=False).encode()
+          branch = 'pinterest-data'
+          base = os.environ['GITHUB_API_URL'] + '/repos/' + os.environ['GITHUB_REPOSITORY']
+          headers = {'Authorization':'Bearer '+os.environ['GH_API_TOKEN'],
+                     'Accept':'application/vnd.github+json','Content-Type':'application/json'}
+
+          def api(path, method='GET', body=None):
+              request = Request(base+path,method=method,headers=headers,
+                                data=json.dumps(body).encode() if body is not None else None)
+              with urlopen(request,timeout=20) as response:
+                  return json.load(response)
+
+          try:
+              api('/git/ref/heads/'+branch)
+          except HTTPError as exc:
+              if exc.code != 404:
+                  raise
+              api('/git/refs','POST',dict(ref='refs/heads/'+branch,sha=os.environ['GITHUB_SHA']))
+          payload = dict(message='Refresh Pinterest public data',branch=branch,
+                         content=base64.b64encode(data).decode())
+          try:
+              payload['sha'] = api('/contents/latest.json?ref='+branch)['sha']
+          except HTTPError as exc:
+              if exc.code != 404:
+                  raise
+          api('/contents/latest.json','PUT',payload)
+          print(f'Published {len(items)} public trends')
+          PY

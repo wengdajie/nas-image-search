@@ -143,10 +143,11 @@ async function selectSettings(section) {
   for (const panel of document.querySelectorAll("[data-settings-panel]")) panel.hidden = panel.dataset.settingsPanel !== section;
   for (const button of document.querySelectorAll("[data-setting]")) button.setAttribute("aria-pressed", String(button.dataset.setting === section));
   feedback("catalog-feedback", "");
-  if (section !== "trends" && catalogState.loaded) renderCatalog();
+  if (["sizes","mockups"].includes(section) && catalogState.loaded) renderCatalog();
   else feedback("catalog-feedback", "正在读取当前设置…");
   try {
-    await (section === "trends" ? loadMarketSettings() : refreshCatalog());
+    if (section === "ai") await loadAiSettings();
+    else await (section === "trends" ? loadMarketSettings() : refreshCatalog());
     if (catalogState.ticket === ticket) feedback("catalog-feedback", "");
   } catch (error) {
     if (catalogState.ticket === ticket) feedback("catalog-feedback", error.message, true);

@@ -45,13 +45,17 @@
 
 首页展示 Pinterest Trends 公开页面中可读取的趋势词，优先显示壁纸、配色、图案和节日相关词。后台默认每日缓存一次，在「管理设置 → Pinterest 趋势」可调整。若公开页面暂时无法获取，首页显示最新缓存、Pinterest 官网入口及独立标注的壁纸灵感。节日示意图为生成视觉参考。
 
-「在线搜素材」用关键词打开 Pinterest 搜索或 Google 图片页。实现参考 [RSSHub 的 Pinterest 路由](https://github.com/DIYgod/RSSHub/blob/master/lib/routes/pinterest/user.ts) 的公开内容订阅思路，并读取 [Pinterest Trends 的公开预览](https://trends.pinterest.com/?trendsForPins=1)。冰川蓝灵感来自 [Pinterest Predicts 的 Cool Blue](https://business.pinterest.com/pdf/pinterest-predicts/2026-trend-report/#page=7)。
+「以图搜图」选择参考图后，可把 PNG、JPG 或 WebP 提交到 Google Lens。Pinterest Lens 提供官网登录和上传入口，可保存同一张参考图后在 Pinterest 上传。实现参考 [RSSHub 的 Pinterest 路由](https://github.com/DIYgod/RSSHub/blob/master/lib/routes/pinterest/user.ts) 的公开内容订阅思路，并读取 [Pinterest Trends 的公开预览](https://trends.pinterest.com/?trendsForPins=1)。GitHub Actions 每 6 小时尝试刷新备用公开数据，NAS 的后台任务在直连失败时读取最近的备用缓存。冰川蓝灵感来自 [Pinterest Predicts 的 Cool Blue](https://business.pinterest.com/pdf/pinterest-predicts/2026-trend-report/#page=7)。
 
-「AI 工作区」可从图库加入或移出个人素材，存储索引引用。
+## AI 工作区
+
+支持文生图专业版、批量图生标题、AI 裂变、AI 风格化字母、POD 图案提取和黑白线条画。绘图和识图沿用原工作台的 GRS AI 调用路径及内置提示词。每个结果完成后立即存档，批量标题逐行更新 XLSX。任务页可查看本人的进度、图片和表格。
+
+管理员在「管理设置 → AI 接口与存档」填写 API Key、接口节点和六项存档路径。默认的存档根目录是项目的 `data/ai-archives`，每项在各自的目录内按北京时间创建日期子目录。如果使用另一处可写的 NAS 共享目录，设置 `NAS_AI_ARCHIVE_PATH`，并在启动时叠加 `-f compose.ai-archives.yaml`。挂载路径必须允许容器 UID 10001 写入，管理员可在此挂载内填写相对或 NAS 绝对路径。
 
 ## 详情模板
 
-1. 管理员打开「详情模板 → 目录与分类设置」，选择目录来源，填写共享目录内的相对路径或用 `.` 表示共享根目录，再点击「保存路径并抓取」。模板在现有图库中时直接选「现有图库共享目录」。若模板位于另一个 NAS 共享目录，在 `.env` 填写 `NAS_DETAIL_TEMPLATE_PATH` 并重建容器，再选择「独立模板共享目录」。该来源默认指向项目下的 `detail-templates/`。
+1. 管理员打开「详情模板 → 目录与分类设置」，选择目录来源，填写共享目录内的相对路径、已挂载的 NAS 绝对路径，或用 `.` 表示共享根目录，再点击「保存路径并抓取」。模板在现有图库中时直接选「现有图库共享目录」。若模板位于另一个 NAS 共享目录，在 `.env` 填写 `NAS_DETAIL_TEMPLATE_PATH` 并重建容器，再选择「独立模板共享目录」。该来源默认指向项目下的 `detail-templates/`。
 2. 每个一级子文件夹作为一套组合模板，展示下方各层子目录里的受支持图片。根目录散放的受支持图片组合为一套。打开模板可查看全套，并点开单张原尺寸预览。常见网页图片直接读取原件，TIFF 和可渲染的 PSD/PSB 按原像素尺寸展示，PDF 兼容的 AI 按第一画板渲染。用于组合的网页显示尺寸由布局控制。
 3. 管理员可自行定义分类及选项，在单套模板内分配分类、录入多个标签。成员可按分类筛选、搜索模板名称或标签。更改文件内容后再次抓取相同目录，保留同名模板的分类和标签。
 

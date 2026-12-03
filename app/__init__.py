@@ -6,11 +6,14 @@ import json
 from base64 import b64encode
 from pathlib import Path
 from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as SearchTimeout
+from threading import BoundedSemaphore
 from time import perf_counter
 
 from flask import Flask, jsonify, request, send_file
 
 from .accounts import bind_accounts
+from .ai_workflows import bind_ai_workflows
 from .markets import bind_markets
 from .catalog import bind_catalog
 from .files import bind_files
@@ -35,6 +38,8 @@ def create_app(config=None):
         SCAN_INTERVAL_SECONDS=int(os.environ.get('SCAN_INTERVAL_SECONDS', '300')),
         START_SCANNER=True,
         MAX_CONTENT_LENGTH=32 * 1024**2,
+        AI_ARCHIVE_ROOT=os.environ.get('AI_ARCHIVE_ROOT'),
+        AI_ARCHIVE_SOURCE_ID=os.environ.get('AI_ARCHIVE_SOURCE_ID',''),
         ADMIN_USERNAME=os.environ.get('ADMIN_USERNAME') or 'admin',
         ADMIN_PASSWORD=os.environ.get('ADMIN_PASSWORD') or 'adminadmin',
         DETAIL_ROOT=os.environ.get('DETAIL_ROOT', '/detail-templates'),
@@ -47,7 +52,10 @@ def create_app(config=None):
                       app.config['LIBRARY_SUBDIR'], app.config['SCAN_INTERVAL_SECONDS'],
                       app.config['LIBRARY_SOURCE_ID'], app.config['THUMBNAIL_DIR'])
     app.extensions['library'] = library
+    search_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="reference-search")
+    search_slots = BoundedSemaphore(2)
     bind_accounts(app, library)
+    bind_ai_workflows(app, library)
     bind_markets(app, library)
     bind_files(app, library)
     bind_catalog(app, library)
@@ -105,7 +113,7 @@ def create_app(config=None):
         response.headers['X-Content-Type-Options'] = 'nosniff'
         response.headers['Content-Security-Policy'] = (
             "default-src 'self'; img-src 'self' data: blob:; object-src 'none'; "
-            "base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+            "base-uri 'none'; frame-ancestors 'none'; form-action 'self' https://lens.google.com https://www.google.com"
         )
         if request.path.startswith('/api/'):
             response.headers['Cache-Control'] = 'no-store'
@@ -193,33 +201,59 @@ def create_app(config=None):
         except ValueError as exception:
             return error(str(exception), 400)
         started = perf_counter()
+        if not search_slots.acquire(blocking=False):
+            return error('图像搜索正在处理其他请求，请稍后再试', 503)
         try:
-            image, analysis = search_images(image_file.stream, Path(image_file.filename).name, interactive=True)
-        except Exception as exception:
-            app.logger.debug('Reference image failed to render: %s', exception)
-            return error(render_error_message(exception), 422)
+            original = io.BytesIO(image_file.read())
+            filename = Path(image_file.filename).name
+
+            def match_reference():
+                try:
+                    image, analysis = search_images(original, filename, interactive=True)
+                except Exception as exc:
+                    return error(render_error_message(exc), 422)
+                preview = analysis
+                if crop:
+                    width, height = analysis.size
+                    analysis = analysis.crop(tuple(round(edge * size)
+                                                   for edge, size in zip(crop, (width, height) * 2)))
+                    if min(analysis.size) < 1:
+                        return error('所选区域太小', 400)
+                    image = analysis.resize((WIDTH, max(1, round(WIDTH * analysis.height / analysis.width))))
+                limit = 30 if mode == 'similar' else 60
+                result = library.search(image, limit, include=include,
+                                         analysis=analysis if mode == 'original' and crop else None,
+                                         interactive=True)
+                result['elapsed_ms'] = max(1, round((perf_counter() - started)*1000))
+                result['preview'] = 'data:image/png;base64,'+b64encode(png_bytes(preview)).decode('ascii')
+                result['mode'] = mode
+                return result
+
+            def with_context():
+                with app.app_context():
+                    return match_reference()
+
+            task = search_pool.submit(with_context)
+            task.add_done_callback(lambda _: search_slots.release())
+        except Exception:
+            search_slots.release()
+            raise
         try:
-            preview = analysis
-            if crop:
-                width, height = analysis.size
-                analysis = analysis.crop(tuple(round(edge * size)
-                                               for edge, size in zip(crop, (width, height) * 2)))
-                if min(analysis.size) < 1:
-                    return error('所选区域太小', 400)
-                image = analysis.resize((WIDTH, max(1, round(WIDTH * analysis.height / analysis.width))))
-            limit = 30 if mode == 'similar' else 60
-            response = library.search(image, limit, include=include,
-                                      analysis=analysis if mode == 'original' and crop else None)
+            response = task.result(timeout=max(.05, 4.7 - (perf_counter()-started)))
+        except SearchTimeout:
+            task.cancel()
+            return error('此次匹配超过了 5 秒，请试用较小的 PNG/JPG 或稍后重试。', 503)
+        except LookupError as exc:
+            return error(str(exc),503)
         except Exception:
             app.logger.exception('Image retrieval failed')
             return error('以图搜图暂时无法使用，请查看服务日志', 503)
-        response['elapsed_ms'] = max(1, round((perf_counter() - started) * 1000))
-        response['preview'] = 'data:image/png;base64,' + b64encode(png_bytes(preview)).decode('ascii')
-        response['mode'] = mode
-        return jsonify(response)
+        return jsonify(response) if isinstance(response,dict) else response
 
     @app.errorhandler(413)
     def too_large(_exception):
+        if request.path == '/api/ai/jobs':
+            return error('AI 批量上传总大小上限为 32 MB', 413)
         if request.path == '/api/catalog/templates':
             return error('批量上传模板的总大小上限为 48 MiB', 413)
         if request.path == '/api/files/upload':

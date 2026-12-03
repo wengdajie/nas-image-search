@@ -39,6 +39,8 @@ jobs:
           node --check app/static/catalog.js
           node --check app/static/login.js
           node --check app/static/workspace.js
+          node --check app/static/ai-workflows.js
+          NAS_AI_ARCHIVE_PATH=/tmp docker compose -f compose.nas.yaml -f compose.ai-archives.yaml config --quiet
           node --check app/static/details.js
       - name: Build and smoke-test the container
         run: |

@@ -1,0 +1,11 @@
+services:
+  gallery:
+    environment:
+      AI_ARCHIVE_ROOT: /ai-archives
+      AI_ARCHIVE_SOURCE_ID: "${NAS_AI_ARCHIVE_PATH:?Set the writable NAS AI archive directory}"
+    volumes:
+      - type: bind
+        source: "${NAS_AI_ARCHIVE_PATH:?Set the writable NAS AI archive directory}"
+        target: /ai-archives
+        bind:
+          create_host_path: false

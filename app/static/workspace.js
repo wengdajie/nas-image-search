@@ -98,13 +98,11 @@ byId("market-refresh").onclick = async event => {
   finally { button.disabled = false; }
 };
 
-byId("online-query").onsubmit = event => {
-  event.preventDefault();
-  const query = byId("online-keyword").value.trim();
-  if (query) window.open(onlineUrl(event.submitter?.value, query), "_blank", "noopener,noreferrer");
-};
 byId("home-search").onclick = () => openView("image");
-byId("home-online").onclick = () => openView("online");
+byId("home-online").onclick = () => {
+  openView("image");
+  byId("pick").focus();
+};
 
 function saveAiAsset(identity) {
   return api("/api/ai/library", {method:"POST", headers:workspaceHeaders(), body:JSON.stringify({id:identity})});

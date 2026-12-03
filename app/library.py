@@ -11,7 +11,7 @@ import stat
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
-from threading import Lock, Thread
+from threading import Event, Lock, Thread
 from time import monotonic, sleep, time_ns
 from tempfile import NamedTemporaryFile
 
@@ -155,6 +155,7 @@ class Library:
         self.search_revision = 0
         self.cached_revision = -1
         self.search_cached_at = 0.0
+        self.search_refresh = Event()
         self.search_index = None
         self.region_index = None
         self.region_cached_revision = -1
@@ -209,9 +210,21 @@ class Library:
         return open_scoped_file(self.source, relative)
 
     def start(self):
+        Thread(target=self._search_worker, daemon=True, name='search-cache').start()
+        self.search_refresh.set()
         self.scan()
         if self.interval > 0:
             Thread(target=self._periodic, daemon=True, name='library-schedule').start()
+
+    def _search_worker(self):
+        while True:
+            self.search_refresh.wait()
+            self.search_refresh.clear()
+            try:
+                self._current_search_index()
+            except Exception:
+                LOG.exception('Failed to refresh the image search cache')
+            sleep(8)
 
     def _periodic(self):
         while True:
@@ -314,6 +327,7 @@ class Library:
                 if changes:
                     with self.lock:
                         self.search_revision += 1
+                    self.search_refresh.set()
                 if self.thumbnails:
                     for path, identity, *_ in changes:
                         old = previous.get(path)
@@ -405,6 +419,7 @@ class Library:
                     removed = db.executemany('DELETE FROM assets WHERE path=?', ((path,) for path in missing)).rowcount
                 with self.lock:
                     self.search_revision += 1
+                self.search_refresh.set()
                 if self.thumbnails:
                     for path in missing:
                         (self.thumbnails / (previous[path][-1] + '.png')).unlink(missing_ok=True)
@@ -564,8 +579,14 @@ class Library:
                 self.region_cached_revision = self.cached_revision
             return self.search_index, self.region_index
 
-    def search(self, query, limit=60, *, analysis=None, include=None):
-        index, regions = self._current_search_index(need_regions=analysis is not None)
+    def search(self, query, limit=60, *, analysis=None, include=None, interactive=False):
+        if interactive and analysis is None:
+            index = self.search_index
+            regions = None
+            if index is None:
+                raise LookupError('图库检索索引正在装载，请稍后再试')
+        else:
+            index, regions = self._current_search_index(need_regions=analysis is not None)
         ranked = index.search(query, limit, include)
         if analysis is not None:
             allowed = {asset[1] for asset in index.assets if include(asset)} if include else None

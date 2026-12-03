@@ -13,6 +13,7 @@
   <script defer src="/static/catalog.js"></script>
   <script defer src="/static/workspace.js"></script>
   <script defer src="/static/details.js"></script>
+  <script defer src="/static/ai-workflows.js"></script>
 </head>
 <body>
   <header class="masthead">
@@ -21,7 +22,6 @@
       <nav class="workspace-tabs" aria-label="工作区">
         <button type="button" data-view="home" aria-pressed="true">首页</button>
         <button type="button" data-view="image" aria-pressed="false">以图搜图</button>
-        <button type="button" data-view="online" aria-pressed="false">在线搜素材</button>
         <button type="button" data-view="gallery" aria-pressed="false">图库</button>
         <button type="button" data-view="details" aria-pressed="false">详情模板</button>
         <button type="button" data-view="ai" aria-pressed="false">AI 工作区</button>
@@ -39,7 +39,7 @@
           <p>从壁纸、配色和节日主题开始，发现可用于新图案的视觉元素。</p>
           <div class="file-inline">
             <button type="button" class="button primary" id="home-search">以图搜图</button>
-            <button type="button" class="button secondary" id="home-online">在线搜素材</button>
+            <button type="button" class="button secondary" id="home-online">在线以图搜图</button>
           </div>
         </div>
         <div class="studio-home-art" aria-hidden="true"></div>
@@ -56,17 +56,6 @@
           <a class="text-button" href="https://trends.pinterest.com/" target="_blank" rel="noopener noreferrer">查看 Pinterest Trends ↗</a>
         </section>
       </div>
-    </section>
-    <section id="online-workspace" hidden aria-labelledby="online-title">
-      <header class="module-heading"><div><h1 id="online-title">在线搜素材</h1>
-        <p class="feedback">输入关键词，在 Pinterest 搜设计灵感，或在 Google 图片查找素材。</p></div></header>
-      <form class="online-query" id="online-query">
-        <label>素材关键词<input name="q" id="online-keyword" type="search" placeholder="例如，冰蓝色手机壁纸" required maxlength="160"></label>
-        <div class="file-inline">
-          <button type="submit" class="button primary" value="pinterest">Pinterest 搜索 ↗</button>
-          <button type="submit" class="button secondary" value="google">Google 图片 ↗</button>
-        </div>
-      </form>
     </section>
     <section id="details-workspace" hidden aria-labelledby="detail-title">
       <header class="module-heading">
@@ -85,9 +74,27 @@
         <button type="button" id="detail-next" class="button secondary">下一页</button>
       </nav>
     </section>
-    <section id="ai-workspace" hidden><header class="module-heading"><h1>AI 素材库</h1>
-      <button type="button" class="button secondary" id="ai-pick">去图库选素材</button></header>
-      <p id="ai-feedback" class="feedback" role="status"></p><ul id="ai-grid" class="grid"></ul></section>
+    <section id="ai-workspace" hidden aria-labelledby="ai-workspace-title">
+      <header class="module-heading"><div><h1 id="ai-workspace-title">AI 工作区</h1>
+        <p id="ai-config-state" class="feedback" role="status"></p></div></header>
+      <nav id="ai-tools" class="ai-tool-grid" aria-label="AI 工作流"></nav>
+      <section class="ai-form-card" id="ai-editor" hidden>
+        <h2 id="ai-current-tool"></h2>
+        <form id="ai-submit" class="ai-task-form">
+          <input type="hidden" name="tool">
+          <div id="ai-fields"></div>
+          <button type="submit" class="button primary">提交 AI 任务</button>
+          <p id="ai-task-feedback" class="feedback" role="status"></p>
+        </form>
+      </section>
+      <section class="ai-form-card"><h2>任务与存档</h2>
+        <ul id="ai-jobs" class="ai-job-list"></ul>
+      </section>
+      <details class="ai-form-card"><summary>我的素材库</summary>
+        <button type="button" class="button secondary" id="ai-pick">去图库选素材</button>
+        <p id="ai-feedback" class="feedback" role="status"></p><ul id="ai-grid" class="grid"></ul>
+      </details>
+    </section>
     <div id="search-workspace" hidden>
     <div class="module-heading" id="library-heading" hidden><h1>图库</h1>
       <button type="button" class="button secondary" id="browse-files">文件管理</button></div>
@@ -105,6 +112,14 @@
           <span class="drop-hint">也可拖入图片或粘贴截图</span>
         </div>
         <p class="formats">PSD、PSB、TIF、AI、JPG、PNG 等 · 最大 32 MB</p>
+        <div id="online-image-tools" class="online-image-tools" hidden>
+          <a id="lens-google" href="https://www.google.com/" class="button secondary" target="_blank"
+             rel="noopener noreferrer">Google Lens 搜图 ↗</a>
+          <a href="https://www.pinterest.com/" class="button secondary" target="_blank"
+             rel="noopener noreferrer">Pinterest Lens ↗</a>
+          <a id="lens-reference" class="text-button" download="reference.png" hidden>保存参考图</a>
+          <p class="feedback">在 Pinterest 登录后，点击镜头图标上传同一张参考图。</p>
+        </div>
       </div>
       <section id="reference-panel" class="reference-panel" aria-label="参考图预览">
         <div class="reference-stage"><img id="reference" alt="参考图" hidden>
@@ -118,7 +133,7 @@
       </section>
     </section>
 
-    <section class="source" aria-label="图库索引">
+    <section class="source" id="gallery-source" aria-label="图库索引" hidden>
       <div class="source-info">
         <div class="folder-mark" aria-hidden="true"></div>
         <div class="source-copy">
@@ -131,9 +146,9 @@
         <button hidden id="rescan" class="button secondary scan-button" type="button" disabled><span aria-hidden="true">↻</span>扫描更新</button>
       </div>
     </section>
-    <p id="scan-feedback" class="feedback scan-feedback" role="status"></p>
+    <p id="scan-feedback" class="feedback scan-feedback" hidden role="status"></p>
 
-        <form id="search-filters" class="catalog-filters" aria-label="图库筛选">
+        <form id="search-filters" class="catalog-filters" hidden aria-label="图库筛选">
           <label>目录<input id="search-folder" aria-label="子目录" maxlength="1024" placeholder="全部子目录"></label>
           <label>格式<select id="search-format" aria-label="文件格式">
             <option value="">全部格式</option>
@@ -231,10 +246,23 @@
         <nav class="settings-nav" aria-label="设置分类">
           <button type="button" data-setting="sizes" aria-pressed="true">尺寸分类</button>
           <button type="button" data-setting="mockups" aria-pressed="false">样机模板</button>
+          <button type="button" data-setting="ai" aria-pressed="false">AI 接口与存档</button>
           <button type="button" data-setting="trends" aria-pressed="false">Pinterest 趋势</button>
         </nav>
         <div id="catalog-editor" class="settings-editor">
           <p id="catalog-feedback" class="feedback" role="status"></p>
+          <section class="catalog-section" data-settings-panel="ai" hidden>
+            <h2>AI 接口与存档</h2>
+            <form id="ai-settings-form" class="ai-task-form">
+              <label>GRS AI 接口节点<select name="node"></select></label>
+              <label>API Key<input name="token" type="password" autocomplete="new-password" maxlength="4096"></label>
+              <label class="check-label"><input name="clear" type="checkbox">清除保存的 API Key</label>
+              <p id="ai-archive-scope" class="feedback"></p>
+              <div id="ai-paths"></div>
+              <button type="submit" class="button primary">保存 AI 设置</button>
+              <p id="ai-settings-feedback" class="feedback" role="status"></p>
+            </form>
+          </section>
           <section class="catalog-section" data-settings-panel="trends" hidden>
             <h2>Pinterest 趋势</h2>
             <form id="market-settings" class="catalog-entry">
@@ -325,6 +353,7 @@
     <div class="file-inline">
       <button id="asset-mockup" class="button secondary" type="button">样机预览</button>
       <a id="asset-download" class="button secondary">下载原图</a>
+      <button class="text-button" id="asset-ai" type="button">加入 AI 素材库</button>
     </div>
   </dialog>
 
@@ -342,7 +371,7 @@
       <form id="detail-scan-form" class="detail-form">
         <label>目录来源<select name="source"><option value="library">现有图库共享目录</option>
           <option value="templates">独立模板共享目录</option></select></label>
-        <label>目录内相对路径<input name="folder" maxlength="1024" placeholder="例如 商品设计/详情模板，根目录填 ."></label>
+        <label>模板文件夹<input name="folder" maxlength="1024" placeholder="共享目录内相对路径，或已挂载的 NAS 绝对路径"></label>
         <p class="feedback">每个一级子文件夹为一套模板，包含其中所有子目录里的图片。根目录散放的图片也会单独组合展示。</p>
         <button type="submit" class="button primary">保存路径并抓取</button>
         <p id="detail-scan-status" class="feedback" role="status"></p>

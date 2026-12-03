@@ -2,75 +2,32 @@
 import json
 import logging
 from contextlib import closing
-from html.parser import HTMLParser
 from http.client import HTTPException
 from threading import Event, Lock, Thread
 from time import time
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import build_opener
 
 from flask import jsonify, request
 
-TRENDS_URL = 'https://trends.pinterest.com/?trendsForPins=1'
-DESIGN_TERMS = ('wallpaper', 'lockscreen', 'background', 'aesthetic', 'color', 'pattern', 'texture',
-                'christmas', 'holiday', 'winter', 'summer', 'halloween', 'spring', 'fall',
-                '壁纸', '锁屏', '背景', '图案', '圣诞', '春节')
+from .pinterest_public import NoRedirect, TRENDS_URL, fetch_feed
+
+MIRROR_URL = 'https://raw.githubusercontent.com/wengdajie/nas-image-search/pinterest-data/latest.json'
+PUBLIC_FAILURES = (HTTPException, OSError, ValueError)
 
 
-class TrendRows(HTMLParser):
-    def __init__(self):
-        super().__init__()
-        self.rows = []
-        self.row = None
-        self.cell = None
-
-    def handle_starttag(self, tag, attrs):
-        if tag == 'tr':
-            self.row = []
-        if tag in ('td', 'th') and self.row is not None:
-            self.cell = []
-
-    def handle_data(self, data):
-        if self.cell is not None:
-            self.cell.append(data)
-
-    def handle_endtag(self, tag):
-        if tag in ('td', 'th') and self.row is not None and self.cell is not None:
-            self.row.append(' '.join(''.join(self.cell).split()))
-            self.cell = None
-        if tag == 'tr' and self.row is not None:
-            self.rows.append(self.row)
-            self.row = None
-            self.cell = None
-
-
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-
-def parse_trends(html):
-    parser = TrendRows()
-    parser.feed(html)
-    rows = {}
-    for row in parser.rows:
-        if len(row) < 2:
-            continue
-        name, weekly = row[:2]
-        if 1 <= len(name) <= 120 and len(weekly) <= 20 and '%' in weekly and any(ch.isdigit() for ch in weekly):
-            rows.setdefault(name.casefold(), dict(name=name, weekly=weekly))
-    if not rows:
-        raise ValueError('No public keyword rows in Pinterest preview')
-    return sorted(rows.values(), key=lambda row: not any(term in row['name'].casefold() for term in DESIGN_TERMS))[:10]
-
-
-def fetch_feed():
-    request_ = Request(TRENDS_URL, headers={'Accept': 'text/html', 'Accept-Language': 'en-US,en;q=0.9',
-                                            'User-Agent': 'NAS-Gallery/1.0'})
-    with build_opener(NoRedirect()).open(request_, timeout=12) as response:
-        raw = response.read(4_000_001)
-    if len(raw) > 4_000_000:
-        raise ValueError('Public preview exceeded response limit')
-    return parse_trends(raw.decode('utf-8', errors='replace'))
+def mirror_feed():
+    with build_opener(NoRedirect()).open(MIRROR_URL, timeout=12) as response:
+        data = json.loads(response.read(64_000))
+    if not isinstance(data,dict) or type(data.get('updated')) is not int:
+        raise ValueError('Bad public trend mirror')
+    if not 0 <= time()-data['updated'] <= 7*86400:
+        raise ValueError('No recent mirror data')
+    items = data.get('items')
+    if not isinstance(items,list) or not 1 <= len(items) <= 10 or not all(
+            isinstance(item,dict) and isinstance(item.get('name'),str) and 1 <= len(item['name']) <= 120
+            and isinstance(item.get('weekly'),str) and len(item['weekly']) <= 20 for item in items):
+        raise ValueError('Bad public trend items')
+    return items,data['updated']
 
 
 def bind_markets(app, library):
@@ -96,15 +53,21 @@ def bind_markets(app, library):
                 return
             items = None
             error = ''
+            updated = None
             try:
                 items = json.dumps(fetch_feed(), ensure_ascii=False)
-            except (HTTPException, OSError, ValueError):
-                error = '暂时无法刷新 Pinterest 公开趋势。'
+                updated = int(time())
+            except PUBLIC_FAILURES:
+                try:
+                    published, updated = mirror_feed()
+                    items = json.dumps(published,ensure_ascii=False)
+                except PUBLIC_FAILURES:
+                    error = '暂时无法刷新 Pinterest 公开趋势。'
             now = int(time())
             with closing(library.connect()) as db, db:
                 db.execute("""UPDATE public_trends SET items=COALESCE(?,items), updated=COALESCE(?,updated),
                               attempted=?, error=? WHERE id=1 AND revision=?""",
-                           (items, now if items is not None else None, now, error, cfg['revision']))
+                           (items, updated, now, error, cfg['revision']))
 
     def worker():
         while True:

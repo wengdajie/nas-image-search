@@ -141,3 +141,27 @@ input,select,textarea { accent-color:#42634e; }
 @media (prefers-reduced-motion:reduce) {
   .inspiration-link img { transition:none; }
 }
+.online-image-tools { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-top:14px; }
+.search-studio .online-image-tools .button.secondary { background:#344438; color:#fff; border-color:#728071; }
+.online-image-tools .text-button { color:var(--studio-accent); }
+.online-image-tools .feedback { flex-basis:100%; margin:0; color:#d2decf; }
+.ai-tool-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr)); gap:10px; }
+.ai-tool { display:grid; gap:5px; align-content:start; min-height:84px; padding:14px; text-align:left;
+  border:1px solid var(--line); border-radius:10px; background:var(--surface); color:var(--ink); cursor:pointer; font:inherit; }
+.ai-tool span { color:var(--muted); font-size:.78rem; }
+.ai-tool[aria-pressed="true"] { background:#e2ead5; border-color:#829376; }
+.ai-form-card { border:1px solid var(--line); border-radius:12px; padding:18px; margin-top:16px; background:var(--surface); }
+.ai-form-card h2 { font-size:1.15rem; margin:0 0 12px; }
+.ai-form-card summary { cursor:pointer; color:var(--ink); font-weight:660; }
+.ai-form-card .grid { margin-top:12px; }
+.ai-task-form { display:grid; gap:12px; }
+.ai-task-form > button { justify-self:start; }
+#ai-fields,#ai-paths { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr)); gap:10px; }
+.ai-task-form label { display:grid; gap:5px; min-width:0; color:var(--muted); font-size:.85rem; }
+.ai-task-form label:has(textarea) { grid-column:1/-1; }
+.ai-task-form label:has([type="checkbox"]) { display:flex; align-items:center; }
+.ai-task-form :is(select,textarea,input:not([type="checkbox"])) { max-width:100%; min-width:0; border:1px solid var(--line); border-radius:7px; background:white; color:var(--ink); padding:7px; font:inherit; }
+.ai-job-list { display:grid; gap:12px; margin:0; padding:0; list-style:none; }
+.ai-job { display:grid; gap:4px; border-top:1px solid var(--line); padding-top:10px; }
+.ai-artifacts { display:flex; gap:7px; flex-wrap:wrap; }
+.ai-artifacts .button { min-height:30px; overflow-wrap:anywhere; }
