@@ -25,6 +25,7 @@ def create_app(config=None):
         LIBRARY_ROOT=os.environ.get('LIBRARY_ROOT', './shared'),
         GALLERY_VERSION=os.environ.get('GALLERY_VERSION', 'dev'),
         DATA_DIR=os.environ.get('DATA_DIR', './data'),
+        THUMBNAIL_DIR=os.environ.get('THUMBNAIL_DIR') or None,
         LIBRARY_SUBDIR=os.environ.get('LIBRARY_SUBDIR', '.'),
         LIBRARY_SOURCE_ID=os.environ.get('LIBRARY_SOURCE_ID', ''),
         SCAN_INTERVAL_SECONDS=int(os.environ.get('SCAN_INTERVAL_SECONDS', '300')),
@@ -40,7 +41,7 @@ def create_app(config=None):
         app.config.update(config)
     library = Library(app.config['LIBRARY_ROOT'], app.config['DATA_DIR'],
                       app.config['LIBRARY_SUBDIR'], app.config['SCAN_INTERVAL_SECONDS'],
-                      app.config['LIBRARY_SOURCE_ID'])
+                      app.config['LIBRARY_SOURCE_ID'], app.config['THUMBNAIL_DIR'])
     app.extensions['library'] = library
     semantic = SemanticSearch(library, enabled=app.config['SEMANTIC_ENABLED'],
                               cache=app.config['SEMANTIC_CACHE'], base_url=app.config['SEMANTIC_ORIGIN'])

@@ -1,5 +1,6 @@
 .env
 .venv/
+/thumbnails/
 __pycache__/
 *.py[cod]
 /data/

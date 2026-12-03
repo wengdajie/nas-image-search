@@ -14,7 +14,7 @@ GitHub Actions 在推送到 `main` 后构建并发布 `linux/amd64` 和 `linux/a
    docker compose -f compose.nas.yaml up -d --pull never
    ```
 
-访问 `http://NAS的IP:6680`。常见浏览器会拦截 HTTP 的 `6666` 端口，`6666` 可用于命令行或群晖反向代理。旧项目如果设置了 `NAS_GALLERY_PORT=5566`，需要同步更新该变量。更新会沿用 `gallery_data` 命名卷。使用旧版 YAML 的项目需要换成新版 YAML，再拉取镜像。如果此前在网页里选择了子目录，将该值填入 Docker 项目的 `NAS_LIBRARY_SUBDIR`。将 `NAS_GALLERY_IMAGE` 设置为包含 `sha-` 标签的完整镜像名可固定测试版本。
+访问 `http://NAS的IP:6680`。常见浏览器会拦截 HTTP 的 `6666` 端口，`6666` 可用于命令行或群晖反向代理。旧项目如果设置了 `NAS_GALLERY_PORT=5566`，需要同步更新该变量。旧版 `gallery_data` 命名卷以只读方式挂载，首次启动会迁移现有索引和模型。使用旧版 YAML 的项目需要换成新版 YAML，再拉取镜像。如果此前在网页里选择了子目录，将该值填入 Docker 项目的 `NAS_LIBRARY_SUBDIR`。将 `NAS_GALLERY_IMAGE` 设置为包含 `sha-` 标签的完整镜像名可固定测试版本。
 
 遇到 `unexpected EOF` 时，保留正在运行的容器和数据卷，然后重试拉取。如果连续在同一个层中断，检查 NAS 到 GHCR 的网络和容器存储空间。如果端口已占用，修改对应的 `NAS_GALLERY_PORT` 或 `NAS_BROWSER_PORT` 再重建容器。
 
@@ -82,4 +82,4 @@ NAS_LIBRARY_READ_ONLY=false
 
 容器启动时自动扫描，之后默认每 300 秒扫描一次。每次只为新增或修改的文件生成缩略图，成功扫描后清理已删除的文件。可在网页手动点「扫描更新」，失败文件可在索引状态下查看并重试。索引状态区显示构建版本，`/api/status` 同时提供图库和模型状态。
 
-索引、缩略图和语义模型持久化在 Docker 的 `gallery_data` 命名卷中。移动项目到另一台机器时可备份并迁移该卷，也可让目标主机重新建立索引。
+项目目录下的 `data/` 保存索引和语义模型缓存，`thumbnails/` 保存 100 像素宽的 PNG 缩略图。部署新项目时 Compose 会创建这两个目录。已经存在且含文件的目录应允许 UID `10001` 读写及遍历。迁移项目时可备份这两个目录。

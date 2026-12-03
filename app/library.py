@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
 from threading import Lock, Thread
 from time import monotonic, sleep
+from tempfile import NamedTemporaryFile
 
 from PIL import Image
 
@@ -83,7 +84,7 @@ def _asset(path, identity, file_format):
 
 
 class Library:
-    def __init__(self, source, data, default_folder='.', interval=300, source_id=''):
+    def __init__(self, source, data, default_folder='.', interval=300, source_id='', thumbnails=None):
         self.source = Path(source).resolve()
         self.source_id = source_id
         data = Path(data).resolve()
@@ -91,6 +92,13 @@ class Library:
             raise ValueError('图库与索引数据目录必须分开')
         data.mkdir(parents=True, exist_ok=True)
         self.db_path = data / 'gallery.sqlite3'
+        self.thumbnails = Path(thumbnails).resolve() if thumbnails else None
+        self.sync_thumbnails = self.thumbnails is not None
+        if self.thumbnails:
+            if any(self.thumbnails.is_relative_to(root) or root.is_relative_to(self.thumbnails)
+                   for root in (self.source, data)):
+                raise ValueError('缩略图目录必须与图库和索引目录分开')
+            self.thumbnails.mkdir(parents=True, exist_ok=True)
         self.folder = self._normalize(default_folder)
         mount_name = source_id.replace('\\', '/').rstrip('/').rsplit('/', 1)[-1]
         self.folder_label = (mount_name or '共享根目录') if self.folder == '.' else self.folder
@@ -208,6 +216,9 @@ class Library:
     def _run_scan(self, manual):
         try:
             issue, removed = self._index(self.folder, manual)
+            if self.sync_thumbnails:
+                self._sync_thumbnail_files()
+                self.sync_thumbnails = False
             self._upgrade_search_features()
             self._current_search_index()
             state = dict(status='partial' if issue else 'complete', message=issue, removed=removed)
@@ -257,7 +268,7 @@ class Library:
         with closing(self.connect()) as db:
             db.execute('CREATE TEMP TABLE seen (path TEXT PRIMARY KEY) WITHOUT ROWID')
             previous = {row['path']: tuple(row)[1:] for row in db.execute('''
-                SELECT path, mtime, ctime, size, error, regions.id IS NOT NULL FROM assets
+                SELECT path, mtime, ctime, size, error, regions.id IS NOT NULL, assets.id FROM assets
                 LEFT JOIN regions USING (id)
             ''')}
             seen = []
@@ -269,6 +280,9 @@ class Library:
 
             def flush():
                 nonlocal last_write
+                if self.thumbnails:
+                    for identity, image in previews:
+                        self._save_thumbnail(identity, image)
                 with self.lock:
                     with db:
                         db.executemany('INSERT INTO seen VALUES (?)', seen)
@@ -277,6 +291,12 @@ class Library:
                         db.executemany('INSERT INTO regions VALUES (?, ?, ?)', regions)
                     if changes:
                         self.search_revision += 1
+                if self.thumbnails:
+                    for path, identity, *_ in changes:
+                        old = previous.get(path)
+                        if old and old[-1] != identity:
+                            (self.thumbnails / (old[-1] + '.png')).unlink(missing_ok=True)
+                with self.lock:
                     self.progress.update(checked=checked, updated=updated)
                 seen.clear()
                 changes.clear()
@@ -341,12 +361,37 @@ class Library:
                 if first['path'] == '.' and not checked:
                     return first['error'], 0
                 return '部分目录或文件读取失败，暂时保留此前的索引记录', 0
+            expired = db.execute('SELECT id FROM assets WHERE path NOT IN (SELECT path FROM seen)').fetchall() if self.thumbnails else ()
             with self.lock:
                 with db:
                     removed = db.execute('DELETE FROM assets WHERE path NOT IN (SELECT path FROM seen)').rowcount
                 if removed:
                     self.search_revision += 1
+            for identity, in expired:
+                (self.thumbnails / (identity + '.png')).unlink(missing_ok=True)
         return '', removed
+
+    def _save_thumbnail(self, identity, image):
+        target = self.thumbnails / (identity + '.png')
+        with NamedTemporaryFile(dir=self.thumbnails, suffix='.tmp', delete=False) as output:
+            temporary = Path(output.name)
+            try:
+                output.write(image)
+                output.close()
+                temporary.replace(target)
+            finally:
+                temporary.unlink(missing_ok=True)
+
+    def _sync_thumbnail_files(self):
+        with closing(self.connect()) as db:
+            active = {row[0] for row in db.execute('SELECT id FROM thumbnails')}
+            for path in self.thumbnails.glob('*.png'):
+                if (len(path.stem) == 64 and all(c in '0123456789abcdef' for c in path.stem)
+                        and path.stem not in active):
+                    path.unlink(missing_ok=True)
+            for identity, png in db.execute('SELECT id, image FROM thumbnails'):
+                if not (self.thumbnails / (identity + '.png')).is_file():
+                    self._save_thumbnail(identity, png)
 
     def _upgrade_search_features(self):
         # Reuse the 100px previews when upgrading a volume from the original index.
@@ -413,6 +458,11 @@ class Library:
     def thumb(self, identity):
         with closing(self.connect()) as db:
             row = db.execute('SELECT image FROM thumbnails WHERE id=?', (identity,)).fetchone()
+            if row and self.thumbnails:
+                try:
+                    return (self.thumbnails / (identity + '.png')).read_bytes()
+                except FileNotFoundError:
+                    pass
             return row[0] if row else None
 
     def _current_search_index(self):

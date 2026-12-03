@@ -1,0 +1,54 @@
+"""Prepare project storage, then start the service as the gallery user."""
+
+import os
+import shutil
+import sqlite3
+import stat
+import sys
+from contextlib import closing
+from pathlib import Path
+
+GALLERY_ID = 10001
+DATA = Path('/data')
+THUMBNAILS = Path('/thumbnails')
+PREVIOUS = Path('/previous-data')
+
+
+def initialize_storage(path):
+    metadata = path.lstat()
+    if not stat.S_ISDIR(metadata.st_mode):
+        raise RuntimeError(f'{path} must be a directory')
+    # Compose creates empty bind sources as root on the first launch.
+    if not any(path.iterdir()):
+        os.chown(path, GALLERY_ID, GALLERY_ID)
+        path.chmod(stat.S_IMODE(metadata.st_mode) | 0o700)
+
+
+def migrate_data():
+    old_db = PREVIOUS / 'gallery.sqlite3'
+    database = DATA / old_db.name
+    if not database.exists() and old_db.is_file():
+        staged = database.with_suffix('.migrating')
+        with closing(sqlite3.connect(old_db.as_uri() + '?mode=ro', uri=True)) as previous:
+            with closing(sqlite3.connect(staged)) as destination:
+                previous.backup(destination)
+        staged.replace(database)
+    old_models = PREVIOUS / 'models'
+    if old_models.is_dir() and not (DATA / 'models').exists():
+        staged = DATA / '.models-migrating'
+        shutil.copytree(old_models, staged, dirs_exist_ok=True)
+        staged.replace(DATA / 'models')
+
+
+if __name__ == '__main__':
+    if os.getuid() == 0:
+        for directory in (DATA, THUMBNAILS):
+            initialize_storage(directory)
+        os.setgroups([gid for gid in os.getgroups() if gid != 0])
+        os.setgid(GALLERY_ID)
+        os.setuid(GALLERY_ID)
+    for directory in (DATA, THUMBNAILS):
+        if not os.access(directory, os.R_OK | os.W_OK | os.X_OK):
+            raise PermissionError(f'UID {GALLERY_ID} needs read, write and traverse access to {directory}')
+    migrate_data()
+    os.execvp(sys.argv[1], sys.argv[1:])

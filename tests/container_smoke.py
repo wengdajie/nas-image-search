@@ -40,7 +40,8 @@ with TemporaryDirectory() as temp:
             raise
 
     app = create_app(dict(LIBRARY_ROOT=share, DATA_DIR=base / 'data',
-                          LIBRARY_SUBDIR='test', SCAN_INTERVAL_SECONDS=0))
+                          LIBRARY_SUBDIR='test', SCAN_INTERVAL_SECONDS=0,
+                          THUMBNAIL_DIR=base / 'thumbnails'))
     with app.test_client() as client:
         assert client.get('/healthz').get_json() == {'ok': True}
         deadline = monotonic() + 10
@@ -51,6 +52,9 @@ with TemporaryDirectory() as temp:
         assert status['status'] == 'complete' and status['indexed'] == 2, status
         items = client.get('/api/gallery').get_json()['items']
         assert {item['name'] for item in items} == {'sample.tif', 'distractor.png'}
+        previews = list((base / 'thumbnails').glob('*.png'))
+        assert len(previews) == 2
+        assert all(Image.open(path).width == 100 for path in previews)
         item = next(item for item in items if item['name'] == 'sample.tif')
         with Image.open(BytesIO(client.get(item['thumbnail']).data)) as thumb:
             assert thumb.size == (100, 50)

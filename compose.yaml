@@ -3,6 +3,7 @@ services:
   gallery:
     build: .
     restart: unless-stopped
+    user: "0:0"
     group_add:
       - "${NAS_LIBRARY_GID:-10001}"
     ports:
@@ -23,9 +24,16 @@ services:
         read_only: "${NAS_LIBRARY_READ_ONLY:-true}"
         bind:
           create_host_path: false
+      - type: bind
+        source: ./data
+        target: /data
+      - type: bind
+        source: ./thumbnails
+        target: /thumbnails
       - type: volume
         source: gallery_data
-        target: /data
+        target: /previous-data
+        read_only: true
     healthcheck:
       test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8080/healthz',timeout=3).close()"]
       interval: 30s
