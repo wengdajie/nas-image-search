@@ -102,8 +102,9 @@ class Library:
         self.search_index = None
         self.region_index = None
         self.scan_pending = False
+        self.scan_issues = []
         self.progress = dict(running=False, status='idle', checked=0, updated=0,
-                             removed=0, finished_at=None, message='')
+                             removed=0, finished_at=None, message='', scan_failures=0)
         scope_id = hashlib.sha256(os.fsencode(str(self.source) + '\n' + source_id)).hexdigest()
         with closing(self.connect()) as db:
             db.execute('PRAGMA journal_mode=WAL')
@@ -199,8 +200,9 @@ class Library:
         return True
 
     def _launch_scan(self, manual):
+        self.scan_issues.clear()
         self.progress.update(running=True, status='scanning', checked=0, updated=0,
-                             removed=0, finished_at=None, message='')
+                             removed=0, finished_at=None, message='', scan_failures=0)
         Thread(target=self._run_scan, args=(manual,), daemon=True, name='library-scan').start()
 
     def _run_scan(self, manual):
@@ -209,6 +211,9 @@ class Library:
             self._upgrade_search_features()
             self._current_search_index()
             state = dict(status='partial' if issue else 'complete', message=issue, removed=removed)
+        except (PermissionError, FileNotFoundError, NotADirectoryError) as error:
+            self._scan_issue(error, '.')
+            state = dict(status='failed', message=self.scan_issues[0]['error'])
         except Exception:
             LOG.exception('Library scan failed for %r', self.folder)
             state = dict(status='failed', message='扫描失败，请检查共享目录的挂载和读取权限')
@@ -218,14 +223,36 @@ class Library:
                 self.scan_pending = False
                 self._launch_scan(False)
 
+    def _scan_issue(self, error, path):
+        if isinstance(error, PermissionError):
+            message = '读取权限不足，请检查图库目录的读取和遍历权限'
+        elif isinstance(error, (FileNotFoundError, NotADirectoryError)):
+            message = '图库路径不可用，请检查项目挂载路径'
+        elif isinstance(error, UnicodeError):
+            message = '文件名无法编码为 UTF-8'
+        else:
+            message = '读取失败，请查看容器日志'
+        with self.lock:
+            self.progress['scan_failures'] += 1
+            if len(self.scan_issues) < 20:
+                self.scan_issues.append(dict(path=path, error=message))
+        LOG.warning('Cannot read %r: %s', path, error)
+
+    def scan_errors(self):
+        with self.lock:
+            return list(self.scan_issues)
+
     def _index(self, folder, manual):
         root = self._folder_path(folder)
         incomplete = False
 
-        def on_walk_error(error):
+        def on_walk_error(error, path=None):
             nonlocal incomplete
             incomplete = True
-            LOG.warning('Cannot scan folder: %s', error)
+            if path is None:
+                candidate = Path(error.filename) if error.filename else root
+                path = candidate.relative_to(root).as_posix() if candidate.is_relative_to(root) else '.'
+            self._scan_issue(error, path)
 
         with closing(self.connect()) as db:
             db.execute('CREATE TEMP TABLE seen (path TEXT PRIMARY KEY) WITHOUT ROWID')
@@ -265,7 +292,7 @@ class Library:
                         if not stat.S_ISDIR(metadata.st_mode) or _linked(metadata):
                             children.remove(child)
                     except OSError as error:
-                        on_walk_error(error)
+                        on_walk_error(error, (base / child).relative_to(root).as_posix())
                         children.remove(child)
                 for name in names:
                     suffix = Path(name).suffix.lower()
@@ -279,7 +306,7 @@ class Library:
                     except FileNotFoundError:
                         continue
                     except (OSError, UnicodeError) as error:
-                        on_walk_error(error)
+                        on_walk_error(error, path)
                         continue
                     if _linked(metadata) or not stat.S_ISREG(metadata.st_mode):
                         continue
@@ -292,7 +319,7 @@ class Library:
                         except OSError as error:
                             if error.errno in (errno.ENOENT, errno.ELOOP, errno.ENOTDIR):
                                 continue
-                            on_walk_error(error)
+                            on_walk_error(error, path)
                             seen.append((path,))
                             continue
                         if record is None:
@@ -310,6 +337,9 @@ class Library:
                         flush()
             flush()
             if incomplete:
+                first = self.scan_issues[0]
+                if first['path'] == '.' and not checked:
+                    return first['error'], 0
                 return '部分目录或文件读取失败，暂时保留此前的索引记录', 0
             with self.lock:
                 with db:

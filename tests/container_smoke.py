@@ -11,6 +11,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 from zipfile import ZipFile
+from unittest.mock import patch
 
 import onnxruntime
 from PIL import Image, ImageDraw, ImageOps
@@ -95,6 +96,18 @@ with TemporaryDirectory() as temp:
         assert similar['items'][0]['name'] == 'distractor.png'
         assert client.post('/api/scan', json={'folder': '.'}).status_code == 400
         assert client.get('/api/status').get_json()['folder'] == 'test'
+
+        def denied(root, *, onerror):
+            onerror(PermissionError(13, 'permission denied', str(root)))
+            return iter(())
+
+        with patch('app.library.os.walk', denied):
+            app.extensions['library']._run_scan(False)
+        status = client.get('/api/status').get_json()
+        assert status['status'] == 'partial' and status['scan_failures'] == 1
+        assert status['indexed'] == 2
+        problem, = client.get('/api/errors').get_json()['scan']
+        assert problem['path'] == '.' and '读取权限不足' in problem['error']
 
     reconfigured = create_app(dict(LIBRARY_ROOT=share, DATA_DIR=base / 'data',
                                    LIBRARY_SUBDIR='.', START_SCANNER=False,

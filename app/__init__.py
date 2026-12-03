@@ -97,7 +97,7 @@ def create_app(config=None):
 
     @app.get('/api/errors')
     def errors():
-        return jsonify(items=library.errors())
+        return jsonify(items=library.errors(), scan=library.scan_errors())
 
     @app.get('/api/gallery')
     def gallery():

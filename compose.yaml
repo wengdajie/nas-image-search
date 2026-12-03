@@ -3,6 +3,8 @@ services:
   gallery:
     build: .
     restart: unless-stopped
+    group_add:
+      - "${NAS_LIBRARY_GID:-10001}"
     ports:
       - "${NAS_GALLERY_BIND:-0.0.0.0}:${NAS_GALLERY_PORT:-6666}:8080"
       - "${NAS_GALLERY_BIND:-0.0.0.0}:${NAS_BROWSER_PORT:-6680}:8080"

@@ -8,6 +8,8 @@ services:
     image: "${NAS_GALLERY_IMAGE:-ghcr.io/wengdajie/nas-image-search:latest}"
     pull_policy: missing
     restart: unless-stopped
+    group_add:
+      - "${NAS_LIBRARY_GID:-10001}"
     ports:
       - "${NAS_GALLERY_BIND:-0.0.0.0}:${NAS_GALLERY_PORT:-6666}:8080"
       # 浏览器会拦截 HTTP 的 6666 端口，请用此入口打开网页。

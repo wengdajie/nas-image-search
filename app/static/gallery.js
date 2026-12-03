@@ -205,8 +205,9 @@ function applyStatus(value) {
        new Date(value.finished_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) + " 更新" : "");
   label("scan-details", (value.version ? value.version + " · " : "") + statusText);
   byId("scope").title = value.library_path || "路径由 Docker 项目配置管理";
-  byId("errors").hidden = value.failed === 0;
-  label("errors", value.failed + " 个文件生成失败，查看详情");
+  const problems = value.failed + (value.scan_failures || 0);
+  byId("errors").hidden = problems === 0;
+  label("errors", "查看 " + problems + " 项扫描问题");
   if (value.message || (state.scanMessage && byId("scan-feedback").textContent === state.scanMessage)) {
     feedback("scan-feedback", value.message, Boolean(value.message));
   }
@@ -448,9 +449,9 @@ byId("errors").addEventListener("click", async () => {
   try {
     const payload = await api("/api/errors");
     const folder = state.folder;
-    const items = payload.items.map(item => {
+    const items = [...(payload.scan || []), ...payload.items].map(item => {
       const li = element("li");
-      li.append(element("strong", "", fullPath(folder, item.path)), document.createElement("br"), item.error);
+      li.append(element("strong", "", (item.path === "." ? state.folderLabel : fullPath(folder, item.path))), document.createElement("br"), item.error);
       return li;
     });
     byId("error-list").replaceChildren(...items);

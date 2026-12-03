@@ -27,6 +27,10 @@ NAS_LIBRARY_READ_ONLY=false
 
 设置密码后可浏览、下载和转换文件。将 `NAS_LIBRARY_READ_ONLY` 保持为 `true` 时仍可使用这些操作。切换为 `false` 后，需给容器 UID/GID `10001` 授予图库目录写入和遍历权限，才能上传、移动、重命名或创建文件夹。
 
+### 群晖提示读取权限不足
+
+容器以 UID/GID 10001 运行。如果扫描提示 `Permission denied: '/library'`，在 DSM 创建图库专用本地组，通过 File Station 的「属性 → 权限」授予该组对实际图库目录及其子项的读取和遍历权限。用 NAS 终端执行 `getent group 组名` 查询 GID，将输出中第三列的数字填入项目环境变量 `NAS_LIBRARY_GID`，重建容器。服务会把该 GID 加为补充组，图库可保持只读挂载。
+
 ## 从源码部署
 
 1. 将项目目录放到有 Docker Compose 的主机上。例如在群晖上，可将共享目录设为 `/volume1/design`。
