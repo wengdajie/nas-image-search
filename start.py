@@ -7,6 +7,7 @@ import stat
 import sys
 from contextlib import closing
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 GALLERY_ID = 10001
 DATA = Path('/data')
@@ -28,11 +29,24 @@ def migrate_data():
     old_db = PREVIOUS / 'gallery.sqlite3'
     database = DATA / old_db.name
     if not database.exists() and old_db.is_file():
-        staged = database.with_suffix('.migrating')
-        with closing(sqlite3.connect(old_db.as_uri() + '?mode=ro', uri=True)) as previous:
-            with closing(sqlite3.connect(staged)) as destination:
-                previous.backup(destination)
-        staged.replace(database)
+        # The old container is stopped. Replay its committed WAL from a private
+        # writable copy because SQLite may need to create or update the SHM file.
+        with TemporaryDirectory(prefix='.gallery-migration-', dir=DATA) as work:
+            staged = Path(work) / old_db.name
+            shutil.copyfile(old_db, staged)
+            for suffix in ('-wal', '-journal'):
+                sidecar = old_db.with_name(old_db.name + suffix)
+                if sidecar.is_file():
+                    shutil.copyfile(sidecar, staged.with_name(staged.name + suffix))
+            with closing(sqlite3.connect(staged)) as connection:
+                result = connection.execute('PRAGMA quick_check').fetchone()
+                if result != ('ok',):
+                    raise sqlite3.DatabaseError(f'Legacy gallery integrity check failed: {result}')
+                mode, = connection.execute('PRAGMA journal_mode=DELETE').fetchone()
+                if mode != 'delete':
+                    raise sqlite3.OperationalError('Could not consolidate the migrated gallery database')
+            staged.replace(database)
+        print('Migrated the legacy gallery database and committed WAL to /data', flush=True)
     old_models = PREVIOUS / 'models'
     if old_models.is_dir() and not (DATA / 'models').exists():
         staged = DATA / '.models-migrating'

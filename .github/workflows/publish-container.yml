@@ -38,9 +38,31 @@ jobs:
           docker buildx build --load --platform linux/amd64 --tag nas-gallery-smoke .
           docker run --rm --interactive --entrypoint python nas-gallery-smoke - < tests/container_smoke.py
           storage=$(mktemp -d)
-          mkdir "$storage/data" "$storage/thumbnails"
+          mkdir "$storage/data" "$storage/thumbnails" "$storage/previous-data"
+          # Preserve a committed row that exists only in the WAL. The old mount
+          # has no SHM file and is read-only, as it can be on a real NAS.
+          python3 - "$storage" <<'PY'
+          import shutil
+          import sqlite3
+          import sys
+          from pathlib import Path
+
+          storage = Path(sys.argv[1])
+          source = storage / 'seed.sqlite3'
+          with sqlite3.connect(source) as db:
+              db.execute('PRAGMA journal_mode=WAL')
+              db.execute('PRAGMA wal_autocheckpoint=0')
+              db.execute('CREATE TABLE migration_check (value TEXT)')
+              db.commit()
+              db.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+              db.execute("INSERT INTO migration_check VALUES ('committed WAL')")
+              db.commit()
+              for suffix in ('', '-wal'):
+                  shutil.copyfile(str(source) + suffix, storage / 'previous-data' / ('gallery.sqlite3' + suffix))
+          PY
           container=$(docker run --detach --user 0:0 --publish 127.0.0.1::8080 \
-            --volume "$storage/data:/data" --volume "$storage/thumbnails:/thumbnails" nas-gallery-smoke)
+            --volume "$storage/data:/data" --volume "$storage/thumbnails:/thumbnails" \
+            --volume "$storage/previous-data:/previous-data:ro" nas-gallery-smoke)
           trap 'docker rm -f "$container" >/dev/null' EXIT
           address=$(docker port "$container" 8080/tcp)
           if ! curl --silent --show-error --fail --retry 10 --retry-all-errors --retry-delay 1 \
@@ -51,6 +73,9 @@ jobs:
           test "$(docker exec "$container" stat -c '%u' /data)" = 10001
           test "$(docker exec "$container" stat -c '%u' /thumbnails)" = 10001
           test "$(docker exec "$container" awk '/^Uid:/ {print $2}' /proc/1/status)" = 10001
+          docker exec --user 10001:10001 "$container" python -c \
+            "import sqlite3; assert sqlite3.connect('/data/gallery.sqlite3').execute('SELECT value FROM migration_check').fetchone() == ('committed WAL',)"
+          test ! -e "$storage/previous-data/gallery.sqlite3-shm"
       - name: Publish AMD64 and ARM64 images
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
