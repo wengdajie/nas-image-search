@@ -157,6 +157,7 @@ class Library:
         self.search_cached_at = 0.0
         self.search_index = None
         self.region_index = None
+        self.region_cached_revision = -1
         self.scan_pending = False
         self.scan_issues = []
         self.progress = dict(running=False, status='idle', checked=0, updated=0,
@@ -543,7 +544,7 @@ class Library:
             row = db.execute('SELECT image FROM thumbnails WHERE id=?', (identity,)).fetchone()
             return row[0] if row else None
 
-    def _current_search_index(self):
+    def _current_search_index(self, *, need_regions=False):
         with self.search_lock:
             revision = self.search_revision
             scan_cache_fresh = (self.cached_revision >= 0 and self.progress['running']
@@ -554,22 +555,25 @@ class Library:
                                          WHERE error IS NULL AND search_features IS NOT NULL
                                          ORDER BY path''')
                     self.search_index = SearchIndex(rows)
-                    regions = db.execute('SELECT id, sketch FROM regions WHERE length(sketch) > 0')
-                    self.region_index = RegionIndex(regions)
                 self.cached_revision = revision
                 self.search_cached_at = monotonic()
+            if need_regions and self.region_cached_revision != self.cached_revision:
+                with closing(self.connect()) as db:
+                    regions = db.execute('SELECT id, sketch FROM regions WHERE length(sketch) > 0')
+                    self.region_index = RegionIndex(regions)
+                self.region_cached_revision = self.cached_revision
             return self.search_index, self.region_index
 
-    def search(self, query, limit=60, *, analysis=None, include=None, region_limit=36):
-        index, regions = self._current_search_index()
+    def search(self, query, limit=60, *, analysis=None, include=None):
+        index, regions = self._current_search_index(need_regions=analysis is not None)
         ranked = index.search(query, limit, include)
         if analysis is not None:
             allowed = {asset[1] for asset in index.assets if include(asset)} if include else None
-            ranked = self._verify_regions(analysis, ranked, regions, limit, allowed, region_limit)
+            ranked = self._verify_regions(analysis, ranked, regions, limit, allowed)
         return dict(items=[dict(_asset(*asset), score=score) for asset, score in ranked],
                     folder=self.folder)
 
-    def _verify_regions(self, query, ranked, regions, limit, allowed=None, region_limit=36):
+    def _verify_regions(self, query, ranked, regions, limit, allowed=None):
         if not ranked or not regions.ids:
             return ranked
         if ranked[0][1] == 100 and (len(ranked) < 2 or ranked[1][1] < 100):
@@ -577,10 +581,7 @@ class Library:
         packed, sketch = describe(query)
         if not packed:
             return ranked
-        # Whole-image matches retain the leading global candidates and need fewer local probes.
-        shortlist = ranked[:min(20, region_limit)]
-        candidates = {*regions.candidates(sketch, limit=region_limit, allowed=allowed),
-                      *(asset[1] for asset, _ in shortlist)}
+        candidates = {*regions.candidates(sketch, allowed=allowed), *(asset[1] for asset, _ in ranked[:20])}
         placeholders = ','.join('?' for _ in candidates)
         results = {asset[1]: (asset, score) for asset, score in ranked}
         verified = {}

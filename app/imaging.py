@@ -17,6 +17,8 @@ RASTER_FORMATS = ('JPEG', 'PNG', 'TIFF', 'WEBP', 'GIF', 'BMP', 'ICO')
 SUFFIXES = frozenset({'.jpg', '.jpeg', '.png', '.tif', '.tiff', '.webp', '.gif',
                       '.bmp', '.ico', '.psd', '.psb', '.ai'})
 RENDER_LOCK = threading.Lock()  # Also serializes PDFium calls across threads.
+REFERENCE_RENDER_LOCK = threading.Lock()
+INTERACTIVE_RASTER = frozenset({'.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp'})
 MAX_PSD_BYTES = 256 * 1024**2
 MAX_RASTER_PIXELS = 64_000_000
 
@@ -171,8 +173,14 @@ def thumbnail(stream, filename):
         return _thumbnail(image, ratio)
 
 
-def search_images(stream, filename):
-    with RENDER_LOCK:
+def search_images(stream, filename, *, interactive=False):
+    lock = RENDER_LOCK
+    if interactive and Path(filename).suffix.lower() in INTERACTIVE_RASTER:
+        width, height = image_dimensions(stream, filename)
+        if width and height and width * height <= 12_000_000:
+            # Small reference images can decode while a design file is being scanned.
+            lock = REFERENCE_RENDER_LOCK
+    with lock:
         image, ratio, _ = _decode(stream, filename, ANALYSIS_SIDE)
         prepared = _srgb(image)
         return _thumbnail(prepared, ratio), _bounded(prepared, ratio, ANALYSIS_SIDE)

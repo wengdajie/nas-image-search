@@ -132,6 +132,9 @@ with TemporaryDirectory() as temp:
         cropped = image_search(crop=json.dumps([.12, .1, .7, .85]), format='tif')
         assert cropped.status_code == 200
         assert [item['name'] for item in cropped.get_json()['items']] == ['sample.tif']
+        with patch('app.imaging.RENDER_LOCK') as background_lock:
+            background_lock.__enter__.side_effect = AssertionError('small PNG should use the reference lock')
+            assert image_search().status_code == 200
         assert image_search(folder='missing').get_json()['items'] == []
         assert image_search(folder='..').status_code == 400
         assert image_search(crop='[0,0,0.01,1]').status_code == 400

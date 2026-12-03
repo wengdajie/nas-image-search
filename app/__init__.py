@@ -194,7 +194,7 @@ def create_app(config=None):
             return error(str(exception), 400)
         started = perf_counter()
         try:
-            image, analysis = search_images(image_file.stream, Path(image_file.filename).name)
+            image, analysis = search_images(image_file.stream, Path(image_file.filename).name, interactive=True)
         except Exception as exception:
             app.logger.debug('Reference image failed to render: %s', exception)
             return error(render_error_message(exception), 422)
@@ -207,10 +207,9 @@ def create_app(config=None):
                 if min(analysis.size) < 1:
                     return error('所选区域太小', 400)
                 image = analysis.resize((WIDTH, max(1, round(WIDTH * analysis.height / analysis.width))))
-            if mode == 'similar':
-                response = library.search(image, 30, include=include)
-            else:
-                response = library.search(image, analysis=analysis, include=include, region_limit=12 if crop is None else 36)
+            limit = 30 if mode == 'similar' else 60
+            response = library.search(image, limit, include=include,
+                                      analysis=analysis if mode == 'original' and crop else None)
         except Exception:
             app.logger.exception('Image retrieval failed')
             return error('以图搜图暂时无法使用，请查看服务日志', 503)
