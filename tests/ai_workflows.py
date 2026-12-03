@@ -1,0 +1,81 @@
+from io import BytesIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from time import sleep
+from threading import Event
+from unittest.mock import patch
+from zipfile import ZipFile
+from PIL import Image
+from app import create_app
+from app.ai_provider import ProviderError
+import json
+
+with TemporaryDirectory() as tmp:
+    root=Path(tmp)
+    share=root/'share'; share.mkdir()
+    app=create_app(dict(LIBRARY_ROOT=share,DATA_DIR=root/'data',START_SCANNER=False))
+    client=app.test_client()
+    session=client.post('/api/account/login',json=dict(username='admin',password='adminadmin')).json
+    csrf={'X-NAS-CSRF':session['csrf']}
+    cfg=client.get('/api/admin/ai').json
+    assert client.post('/api/admin/ai',json=dict(node=cfg['node'],folders=cfg['folders'],token='test-only'),headers=csrf).status_code==200
+    seed=json.loads(Path('app/ai_models_seed.json').read_text('utf8'))
+    seed['test-model']=dict(type='draw',maintenance=False,sizes=['1K','2K'],credits=10)
+    def synced():
+        for _ in range(160):
+            state=client.get('/api/ai/workflows').json
+            if not state['model_status']['running']:return state
+            sleep(.02)
+        raise AssertionError('sync still pending')
+    with patch('app.ai_models.fetch_models',return_value=seed):
+        assert client.post('/api/admin/ai/models/sync',headers=csrf).status_code==202
+        updated=synced()
+        assert 'test-model' in updated['draw'] and updated['model_status']['updated']
+    with patch('app.ai_models.fetch_models',side_effect=OSError()):
+        client.post('/api/admin/ai/models/sync',headers=csrf)
+        partial=synced()
+        assert 'test-model' in partial['draw'] and partial['model_status']['error']
+
+    raster=BytesIO()
+    Image.new('RGB',(90,160),'blue').save(raster,'PNG')
+    png=raster.getvalue()
+    def submit(*names):
+        response=client.post('/api/ai/jobs',data={'tool':'lineart','images':[(BytesIO(png),n) for n in names]},headers=csrf)
+        assert response.status_code==202,response.json
+        return response.json['id']
+    def get(id,wait=True):
+        for _ in range(160):
+            row=next(row for row in client.get('/api/ai/jobs').json['jobs'] if row['id']==id)
+            if not wait or row['state'] not in ('running','queued'):return row
+            sleep(.03)
+        raise AssertionError(row)
+    with patch('app.ai_workflows.draw',side_effect=[['one'],ProviderError('one rejected'),['three']]) as draw, \
+         patch('app.ai_workflows.image_result',return_value=(png,'.png')):
+        batch=submit('one.png','two.png','three.png')
+        job=get(batch)
+        assert job['state']=='partial' and job['done']==2 and draw.call_count==3
+        assert [item['state'] for item in job['entries']]==['done','error','done']
+        with client.get(f'/api/ai/jobs/{batch}/archive') as response:
+            assert response.status_code==200
+            with ZipFile(BytesIO(response.data)) as archive:
+                assert len(archive.namelist())==2 and archive.testzip() is None
+        member=app.test_client()
+        member.post('/api/account/register',json=dict(username='worker',password='x'))
+        assert member.get(f'/api/ai/jobs/{batch}/archive').status_code==404
+
+    waiting=Event(); release=Event()
+    def slow(*args):
+        waiting.set()
+        assert release.wait(5)
+        return ['done']
+    with patch('app.ai_workflows.draw',side_effect=slow) as draw,patch('app.ai_workflows.image_result',return_value=(png,'.png')):
+        running=submit('a.png','b.png')
+        assert waiting.wait(4)
+        cancelled=submit('c.png')
+        for job in (cancelled,running):
+            assert client.post(f'/api/ai/jobs/{job}/stop',headers=csrf).status_code==200
+        release.set()
+        assert get(running)['state']=='cancelled' and len(get(running)['artifacts'])==1
+        assert get(cancelled)['state']=='cancelled' and get(cancelled)['artifacts']==[]
+        assert draw.call_count==1
+print('Model synchronization, fallback, per-file isolation, ZIP access, queued cancellation, and stop-after-current passed')

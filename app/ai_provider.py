@@ -77,7 +77,9 @@ MAX_IMAGE = 32 * 1024**2
 
 
 class ProviderError(ValueError):
-    pass
+    def __init__(self,message,*,stop_batch=False):
+        super().__init__(message)
+        self.stop_batch = stop_batch
 
 
 def http_request(url, *, key=None, payload=None, limit=MAX_IMAGE, timeout=45):
@@ -91,10 +93,11 @@ def http_request(url, *, key=None, payload=None, limit=MAX_IMAGE, timeout=45):
         with build_opener(NoRedirect()).open(Request(url, data=body, headers=headers), timeout=timeout) as response:
             data = response.read(limit + 1)
     except HTTPError as error:
-        raise ProviderError(f'接口返回 HTTP {error.code}，请检查权限、额度和接口节点。') from None
+        raise ProviderError(f'接口返回 HTTP {error.code}，请检查权限、额度和接口节点。',
+                            stop_batch=error.code in (401,403,429) or (body is not None and error.code>=500)) from None
     except (URLError, TimeoutError, OSError):
         message = '任务提交结果未确认，请先核对服务商记录。' if body is not None else '接口暂时无法访问。'
-        raise ProviderError(message) from None
+        raise ProviderError(message,stop_batch=body is not None) from None
     if len(data) > limit:
         raise ProviderError('接口响应超过大小限制。')
     return data
@@ -129,7 +132,7 @@ def ask(node, key, model, text, image=None, system=None):
 def draw(node, key, model, prompt, references, ratio, size, transparent):
     image2 = model.startswith('gpt-image-2')
     aspect = RATIOS[ratio] if image2 else ratio
-    if model.endswith('-vip'):
+    if image2 and (model.endswith('-vip') or size!='1K'):
         table = VIP_RATIOS[size]
         aspect = table.get(ratio,table['auto'])
     payload = dict(model=model,prompt=prompt,images=references,replyType='async',aspectRatio=aspect,webHook='-1')
@@ -144,7 +147,7 @@ def draw(node, key, model, prompt, references, ratio, size, transparent):
         raise ProviderError('平台拒绝了绘图任务，请检查模型和额度。')
     result = response.get('data') or response
     if not isinstance(result,dict):
-        raise ProviderError('提交结果未确认，请先核对服务商记录。')
+        raise ProviderError('提交结果未确认，请先核对服务商记录。',stop_batch=True)
     task = result.get('id') or result.get('taskId') or result.get('task_id')
     deadline = time.monotonic() + 720
     while True:
@@ -158,7 +161,7 @@ def draw(node, key, model, prompt, references, ratio, size, transparent):
             if any(sources):
                 return [source for source in sources if isinstance(source,str)]
         if not task or time.monotonic() >= deadline:
-            raise ProviderError('绘图任务尚未确认完成，请核对服务商任务记录。')
+            raise ProviderError('绘图任务尚未确认完成，请核对服务商任务记录。',stop_batch=True)
         time.sleep(4)
         response = api_json(node,key,'/api/result?'+urlencode(dict(id=task)))
         result = response.get('data') or response

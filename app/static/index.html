@@ -77,19 +77,35 @@
     <section id="ai-workspace" hidden aria-labelledby="ai-workspace-title">
       <header class="module-heading"><div><h1 id="ai-workspace-title">AI 工作区</h1>
         <p id="ai-config-state" class="feedback" role="status"></p></div></header>
-      <nav id="ai-tools" class="ai-tool-grid" aria-label="AI 工作流"></nav>
-      <section class="ai-form-card" id="ai-editor" hidden>
-        <h2 id="ai-current-tool"></h2>
-        <form id="ai-submit" class="ai-task-form">
-          <input type="hidden" name="tool">
-          <div id="ai-fields"></div>
-          <button type="submit" class="button primary">提交 AI 任务</button>
-          <p id="ai-task-feedback" class="feedback" role="status"></p>
-        </form>
-      </section>
-      <section class="ai-form-card"><h2>任务与存档</h2>
-        <ul id="ai-jobs" class="ai-job-list"></ul>
-      </section>
+      <div class="ai-layout">
+        <aside class="ai-sidebar">
+          <nav id="ai-tools" class="ai-tool-grid" aria-label="AI 工作流"></nav>
+          <div class="ai-model-state">
+            <p class="feedback" id="ai-model-status" role="status"></p>
+            <button id="ai-model-sync" type="button" class="button secondary" hidden>同步模型</button>
+          </div>
+        </aside>
+        <section class="ai-form-card" id="ai-editor" hidden>
+          <div class="section-top"><h2 id="ai-current-tool"></h2><span id="ai-current-description" class="feedback"></span></div>
+          <form id="ai-submit" class="ai-task-form">
+            <input type="hidden" name="tool">
+            <div id="ai-fields"></div>
+            <div class="ai-submit-row">
+              <button type="submit" class="button primary">提交 AI 任务</button>
+              <p id="ai-task-feedback" class="feedback" role="status"></p>
+            </div>
+          </form>
+        </section>
+        <section class="ai-form-card ai-queue">
+          <div class="section-top"><h2>批量队列</h2><span id="ai-queue-count" class="feedback"></span></div>
+          <div id="ai-job-filters" class="ai-job-filters" role="group" aria-label="筛选任务">
+            <button type="button" value="all" aria-pressed="true">全部</button>
+            <button type="button" value="active" aria-pressed="false">进行中</button>
+            <button type="button" value="error" aria-pressed="false">有失败</button>
+          </div>
+          <ul id="ai-jobs" class="ai-job-list"></ul>
+        </section>
+      </div>
       <details class="ai-form-card"><summary>我的素材库</summary>
         <button type="button" class="button secondary" id="ai-pick">去图库选素材</button>
         <p id="ai-feedback" class="feedback" role="status"></p><ul id="ai-grid" class="grid"></ul>
@@ -252,7 +268,10 @@
         <div id="catalog-editor" class="settings-editor">
           <p id="catalog-feedback" class="feedback" role="status"></p>
           <section class="catalog-section" data-settings-panel="ai" hidden>
-            <h2>AI 接口与存档</h2>
+            <div class="section-top"><h2>AI 接口与存档</h2>
+              <button id="ai-model-sync-settings" class="button secondary" type="button">同步模型目录</button>
+            </div>
+            <p id="ai-settings-model-status" class="feedback" role="status"></p>
             <form id="ai-settings-form" class="ai-task-form">
               <label>GRS AI 接口节点<select name="node"></select></label>
               <label>API Key<input name="token" type="password" autocomplete="new-password" maxlength="4096"></label>

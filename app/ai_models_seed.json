@@ -1,0 +1,255 @@
+{
+  "nano-banana-2.1": {
+    "type": "draw",
+    "sizes": [
+      "1K",
+      "2K",
+      "4K"
+    ],
+    "maintenance": false,
+    "credits": 1200
+  },
+  "gpt-image-2.5": {
+    "type": "draw",
+    "sizes": [
+      "1K"
+    ],
+    "maintenance": false,
+    "credits": 600
+  },
+  "gpt-image-2.5-sunburst": {
+    "type": "draw",
+    "sizes": [
+      "1K",
+      "2K",
+      "4K"
+    ],
+    "maintenance": true,
+    "credits": 2400
+  },
+  "gpt-image-2.5-flare": {
+    "type": "draw",
+    "sizes": [
+      "1K",
+      "2K",
+      "4K"
+    ],
+    "maintenance": true,
+    "credits": 2000
+  },
+  "gpt-image-2": {
+    "type": "draw",
+    "sizes": [
+      "1K"
+    ],
+    "maintenance": false,
+    "credits": 600
+  },
+  "gpt-image-2-vip": {
+    "type": "draw",
+    "sizes": [
+      "1K",
+      "2K",
+      "4K"
+    ],
+    "maintenance": false,
+    "credits": 2000
+  },
+  "nano-banana-pro": {
+    "type": "draw",
+    "sizes": [
+      "1K",
+      "2K",
+      "4K"
+    ],
+    "maintenance": false,
+    "credits": 1800
+  },
+  "nano-banana-2": {
+    "type": "draw",
+    "sizes": [
+      "1K",
+      "2K",
+      "4K"
+    ],
+    "maintenance": false,
+    "credits": 1200
+  },
+  "nano-banana-fast": {
+    "type": "draw",
+    "sizes": [
+      "1K"
+    ],
+    "maintenance": true,
+    "credits": 440
+  },
+  "nano-banana-2-lite": {
+    "type": "draw",
+    "sizes": [
+      "1K"
+    ],
+    "maintenance": true,
+    "credits": 440
+  },
+  "nano-banana-pro-cl": {
+    "type": "draw",
+    "sizes": [
+      "1K"
+    ],
+    "maintenance": false,
+    "credits": 10000
+  },
+  "nano-banana-2-cl": {
+    "type": "draw",
+    "sizes": [
+      "1K"
+    ],
+    "maintenance": false,
+    "credits": 6000
+  },
+  "nano-banana-2-2k-cl": {
+    "type": "draw",
+    "sizes": [
+      "2K"
+    ],
+    "maintenance": false,
+    "credits": 9000
+  },
+  "nano-banana-pro-vip": {
+    "type": "draw",
+    "sizes": [
+      "1K",
+      "2K"
+    ],
+    "maintenance": false,
+    "credits": 10000
+  },
+  "nano-banana-pro-4k-vip": {
+    "type": "draw",
+    "sizes": [
+      "4K"
+    ],
+    "maintenance": false,
+    "credits": 18000
+  },
+  "nano-banana-2-4k-cl": {
+    "type": "draw",
+    "sizes": [
+      "4K"
+    ],
+    "maintenance": false,
+    "credits": 13000
+  },
+  "gpt-6.1-sol": {
+    "type": "chat",
+    "sizes": [
+      "1K"
+    ],
+    "maintenance": false,
+    "credits": null
+  },
+  "gpt-5.6-sol": {
+    "type": "chat",
+    "sizes": [
+      "1K"
+    ],
+    "maintenance": false,
+    "credits": null
+  },
+  "gpt-5.6-terra": {
+    "type": "chat",
+    "sizes": [
+      "1K"
+    ],
+    "maintenance": false,
+    "credits": null
+  },
+  "gpt-6-astra": {
+    "type": "chat",
+    "sizes": [
+      "1K"
+    ],
+    "maintenance": false,
+    "credits": null
+  },
+  "gemini-3.5-flash": {
+    "type": "chat",
+    "sizes": [
+      "1K"
+    ],
+    "maintenance": true,
+    "credits": null
+  },
+  "gemini-3.8-flash": {
+    "type": "chat",
+    "sizes": [
+      "1K"
+    ],
+    "maintenance": true,
+    "credits": null
+  },
+  "gemini-3.7-flash": {
+    "type": "chat",
+    "sizes": [
+      "1K"
+    ],
+    "maintenance": true,
+    "credits": null
+  },
+  "gemini-3.5-flash-lite": {
+    "type": "chat",
+    "sizes": [
+      "1K"
+    ],
+    "maintenance": true,
+    "credits": null
+  },
+  "gemini-3.1-flash-lite": {
+    "type": "chat",
+    "sizes": [
+      "1K"
+    ],
+    "maintenance": true,
+    "credits": null
+  },
+  "gemini-3.1-pro": {
+    "type": "chat",
+    "sizes": [
+      "1K"
+    ],
+    "maintenance": true,
+    "credits": null
+  },
+  "gemini-3-flash": {
+    "type": "chat",
+    "sizes": [
+      "1K"
+    ],
+    "maintenance": true,
+    "credits": null
+  },
+  "gemini-3-pro": {
+    "type": "chat",
+    "sizes": [
+      "1K"
+    ],
+    "maintenance": true,
+    "credits": null
+  },
+  "gemini-2.5-flash": {
+    "type": "chat",
+    "sizes": [
+      "1K"
+    ],
+    "maintenance": true,
+    "credits": null
+  },
+  "gemini-2.5-pro": {
+    "type": "chat",
+    "sizes": [
+      "1K"
+    ],
+    "maintenance": true,
+    "credits": null
+  }
+}

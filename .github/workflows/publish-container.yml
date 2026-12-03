@@ -46,6 +46,7 @@ jobs:
         run: |
           docker buildx build --load --platform linux/amd64 --tag nas-gallery-smoke .
           docker run --rm --interactive --entrypoint python nas-gallery-smoke - < tests/container_smoke.py
+          docker run --rm --interactive --entrypoint python nas-gallery-smoke - < tests/ai_workflows.py
           storage=$(mktemp -d)
           mkdir "$storage/data" "$storage/thumbnails" "$storage/previous-data"
           # Preserve a committed row that exists only in the WAL. The old mount

@@ -11,21 +11,20 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
-from threading import BoundedSemaphore
+from threading import BoundedSemaphore, Lock
 from xml.sax.saxutils import escape
-from zipfile import ZIP_DEFLATED, ZipFile
+from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
 from flask import jsonify, request, send_file, session
 from PIL import Image, ImageOps
 
-from .ai_provider import API_NODES, RATIOS, ask, draw, image_result
+from .ai_models import ModelCatalog
+from .ai_provider import API_NODES, RATIOS, ProviderError, ask, draw, image_result
 from .library import open_scoped_file
 
 PROMPTS = json.loads(Path(__file__).with_name('ai_prompts.json').read_text(encoding='utf8'))
 TOOLS = dict(t2i='文生图专业版',titles='批量图生标题',fission='AI 裂变',alphabet='AI 风格化字母',
              pattern='POD 图案提取',lineart='黑白线条画')
-DRAW_MODELS = ('gpt-image-2','gpt-image-2-vip','nano-banana','nano-banana-pro','nano-banana-2')
-CHAT_MODELS = ('gpt-6.1-sol','gpt-5.5','gemini-3-flash-preview','gemini-3.1-pro-preview')
 FISSION_NAMES = dict(zip(PROMPTS['fission']['modes'],('仅提示词','参考图重绘','替换主体','姿态变化','表情变化','季节变化','情侣套系','多联画')))
 ARCHIVE_TZ = timezone(timedelta(hours=8))
 XL_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
@@ -70,12 +69,12 @@ def reference_image(path, side=1536):
     return 'data:image/png;base64,'+base64.b64encode(memory.getvalue()).decode()
 
 
-def task_options(data):
+def task_options(data,active):
     options = {key:data.get(key,'').strip() for key in ('prompt',*TITLE_FIELDS)}
     if any(len(value)>30000 for value in options.values()):
         raise ValueError('任务输入过长')
     selections = {
-        'draw_model':(DRAW_MODELS,'gpt-image-2'), 'chat_model':(CHAT_MODELS,'gpt-6.1-sol'),
+        'draw_model':(active['draw'],active['draw'][0]), 'chat_model':(active['chat'],active['chat'][0]),
         'ratio':(RATIOS,'1:1'), 'image_size':(('1K','2K','4K'),'1K'),
         'platform':(PROMPTS['title']['platforms'],'TEMU'), 'mode':(FISSION_NAMES,'prompt_only'),
         'extraction':(PROMPTS['pattern'],next(iter(PROMPTS['pattern']))),
@@ -93,14 +92,14 @@ def task_options(data):
     return options
 
 
-def run_tool(tool, form, inputs, ask_model, produce, save_table):
+def run_tool(tool, form, inputs, ask_model, produce, save_table, *, title_rows=None, serial_start=1):
     prompt = form['prompt']
     if tool == 't2i':
         produce('生成',prompt,[reference_image(path) for _,path in inputs])
         yield
         return
     if tool == 'titles':
-        columns = [('文件名','识别关键词','基础标题','优化标题')]
+        columns = title_rows if title_rows is not None else [('文件名','识别关键词','基础标题','优化标题')]
         for name,path in inputs:
             vision = ask_model(PROMPTS['title']['vision'],reference_image(path,1024)).strip('"').replace('。','')
             platform = form['platform']
@@ -127,7 +126,7 @@ def run_tool(tool, form, inputs, ask_model, produce, save_table):
             produce(letter,final,[ref],'1K')
             yield
         return
-    for serial,(name,path) in enumerate(inputs,1):
+    for serial,(name,path) in enumerate(inputs,serial_start):
         ref = reference_image(path)
         stem = re.sub(r'[^\w .-]','_',Path(name).stem)[:75].strip(' .') or '图案'
         stem = f'{serial:02d}-{stem}'
@@ -163,7 +162,11 @@ def bind_ai_workflows(app, library):
     root = root.resolve()
     stages = library.db_path.parent/'ai-staging'
     stages.mkdir(exist_ok=True)
+    catalog = ModelCatalog(library,automatic=app.config['START_SCANNER'])
     slots = BoundedSemaphore(4)
+    archive_slot = BoundedSemaphore(1)
+    queue = {}
+    queue_lock = Lock()
     pool = ThreadPoolExecutor(max_workers=1,thread_name_prefix='gallery-ai')
     with closing(library.connect()) as db, db:
         db.executescript("""
@@ -172,7 +175,16 @@ def bind_ai_workflows(app, library):
             state TEXT NOT NULL, done INTEGER NOT NULL, total INTEGER NOT NULL, artifacts TEXT NOT NULL,
             problem TEXT NOT NULL, created INTEGER NOT NULL);
           CREATE INDEX IF NOT EXISTS ai_jobs_owner ON ai_jobs(user,created DESC);
+          CREATE TABLE IF NOT EXISTS ai_job_entries (
+            job TEXT REFERENCES ai_jobs(id) ON DELETE CASCADE, position INTEGER NOT NULL, label TEXT NOT NULL,
+            state TEXT NOT NULL, done INTEGER NOT NULL, total INTEGER NOT NULL, error TEXT NOT NULL,
+            PRIMARY KEY(job,position)
+          );
         """)
+        db.execute('BEGIN IMMEDIATE')
+        if 'stop_requested' not in {row['name'] for row in db.execute('PRAGMA table_info(ai_jobs)')}:
+            db.execute('ALTER TABLE ai_jobs ADD COLUMN stop_requested INTEGER NOT NULL DEFAULT 0')
+        db.execute("UPDATE ai_job_entries SET state='skipped',error='容器曾重启' WHERE state IN ('queued','running')")
         db.execute('INSERT OR IGNORE INTO ai_settings VALUES (1,?,?,?)',('',API_NODES[0],json.dumps(TOOLS)))
         db.execute("UPDATE ai_jobs SET state='error',problem='容器曾重启。已存档的文件可继续下载。' WHERE state IN ('queued','running')")
 
@@ -198,10 +210,26 @@ def bind_ai_workflows(app, library):
             db.execute('UPDATE ai_jobs SET state=?,done=?,artifacts=?,problem=? WHERE id=?',
                        (state,done,json.dumps(outputs,ensure_ascii=False),problem,job))
 
-    def run(job,tool,form,inputs,staging,cfg,directory):
+    class BatchStopped(Exception):
+        pass
+
+    def entry(job,position,state,done,error=''):
+        with closing(library.connect()) as db, db:
+            db.execute('UPDATE ai_job_entries SET state=?,done=?,error=? WHERE job=? AND position=?',
+                       (state,done,error,job,position))
+
+    def run(job,tool,form,units,staging,cfg,directory,models):
         outputs = []
         done = 0
+        failures = 0
         node,key = cfg['node'],cfg['token']
+        title_rows = [('文件名','识别关键词','基础标题','优化标题')]
+
+        def pending():
+            with closing(library.connect()) as db:
+                stopped = db.execute('SELECT stop_requested FROM ai_jobs WHERE id=?',(job,)).fetchone()
+            if stopped[0]:
+                raise BatchStopped()
 
         def archive(name,payload):
             path = directory/name
@@ -220,36 +248,83 @@ def bind_ai_workflows(app, library):
             update(job,'running',done,outputs)
 
         def produce(stem,prompt,refs,force_size=None):
-            sources = draw(node,key,form['draw_model'],prompt,refs,form['ratio'],
-                           force_size or form['image_size'],form['transparent'])
+            pending()
+            model = form['draw_model']
+            supported = models[model].get('sizes') or ['1K']
+            size = force_size or form['image_size']
+            if size not in supported:
+                size = supported[0]
+            sources = draw(node,key,model,prompt,refs,form['ratio'],size,form['transparent'])
             for index,source in enumerate(sources,1):
                 data,suffix = image_result(source)
                 archive(f'{stem}-{job[:10]}-{index:02d}{suffix}',data)
 
         def ask_model(text,ref=None,system=None):
+            pending()
             return ask(node,key,form['chat_model'],text,ref,system)
 
+        position,completed = None,0
         try:
+            pending()
             update(job,'running',0,outputs)
-            for _ in run_tool(tool,form,inputs,ask_model,produce,lambda payload:archive(f'商品标题-{job[:10]}.xlsx',payload)):
-                done += 1
-                update(job,'running',done,outputs)
-            update(job,'done',done,outputs)
+            if tool=='alphabet' and not form['prompt']:
+                ref = reference_image(units[0][1][0][1])
+                form = dict(form,prompt=ask_model(PROMPTS['alphabet']['analysis'],ref))
+            for position,(_,inputs,letters,_) in enumerate(units):
+                pending()
+                completed = 0
+                entry(job,position,'running',0)
+                try:
+                    scoped = dict(form,letters=letters) if tool=='alphabet' else form
+                    for _ in run_tool(tool,scoped,inputs,ask_model,produce,
+                                      lambda payload:archive(f'商品标题-{job[:10]}.xlsx',payload),
+                                      title_rows=title_rows,serial_start=position+1):
+                        done += 1
+                        completed += 1
+                        entry(job,position,'running',completed)
+                        update(job,'running',done,outputs)
+                    entry(job,position,'done',completed)
+                except (OSError,ValueError) as error:
+                    reason = str(error) if isinstance(error,ValueError) else '存档读写失败'
+                    entry(job,position,'error',completed,reason)
+                    failures += 1
+                    if isinstance(error,ProviderError) and error.stop_batch:
+                        raise
+            update(job,'partial' if failures and done else 'error' if failures else 'done',done,outputs,
+                   f'{failures} 个输入项失败，详情见逐项状态。' if failures else '')
+        except BatchStopped:
+            if position is not None:
+                with closing(library.connect()) as db, db:
+                    db.execute("UPDATE ai_job_entries SET state='skipped',error='已停止' WHERE job=? AND state='running'",(job,))
+            update(job,'cancelled',done,outputs,'已完成的文件已存档。')
         except (ValueError,OSError) as error:
             problem = str(error) if isinstance(error,ValueError) else '存档读写失败，请检查目录权限或剩余空间。'
-            update(job,'error',done,outputs,problem)
+            update(job,'partial' if outputs else 'error',done,outputs,problem)
         except Exception:
             app.logger.exception('AI workflow failure')
-            update(job,'error',done,outputs,'任务中断，请查看容器日志。')
+            update(job,'partial' if outputs else 'error',done,outputs,'任务中断，请查看容器日志。')
         finally:
-            shutil.rmtree(staging,ignore_errors=True)
-            slots.release()
+            try:
+                with closing(library.connect()) as db, db:
+                    db.execute("UPDATE ai_job_entries SET state='skipped',error=CASE WHEN error='' THEN '未执行' ELSE error END "
+                               "WHERE job=? AND state IN ('queued','running')",(job,))
+            finally:
+                shutil.rmtree(staging,ignore_errors=True)
+                slots.release()
 
     @app.get('/api/ai/workflows')
     def workflows():
-        return jsonify(tools=TOOLS,draw=DRAW_MODELS,chat=CHAT_MODELS,ratios=list(RATIOS),configured=bool(config()['token']),
+        active,models,state = catalog.describe()
+        return jsonify(tools=TOOLS,draw=active['draw'],chat=active['chat'],ratios=list(RATIOS),
+                       model_status=state,model_metadata={name:models[name] for names in active.values() for name in names},
+                       configured=bool(config()['token']),
                        presets=PROMPTS['t2i'],fission=FISSION_NAMES,patterns={key:d['label'] for key,d in PROMPTS['pattern'].items()},
                        platforms=list(PROMPTS['title']['platforms']))
+
+    @app.post('/api/admin/ai/models/sync')
+    def ai_model_sync():
+        catalog.refresh()
+        return jsonify(catalog.describe()[2]),202
 
     @app.route('/api/admin/ai',methods=['GET','POST'])
     def ai_settings():
@@ -279,14 +354,19 @@ def bind_ai_workflows(app, library):
                            (token.strip() if token is not None else None,data['node'],json.dumps(paths)))
         cfg = config()
         return jsonify(node=cfg['node'],nodes=API_NODES,configured=bool(cfg['token']),folders=json.loads(cfg['folders']),
-                       archive=app.config.get('AI_ARCHIVE_SOURCE_ID') or 'data/ai-archives')
+                       archive=app.config.get('AI_ARCHIVE_SOURCE_ID') or 'data/ai-archives',model_status=catalog.describe()[2])
 
     @app.route('/api/ai/jobs',methods=['GET','POST'])
     def ai_jobs():
         user = session['user']
         if request.method == 'GET':
             with closing(library.connect()) as db:
-                rows = [dict(row) for row in db.execute('SELECT * FROM ai_jobs WHERE user=? ORDER BY created DESC LIMIT 50',(user,))]
+                db.execute('BEGIN')
+                rows = [dict(row,entries=[]) for row in db.execute('SELECT * FROM ai_jobs WHERE user=? ORDER BY created DESC LIMIT 50',(user,))]
+                index = {row['id']:row for row in rows}
+                for item in db.execute('SELECT * FROM ai_job_entries WHERE job IN '
+                                       '(SELECT id FROM ai_jobs WHERE user=? ORDER BY created DESC LIMIT 50) ORDER BY position',(user,)):
+                    index[item['job']]['entries'].append(dict(item))
             for row in rows:
                 row['artifacts'] = [dict(name=Path(path).name,url=f"/api/ai/jobs/{row['id']}/{i}")
                                     for i,path in enumerate(json.loads(row['artifacts']))]
@@ -298,10 +378,12 @@ def bind_ai_workflows(app, library):
         if not cfg['token']:
             return jsonify(error='请管理员先在管理设置配置 AI API Key'),409
         uploads = [file for file in request.files.getlist('images') if file.filename]
-        if len(uploads)>12 or (tool=='alphabet' and len(uploads)!=1) or (tool!='t2i' and not uploads):
-            return jsonify(error='请提供所需的参考图，每批最多 12 张，字母工具使用 1 张'),400
+        limit = 8 if tool=='t2i' else 1 if tool=='alphabet' else 24
+        if len(uploads)>limit or (tool!='t2i' and not uploads):
+            return jsonify(error=f'请提供所需的参考图。此功能每批最多 {limit} 张。'),400
         try:
-            form = task_options(request.form)
+            active,models,_ = catalog.describe()
+            form = task_options(request.form,active)
             if (tool=='t2i' and not form['prompt']) or (tool=='alphabet' and not form['letters']):
                 raise ValueError('请填写提示词或字母')
             total = (1 if tool=='t2i' else len(form['letters']) if tool=='alphabet' else
@@ -328,9 +410,21 @@ def bind_ai_workflows(app, library):
                 target = Path(staging)/str(index)
                 upload.save(target)
                 inputs.append((Path(upload.filename).name,target))
+            units = ([('文生图',inputs,[],1)] if tool=='t2i' else
+                     [(letter,inputs,[letter],1) for letter in form['letters']] if tool=='alphabet' else
+                     [(item[0],[item],[],form['count'] if tool=='fission' else 1) for item in inputs])
             with closing(library.connect()) as db, db:
-                db.execute("INSERT INTO ai_jobs VALUES (?,?,?,'queued',0,?,'[]','',unixepoch())",(job,user,tool,total))
-            pool.submit(run,job,tool,form,inputs,staging,dict(cfg),directory)
+                db.execute("INSERT INTO ai_jobs(id,user,tool,state,done,total,artifacts,problem,created) "
+                           "VALUES (?,?,?,'queued',0,?,'[]','',unixepoch())",(job,user,tool,total))
+                db.executemany("INSERT INTO ai_job_entries VALUES (?,?,?,'queued',0,?,'')",
+                               ((job,i,unit[0],unit[3]) for i,unit in enumerate(units)))
+            future = pool.submit(run,job,tool,form,units,staging,dict(cfg),directory,models)
+            with queue_lock:
+                queue[job] = (future,staging)
+            def forget(_):
+                with queue_lock:
+                    queue.pop(job,None)
+            future.add_done_callback(forget)
         except Exception:
             slots.release()
             if staging:
@@ -338,6 +432,59 @@ def bind_ai_workflows(app, library):
             app.logger.exception('Unable to queue AI workflow')
             return jsonify(error='任务未成功加入队列'),503
         return jsonify(id=job),202
+
+    @app.post('/api/ai/jobs/<identity>/stop')
+    def ai_stop(identity):
+        with closing(library.connect()) as db, db:
+            changed = db.execute("UPDATE ai_jobs SET stop_requested=1 WHERE id=? AND user=? AND state IN ('queued','running')",
+                                 (identity,session['user'])).rowcount
+        if not changed:
+            return jsonify(error='任务已结束或不存在'),404
+        with queue_lock:
+            item = queue.get(identity)
+        if item and item[0].cancel():
+            try:
+                update(identity,'cancelled',0,[])
+                with closing(library.connect()) as db, db:
+                    db.execute("UPDATE ai_job_entries SET state='skipped',error='已取消' WHERE job=?",(identity,))
+            finally:
+                shutil.rmtree(item[1],ignore_errors=True)
+                slots.release()
+        return jsonify(ok=True)
+
+    @app.get('/api/ai/jobs/<identity>/archive')
+    def ai_archive(identity):
+        with closing(library.connect()) as db:
+            row = db.execute('SELECT artifacts FROM ai_jobs WHERE id=? AND user=?',(identity,session['user'])).fetchone()
+        paths = json.loads(row[0]) if row else []
+        if not paths:
+            return jsonify(error='此批次暂无可下载的文件'),404
+        if not archive_slot.acquire(blocking=False):
+            return jsonify(error='正在准备另一个下载，请稍后再试'),429
+        archive = None
+        try:
+            archive = tempfile.TemporaryFile(dir=stages)
+            count = 0
+            with ZipFile(archive,'w',ZIP_STORED) as zipfile:
+                for path in paths:
+                    try:
+                        file = open_scoped_file(root,path)
+                    except OSError:
+                        continue
+                    with file, zipfile.open(Path(path).name,'w') as target:
+                        shutil.copyfileobj(file,target,1024*1024)
+                    count += 1
+            if not count:
+                archive.close()
+                return jsonify(error='存档文件已移走或无法读取'),404
+            archive.seek(0)
+            return send_file(archive,mimetype='application/zip',download_name=f'AI-{identity[:10]}.zip',as_attachment=True)
+        except OSError:
+            if archive:
+                archive.close()
+            return jsonify(error='批量下载暂时无法准备'),503
+        finally:
+            archive_slot.release()
 
     @app.get('/api/ai/jobs/<identity>/<int:index>')
     def ai_artifact(identity,index):
