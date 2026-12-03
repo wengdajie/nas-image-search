@@ -175,6 +175,9 @@ def bind_ai_workflows(app, library):
             state TEXT NOT NULL, done INTEGER NOT NULL, total INTEGER NOT NULL, artifacts TEXT NOT NULL,
             problem TEXT NOT NULL, created INTEGER NOT NULL);
           CREATE INDEX IF NOT EXISTS ai_jobs_owner ON ai_jobs(user,created DESC);
+          CREATE TABLE IF NOT EXISTS ai_job_stop (
+            job TEXT PRIMARY KEY REFERENCES ai_jobs(id) ON DELETE CASCADE
+          );
           CREATE TABLE IF NOT EXISTS ai_job_entries (
             job TEXT REFERENCES ai_jobs(id) ON DELETE CASCADE, position INTEGER NOT NULL, label TEXT NOT NULL,
             state TEXT NOT NULL, done INTEGER NOT NULL, total INTEGER NOT NULL, error TEXT NOT NULL,
@@ -182,8 +185,6 @@ def bind_ai_workflows(app, library):
           );
         """)
         db.execute('BEGIN IMMEDIATE')
-        if 'stop_requested' not in {row['name'] for row in db.execute('PRAGMA table_info(ai_jobs)')}:
-            db.execute('ALTER TABLE ai_jobs ADD COLUMN stop_requested INTEGER NOT NULL DEFAULT 0')
         db.execute("UPDATE ai_job_entries SET state='skipped',error='容器曾重启' WHERE state IN ('queued','running')")
         db.execute('INSERT OR IGNORE INTO ai_settings VALUES (1,?,?,?)',('',API_NODES[0],json.dumps(TOOLS)))
         db.execute("UPDATE ai_jobs SET state='error',problem='容器曾重启。已存档的文件可继续下载。' WHERE state IN ('queued','running')")
@@ -227,8 +228,8 @@ def bind_ai_workflows(app, library):
 
         def pending():
             with closing(library.connect()) as db:
-                stopped = db.execute('SELECT stop_requested FROM ai_jobs WHERE id=?',(job,)).fetchone()
-            if stopped[0]:
+                stopped = db.execute('SELECT 1 FROM ai_job_stop WHERE job=?',(job,)).fetchone()
+            if stopped:
                 raise BatchStopped()
 
         def archive(name,payload):
@@ -362,7 +363,9 @@ def bind_ai_workflows(app, library):
         if request.method == 'GET':
             with closing(library.connect()) as db:
                 db.execute('BEGIN')
-                rows = [dict(row,entries=[]) for row in db.execute('SELECT * FROM ai_jobs WHERE user=? ORDER BY created DESC LIMIT 50',(user,))]
+                rows = [dict(row,entries=[]) for row in db.execute(
+                    'SELECT j.*,EXISTS (SELECT 1 FROM ai_job_stop WHERE job=j.id) AS stop_requested '
+                    'FROM ai_jobs j WHERE user=? ORDER BY created DESC LIMIT 50',(user,))]
                 index = {row['id']:row for row in rows}
                 for item in db.execute('SELECT * FROM ai_job_entries WHERE job IN '
                                        '(SELECT id FROM ai_jobs WHERE user=? ORDER BY created DESC LIMIT 50) ORDER BY position',(user,)):
@@ -436,10 +439,12 @@ def bind_ai_workflows(app, library):
     @app.post('/api/ai/jobs/<identity>/stop')
     def ai_stop(identity):
         with closing(library.connect()) as db, db:
-            changed = db.execute("UPDATE ai_jobs SET stop_requested=1 WHERE id=? AND user=? AND state IN ('queued','running')",
-                                 (identity,session['user'])).rowcount
-        if not changed:
-            return jsonify(error='任务已结束或不存在'),404
+            db.execute('BEGIN IMMEDIATE')
+            active = db.execute("SELECT 1 FROM ai_jobs WHERE id=? AND user=? AND state IN ('queued','running')",
+                                (identity,session['user'])).fetchone()
+            if not active:
+                return jsonify(error='任务已结束或不存在'),404
+            db.execute('INSERT OR IGNORE INTO ai_job_stop VALUES (?)',(identity,))
         with queue_lock:
             item = queue.get(identity)
         if item and item[0].cancel():
