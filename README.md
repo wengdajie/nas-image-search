@@ -4,7 +4,7 @@
 
 ## 低配置 NAS 与多颜色样机
 
-默认给图库容器分配最多一个 CPU 核、768 MiB 内存，禁用额外的容器交换空间。扫描默认使用一个转换线程。可在项目的 `.env` 设置 `NAS_GALLERY_CPUS`、`NAS_GALLERY_MEMORY`、`NAS_SCAN_WORKERS`（1 或 2），重新创建图库容器后生效。已有自定义 Compose 的项目需要同步服务中的资源配置。单次解码预算默认 256 MiB，可用 `NAS_GALLERY_DECODE_MB` 调整。超出预算的 Photoshop 素材优先使用嵌入预览，缺少可用预览的超大文件会记入扫描问题。
+默认给图库容器分配最多一个 CPU 核、768 MiB 内存，禁用额外的容器交换空间。扫描默认使用一个转换线程。可在项目的 `.env` 设置 `NAS_GALLERY_CPUSET`（群晖部署默认绑定 CPU 0；普通 Compose 使用 `NAS_GALLERY_CPUS`）、`NAS_GALLERY_MEMORY`、`NAS_SCAN_WORKERS`（1 或 2），重新创建图库容器后生效。已有自定义 Compose 的项目需要同步服务中的资源配置。单次解码预算默认 256 MiB，可用 `NAS_GALLERY_DECODE_MB` 调整。超出预算的 Photoshop 素材优先使用嵌入预览，缺少可用预览的超大文件会记入扫描问题。
 
 在管理设置的「样机模板」填写产品组，每个颜色各添加一套底图和蒙版。图库的「样机预览」选择产品组后会同时显示该组各色效果。已有样机可通过「编辑」加入产品组。详情模板的原尺寸转换结果自动保存在 `data/detail-previews`，根据源文件状态更新，缓存预算为 512 MiB。
 
