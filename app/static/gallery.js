@@ -6,7 +6,7 @@ const state = {
   folder: null, folderLabel: null, page: 1, mode: "gallery", revision: 0, statusRequest: 0,
   signature: "", scanMessage: "", startingScan: false, running: false, connected: false,
   image: null, crop: null, match: "original", searchRequest: null, view: "home", referenceUrl: null,
-  galleryFilters: {}, assetPreview: 0, lastGalleryLoad: 0, paint: 0, webPreview: null
+  galleryFilters: {}, galleryRequest: null, assetPreview: 0, lastGalleryLoad: 0, paint: 0, webPreview: null
 };
 
 async function api(url, options) {
@@ -232,13 +232,17 @@ async function showGallery(page = 1) {
   byId("gallery-display").hidden = false;
   state.searchRequest?.abort();
   state.mode = "gallery";
+  state.galleryRequest?.abort();
+  const controller = new AbortController();
+  state.galleryRequest = controller;
   const revision = ++state.revision;
   state.lastGalleryLoad = performance.now();
   try {
     const query = new URLSearchParams({...state.galleryFilters, page, order: byId("gallery-order").value,
       page_size: byId("gallery-page-size").value});
-    const payload = await api("/api/gallery?" + query);
-    if (revision !== state.revision || payload.folder !== state.folder) return;
+    const payload = await api("/api/gallery?" + query, { signal: controller.signal });
+    if (revision !== state.revision || (state.folder !== null && payload.folder !== state.folder)) return;
+    state.folder = payload.folder;
     if (page > payload.pages) {
       await showGallery(payload.pages);
       return;
@@ -246,10 +250,12 @@ async function showGallery(page = 1) {
     state.page = page;
     render(payload, false);
   } catch (error) {
-    if (revision === state.revision) {
+    if (revision === state.revision && error.name !== "AbortError") {
       label("results-summary", error.message);
       results.setAttribute("aria-busy", "false");
     }
+  } finally {
+    if (state.galleryRequest === controller) state.galleryRequest = null;
   }
 }
 
@@ -274,16 +280,16 @@ function scanControls() {
 }
 
 function applyStatus(value) {
-  const changedFolder = value.folder !== state.folder || value.folder_label !== state.folderLabel;
-  const signature = [value.folder, value.status, value.updated, value.indexed, value.finished_at].join("|");
+  const changedFolder = state.folder !== null && value.folder !== state.folder;
+  const signature = [value.folder, value.status, value.indexed, value.finished_at].join("|");
+  state.folder = value.folder;
+  state.folderLabel = value.folder_label;
+  label("scope", value.folder_label);
   if (changedFolder) {
-    state.folder = value.folder;
-    state.folderLabel = value.folder_label;
     state.mode = "gallery";
     state.page = 1;
     state.revision++;
-    label("scope", value.folder_label);
-    byId("scope").title = "路径由 Docker 项目配置管理";
+    state.galleryRequest?.abort();
     byId("grid").replaceChildren();
     byId("pager").hidden = true;
     byId("empty").hidden = true;
@@ -300,7 +306,9 @@ function applyStatus(value) {
     partial: "扫描部分完成", failed: "扫描失败" };
   byId("index-state").dataset.state = value.status;
   label("index-state", labels[value.status]);
-  const statusText = value.running ? "已检查 " + value.checked + " 项" :
+  const scanText = {prepare:"正在准备索引", finalize:"正在整理索引与缩略图"};
+  const statusText = value.running ? (scanText[value.phase] || "已检查 " + value.checked + " 项") +
+    " · 已索引 " + value.indexed + " 项" + (value.phase === "index" && value.rate ? " · " + value.rate + " 项/秒" : "") :
     "已索引 " + value.indexed + " 个素材" +
     (value.finished_at && value.status !== "failed" ? " · " +
        new Date(value.finished_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) + " 更新" : "");
@@ -314,7 +322,8 @@ function applyStatus(value) {
   }
   state.scanMessage = value.message;
   if (state.view !== "gallery" || signature === state.signature) return;
-  if (!changedFolder && state.running && performance.now() - state.lastGalleryLoad < 8000) return;
+  if (!changedFolder && (state.galleryRequest ||
+      (state.running && (state.page !== 1 || performance.now() - state.lastGalleryLoad < 30000)))) return;
   state.signature = signature;
   showGallery(state.page);
 }
@@ -459,6 +468,7 @@ function openView(view) {
   state.paint++;
   byId("file-workspace").hidden = view !== "files";
   state.searchRequest?.abort();
+  state.galleryRequest?.abort();
   state.revision++;
   if (view === "home") { loadMarket(); return; }
   if (view === "ai") { loadAiWorkflows(); loadAiAssets(); return; }
@@ -642,7 +652,7 @@ function schedulePoll(delay) {
   pollTimer = setTimeout(async () => {
     await poll();
     schedulePoll();
-  }, delay ?? (document.hidden ? 25000 : state.running || !state.connected ? 2000 : 12000));
+  }, delay ?? (document.hidden ? 25000 : !state.connected ? 2500 : state.running ? 5000 : 12000));
 }
 
 document.addEventListener("visibilitychange", () => schedulePoll(document.hidden ? 25000 : 0));

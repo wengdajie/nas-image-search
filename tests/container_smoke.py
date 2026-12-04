@@ -13,9 +13,11 @@ from zipfile import ZipFile
 from unittest.mock import patch
 
 from PIL import Image, ImageDraw, ImageOps
+from psd_tools import PSDImage
 
 from app import create_app
 from app.geometry import Verifier, describe
+from app.imaging import _merged_rgb
 from app.pinterest_public import parse_trends
 
 
@@ -26,6 +28,12 @@ with TemporaryDirectory() as temp:
     folder.mkdir(parents=True)
     image = Image.new('RGB', (200, 100), 'white')
     ImageDraw.Draw(image).rectangle((25, 10, 140, 85), fill='navy')
+    merged_psd = BytesIO()
+    PSDImage.frompil(image).save(merged_psd)
+    encoded = merged_psd.getvalue()
+    preview, ratio = _merged_rgb(BytesIO(encoded), len(encoded))
+    assert preview.tobytes() == image.tobytes() and ratio == 0.5
+    assert _merged_rgb(BytesIO(encoded), 28) is None
     image.save(folder / 'sample.tif')
     Image.new('RGB', image.size, 'tomato').save(folder / 'distractor.png')
     image.save(folder / 'ignored.pdf')
@@ -149,11 +157,7 @@ with TemporaryDirectory() as temp:
         assert client.post('/api/scan', json={'folder': '.'}, headers={'X-NAS-CSRF': csrf}).status_code == 400
         assert client.get('/api/status').get_json()['folder'] == 'test'
 
-        def denied(root, *, onerror):
-            onerror(PermissionError(13, 'permission denied', str(root)))
-            return iter(())
-
-        with patch('app.library.os.walk', denied):
+        with patch('app.library.os.scandir', side_effect=PermissionError(13, 'permission denied')):
             app.extensions['library']._run_scan(False)
         status = client.get('/api/status').get_json()
         assert status['status'] == 'partial' and status['scan_failures'] == 1

@@ -8,6 +8,7 @@ import math
 import os
 import sqlite3
 import stat
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
@@ -23,7 +24,9 @@ from .matching import SearchIndex, signatures
 
 
 LOG = logging.getLogger(__name__)
-BATCH = 128
+BATCH = 64
+SCAN_WORKERS = 2
+SEARCH_REFRESH_SECONDS = 180
 
 SCHEMA = '''
 CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -55,6 +58,46 @@ CREATE TABLE IF NOT EXISTS embeddings (
 );
 CREATE INDEX IF NOT EXISTS assets_gallery ON assets(path COLLATE NOCASE) WHERE error IS NULL;
 '''
+
+CATALOG_SCHEMA = """
+CREATE TABLE IF NOT EXISTS asset_catalog (
+    path TEXT PRIMARY KEY, id TEXT NOT NULL, format TEXT NOT NULL, mtime INTEGER NOT NULL,
+    ctime INTEGER NOT NULL, size INTEGER NOT NULL, error TEXT, width INTEGER, height INTEGER,
+    added_at INTEGER, missing_features INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS gallery_chronology ON asset_catalog(COALESCE(added_at,mtime) DESC,mtime DESC,path)
+    WHERE error IS NULL;
+CREATE INDEX IF NOT EXISTS gallery_name ON asset_catalog(path COLLATE NOCASE) WHERE error IS NULL;
+CREATE INDEX IF NOT EXISTS gallery_dimensions ON asset_catalog(width,height) WHERE error IS NULL;
+CREATE INDEX IF NOT EXISTS gallery_format ON asset_catalog(format) WHERE error IS NULL;
+CREATE INDEX IF NOT EXISTS gallery_missing_features ON asset_catalog(id) WHERE error IS NULL AND missing_features=1;
+CREATE TABLE IF NOT EXISTS asset_counts (
+    id INTEGER PRIMARY KEY CHECK(id=1), indexed INTEGER NOT NULL, failed INTEGER NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS assets_catalog_insert AFTER INSERT ON assets BEGIN
+    -- A previous application build may use REPLACE without recursive triggers.
+    UPDATE asset_counts SET
+        indexed=indexed-COALESCE((SELECT error IS NULL FROM asset_catalog WHERE path=NEW.path),0),
+        failed=failed-COALESCE((SELECT error IS NOT NULL FROM asset_catalog WHERE path=NEW.path),0)
+    WHERE id=1 AND EXISTS(SELECT 1 FROM asset_catalog WHERE path=NEW.path);
+    INSERT OR REPLACE INTO asset_catalog VALUES (NEW.path,NEW.id,NEW.format,NEW.mtime,NEW.ctime,NEW.size,
+        NEW.error,NEW.width,NEW.height,NEW.added_at,NEW.search_features IS NULL);
+    UPDATE asset_counts SET indexed=indexed+(NEW.error IS NULL), failed=failed+(NEW.error IS NOT NULL) WHERE id=1;
+END;
+CREATE TRIGGER IF NOT EXISTS assets_catalog_delete AFTER DELETE ON assets BEGIN
+    DELETE FROM asset_catalog WHERE path=OLD.path;
+    UPDATE asset_counts SET indexed=indexed-(OLD.error IS NULL), failed=failed-(OLD.error IS NOT NULL) WHERE id=1;
+END;
+CREATE TRIGGER IF NOT EXISTS assets_catalog_update AFTER UPDATE ON assets BEGIN
+    UPDATE asset_catalog SET path=NEW.path,id=NEW.id,format=NEW.format,mtime=NEW.mtime,ctime=NEW.ctime,
+        size=NEW.size,error=NEW.error,width=NEW.width,height=NEW.height,added_at=NEW.added_at,
+        missing_features=(NEW.search_features IS NULL) WHERE path=OLD.path;
+    UPDATE asset_counts SET indexed=indexed+(NEW.error IS NULL)-(OLD.error IS NULL),
+                            failed=failed+(NEW.error IS NOT NULL)-(OLD.error IS NOT NULL)
+        WHERE id=1 AND (OLD.error IS NULL)!=(NEW.error IS NULL);
+END;
+"""
+
 
 UPSERT = '''
 INSERT OR REPLACE INTO assets(path, id, format, mtime, ctime, size, search_features, error, width, height, added_at)
@@ -156,12 +199,15 @@ class Library:
         self.cached_revision = -1
         self.search_cached_at = 0.0
         self.search_refresh = Event()
+        self.search_background = False
         self.search_index = None
         self.region_index = None
         self.region_cached_revision = -1
         self.scan_pending = False
+        self.scan_completed_at = 0.0
         self.scan_issues = []
         self.progress = dict(running=False, status='idle', checked=0, updated=0,
+                             indexed=0, failed=0, phase='idle', pending=0, rate=None, started_at=None,
                              removed=0, finished_at=None, message='', scan_failures=0)
         scope_id = hashlib.sha256(os.fsencode(str(self.source) + '\n' + source_id)).hexdigest()
         with closing(self.connect()) as db:
@@ -173,8 +219,17 @@ class Library:
             for column in ('width', 'height', 'added_at'):
                 if column not in columns:
                     db.execute(f'ALTER TABLE assets ADD COLUMN {column} INTEGER')
-            db.execute('CREATE INDEX IF NOT EXISTS assets_dimensions ON assets(width, height) WHERE error IS NULL')
-            db.execute('CREATE INDEX IF NOT EXISTS assets_added ON assets(added_at DESC) WHERE error IS NULL')
+            db.executescript(CATALOG_SCHEMA)
+            with db:
+                db.execute('BEGIN IMMEDIATE')
+                counts = db.execute('SELECT indexed, failed FROM asset_counts WHERE id=1').fetchone()
+                if counts is None:
+                    # Read the legacy wide table once. Subsequent listings and scans read only metadata.
+                    db.execute("""INSERT INTO asset_catalog
+                                  SELECT path,id,format,mtime,ctime,size,error,width,height,added_at,search_features IS NULL
+                                  FROM assets NOT INDEXED""")
+                    db.execute("""INSERT INTO asset_counts
+                                  SELECT 1,COUNT(*)-COUNT(error),COUNT(error) FROM asset_catalog""")
             settings = dict(db.execute('SELECT name, value FROM settings'))
             if settings.get('source') != scope_id or settings.get('folder') != self.folder:
                 with db:
@@ -182,11 +237,19 @@ class Library:
                     db.execute('DELETE FROM settings')
                     db.executemany('INSERT INTO settings VALUES (?, ?)',
                                    [('source', scope_id), ('folder', self.folder)])
+            self._publish_counts(db)
+
+    def _publish_counts(self, db, **progress):
+        counts = db.execute('SELECT indexed, failed FROM asset_counts WHERE id=1').fetchone()
+        with self.lock:
+            self.progress.update(indexed=counts['indexed'], failed=counts['failed'], **progress)
 
     def connect(self):
         db = sqlite3.connect(self.db_path, timeout=15)
         db.row_factory = sqlite3.Row
         db.execute('PRAGMA foreign_keys=ON')
+        # REPLACE deletes the old row before inserting its new version.
+        db.execute('PRAGMA recursive_triggers=ON')
         return db
 
     @staticmethod
@@ -210,6 +273,7 @@ class Library:
         return open_scoped_file(self.source, relative)
 
     def start(self):
+        self.search_background = True
         Thread(target=self._search_worker, daemon=True, name='search-cache').start()
         self.search_refresh.set()
         self.scan()
@@ -221,14 +285,16 @@ class Library:
             self.search_refresh.wait()
             self.search_refresh.clear()
             try:
-                self._current_search_index()
+                self._current_search_index(throttle=True)
             except Exception:
                 LOG.exception('Failed to refresh the image search cache')
-            sleep(8)
 
     def _periodic(self):
         while True:
             sleep(self.interval)
+            remaining = self.interval - (monotonic() - self.scan_completed_at)
+            if remaining > 0:
+                sleep(remaining)
             self.scan()
 
     def scan(self, *, manual=False, queue=False):
@@ -242,18 +308,22 @@ class Library:
 
     def _launch_scan(self, manual):
         self.scan_issues.clear()
-        self.progress.update(running=True, status='scanning', checked=0, updated=0,
+        self.progress.update(running=True, status='scanning', phase='prepare', checked=0, updated=0,
+                             pending=0, rate=None, started_at=datetime.now(timezone.utc).isoformat(),
                              removed=0, finished_at=None, message='', scan_failures=0)
         Thread(target=self._run_scan, args=(manual,), daemon=True, name='library-scan').start()
 
     def _run_scan(self, manual):
         try:
             issue, removed = self._index(self.folder, manual)
+            with self.lock:
+                self.progress['phase'] = 'finalize'
             if self.sync_thumbnails:
                 self._sync_thumbnail_files()
                 self.sync_thumbnails = False
             self._upgrade_search_features()
-            self._current_search_index()
+            if not self.search_background:
+                self._current_search_index()
             state = dict(status='partial' if issue else 'complete', message=issue, removed=removed)
         except (PermissionError, FileNotFoundError, NotADirectoryError) as error:
             self._scan_issue(error, '.')
@@ -262,7 +332,10 @@ class Library:
             LOG.exception('Library scan failed for %r', self.folder)
             state = dict(status='failed', message='扫描失败，请检查共享目录的挂载和读取权限')
         with self.lock:
-            self.progress.update(state, running=False, finished_at=datetime.now(timezone.utc).isoformat())
+            self.scan_completed_at = monotonic()
+            self.progress.update(state, phase='idle', pending=0, running=False,
+                                 finished_at=datetime.now(timezone.utc).isoformat())
+            self.search_refresh.set()
             if self.scan_pending:
                 self.scan_pending = False
                 self._launch_scan(False)
@@ -286,35 +359,62 @@ class Library:
         with self.lock:
             return list(self.scan_issues)
 
+    def _scan_files(self, root, on_error):
+        pending = ['.']
+        while pending:
+            folder = pending.pop()
+            prefix = '' if folder == '.' else folder + '/'
+            try:
+                with open_scoped_directory(root, folder) as directory, os.scandir(directory) as entries:
+                    for item in entries:
+                        path = prefix + item.name
+                        try:
+                            if item.is_dir(follow_symlinks=False):
+                                if item.name not in ('@eaDir', '#recycle'):
+                                    pending.append(path)
+                                continue
+                            suffix = Path(item.name).suffix.lower()
+                            if suffix not in SUFFIXES:
+                                continue
+                            path.encode('utf-8')
+                            metadata = item.stat(follow_symlinks=False)
+                            if not _linked(metadata) and stat.S_ISREG(metadata.st_mode):
+                                yield path, suffix, _stamp(metadata)
+                        except FileNotFoundError:
+                            continue
+                        except (OSError, UnicodeError) as error:
+                            on_error(error, path)
+            except (OSError, ValueError) as error:
+                on_error(error, folder)
+
     def _index(self, folder, manual):
         root = self._folder_path(folder)
         incomplete = False
+        started = monotonic()
         scanned_at = time_ns()
 
-        def on_walk_error(error, path=None):
+        def on_walk_error(error, path):
             nonlocal incomplete
             incomplete = True
-            if path is None:
-                candidate = Path(error.filename) if error.filename else root
-                path = candidate.relative_to(root).as_posix() if candidate.is_relative_to(root) else '.'
             self._scan_issue(error, path)
 
-        with closing(self.connect()) as db:
-            previous = {row['path']: tuple(row)[1:] for row in db.execute('''
-                SELECT path, mtime, ctime, size, error, regions.id IS NOT NULL, added_at, assets.id FROM assets
-                LEFT JOIN regions USING (id)
-            ''')}
+        with closing(self.connect()) as db, ThreadPoolExecutor(max_workers=SCAN_WORKERS, thread_name_prefix='scan-image') as pool:
+            previous = {row[0]: tuple(row)[1:] for row in db.execute("""
+                SELECT path,mtime,ctime,size,error,added_at,id
+                FROM asset_catalog
+            """)}
+            ready_regions = {row[0] for row in db.execute('SELECT id FROM regions')}
             missing = set(previous)
-            visited_since_flush = 0
+            jobs = {}
             changes = []
             details = []
             previews = []
             regions = []
-            checked = updated = 0
+            checked = updated = flushed_at = 0
             last_write = monotonic()
 
             def flush():
-                nonlocal last_write, visited_since_flush
+                nonlocal last_write, flushed_at
                 if self.thumbnails:
                     for identity, image in previews:
                         self._save_thumbnail(identity, image)
@@ -325,89 +425,78 @@ class Library:
                         db.executemany('INSERT INTO thumbnails VALUES (?, ?)', previews)
                         db.executemany('INSERT INTO regions VALUES (?, ?, ?)', regions)
                 if changes:
-                    with self.lock:
-                        self.search_revision += 1
-                    self.search_refresh.set()
+                    self.search_revision += 1
+                    if self.search_index is None or not self.search_index.assets:
+                        self.search_refresh.set()
                 if self.thumbnails:
                     for path, identity, *_ in changes:
                         old = previous.get(path)
                         if old and old[-1] != identity:
                             (self.thumbnails / (old[-1] + '.png')).unlink(missing_ok=True)
-                with self.lock:
-                    self.progress.update(checked=checked, updated=updated)
-                visited_since_flush = 0
+                rate = round(checked / max(monotonic() - started, 1), 1)
+                self._publish_counts(db, checked=checked, updated=updated, pending=len(jobs), rate=rate)
+                flushed_at = checked
                 changes.clear()
                 details.clear()
                 previews.clear()
                 regions.clear()
                 last_write = monotonic()
 
-            for directory, children, names in os.walk(root, onerror=on_walk_error):
-                base = Path(directory)
-                # Synology stores generated previews and deleted originals here.
-                children[:] = [child for child in children if child not in ('@eaDir', '#recycle')]
-                for child in children[:]:
+            def consume_completed():
+                nonlocal updated
+                ready, _ = wait(jobs, return_when=FIRST_COMPLETED)
+                for future in ready:
+                    path = jobs.pop(future)
                     try:
-                        metadata = (base / child).lstat()
-                        if not stat.S_ISDIR(metadata.st_mode) or _linked(metadata):
-                            children.remove(child)
+                        record = future.result()
                     except OSError as error:
-                        on_walk_error(error, (base / child).relative_to(root).as_posix())
-                        children.remove(child)
-                for name in names:
-                    suffix = Path(name).suffix.lower()
-                    if suffix not in SUFFIXES:
+                        if error.errno not in (errno.ENOENT, errno.ELOOP, errno.ENOTDIR):
+                            on_walk_error(error, path)
                         continue
-                    file = base / name
-                    path = file.relative_to(root).as_posix()
+                    if record is None:
+                        continue
+                    metadata_row, preview, region = record
+                    changes.append(metadata_row)
+                    if preview is not None:
+                        previews.append((metadata_row[1], preview))
+                        regions.append((metadata_row[1], *region))
+                    updated += 1
+
+            with self.lock:
+                self.progress['phase'] = 'index'
+            for path, suffix, stamp in self._scan_files(root, on_walk_error):
+                missing.discard(path)
+                old = previous.get(path)
+                checked += 1
+                if (not old or old[:3] != stamp or (manual and old[3])
+                        or (old[3] is None and old[-1] not in ready_regions)):
+                    added_at = (old[4] or old[0]) if old else scanned_at
+                    job = pool.submit(self._convert, folder, path, suffix[1:].upper(), stamp, added_at)
+                    jobs[job] = path
+                    if len(jobs) >= SCAN_WORKERS * 2:
+                        consume_completed()
+                elif old[4] is None:
+                    dimensions = None, None
                     try:
-                        path.encode('utf-8')
-                        metadata = file.lstat()
-                    except FileNotFoundError:
-                        continue
-                    except (OSError, UnicodeError) as error:
+                        if old[3] is None:
+                            with self._open_file(str(Path(folder) / path)) as stream:
+                                dimensions = self._read_dimensions(stream, path)
+                    except OSError as error:
                         on_walk_error(error, path)
-                        continue
-                    if _linked(metadata) or not stat.S_ISREG(metadata.st_mode):
-                        continue
-                    stamp = _stamp(metadata)
-                    old = previous.get(path)
-                    if (not old or old[:3] != stamp or (manual and old[3])
-                            or (old[3] is None and not old[4])):
-                        try:
-                            added_at = (old[5] or old[0]) if old else scanned_at
-                            record = self._convert(folder, path, suffix[1:].upper(), stamp, added_at)
-                        except OSError as error:
-                            if error.errno in (errno.ENOENT, errno.ELOOP, errno.ENOTDIR):
-                                continue
-                            on_walk_error(error, path)
-                            missing.discard(path)
-                            continue
-                        if record is None:
-                            missing.discard(path)
-                            continue
-                        metadata_row, preview, region = record
-                        changes.append(metadata_row)
-                        if preview is not None:
-                            previews.append((metadata_row[1], preview))
-                            regions.append((metadata_row[1], *region))
-                        updated += 1
-                    elif old[5] is None:
-                        dimensions = None, None
-                        try:
-                            if old[3] is None:
-                                with self._open_file(str(Path(folder) / path)) as stream:
-                                    dimensions = self._read_dimensions(stream, path)
-                        except OSError as error:
-                            on_walk_error(error, path)
-                        else:
-                            details.append((*dimensions, old[0], old[-1]))
-                    missing.discard(path)
-                    visited_since_flush += 1
-                    checked += 1
-                    if visited_since_flush >= BATCH or len(changes) >= 16 or monotonic() - last_write >= 1:
-                        flush()
+                    else:
+                        details.append((*dimensions, old[0], old[-1]))
+                if len(changes) >= 32 or (details and len(details) >= BATCH) or monotonic() - last_write >= 2:
+                    flush()
+                elif checked - flushed_at >= 1024:
+                    with self.lock:
+                        self.progress.update(checked=checked, pending=len(jobs))
+                    flushed_at = checked
+            while jobs:
+                consume_completed()
+                if len(changes) >= 32 or monotonic() - last_write >= 2:
+                    flush()
             flush()
+
             if incomplete:
                 first = self.scan_issues[0]
                 if first['path'] == '.' and not checked:
@@ -417,9 +506,8 @@ class Library:
             if missing:
                 with db:
                     removed = db.executemany('DELETE FROM assets WHERE path=?', ((path,) for path in missing)).rowcount
-                with self.lock:
-                    self.search_revision += 1
-                self.search_refresh.set()
+                self.search_revision += 1
+                self._publish_counts(db)
                 if self.thumbnails:
                     for path in missing:
                         (self.thumbnails / (previous[path][-1] + '.png')).unlink(missing_ok=True)
@@ -439,25 +527,31 @@ class Library:
     def _sync_thumbnail_files(self):
         with closing(self.connect()) as db:
             missing = {row[0] for row in db.execute('SELECT id FROM thumbnails')}
-            for path in self.thumbnails.glob('*.png'):
-                if path.stem in missing and path.is_file():
-                    missing.remove(path.stem)
-                elif len(path.stem) == 64 and all(c in '0123456789abcdef' for c in path.stem) and path.is_file():
-                    path.unlink(missing_ok=True)
-            for identity in missing:
-                row = db.execute('SELECT image FROM thumbnails WHERE id=?', (identity,)).fetchone()
-                if row:
-                    self._save_thumbnail(identity, row[0])
+            with os.scandir(self.thumbnails) as entries:
+                for entry in entries:
+                    identity, ext = os.path.splitext(entry.name)
+                    if ext != '.png' or not entry.is_file(follow_symlinks=False):
+                        continue
+                    if identity in missing:
+                        missing.remove(identity)
+                    elif len(identity) == 64 and all(c in '0123456789abcdef' for c in identity):
+                        Path(entry.path).unlink(missing_ok=True)
+            while missing:
+                identities = [missing.pop() for _ in range(min(BATCH, len(missing)))]
+                marks = ','.join('?' for _ in identities)
+                for identity, image in db.execute(f'SELECT id,image FROM thumbnails WHERE id IN ({marks})', identities):
+                    self._save_thumbnail(identity, image)
 
     def _upgrade_search_features(self):
         # Reuse the 100px previews when upgrading a volume from the original index.
         with closing(self.connect()) as db:
             last_id = ''
-            while batch := db.execute('''SELECT assets.id, thumbnails.image FROM assets
+            while batch := db.execute("""SELECT asset_catalog.id, thumbnails.image
+                                          FROM asset_catalog INDEXED BY gallery_missing_features
                                           LEFT JOIN thumbnails USING (id)
-                                          WHERE assets.id > ? AND assets.error IS NULL
-                                            AND search_features IS NULL
-                                          ORDER BY assets.id LIMIT ?''', (last_id, BATCH)).fetchall():
+                                          WHERE asset_catalog.id > ? AND asset_catalog.error IS NULL
+                                            AND missing_features=1
+                                          ORDER BY asset_catalog.id LIMIT ?""", (last_id, BATCH)).fetchall():
                 last_id = batch[-1]['id']
                 updates = []
                 for identity, preview in batch:
@@ -466,10 +560,10 @@ class Library:
                             updates.append((signatures(image.convert('RGB')).tobytes(), None, identity))
                     except (OSError, ValueError):
                         updates.append((None, '缩略图缓存损坏，请扫描更新', identity))
-                with self.lock:
-                    with db:
-                        db.executemany('UPDATE assets SET search_features=?, error=? WHERE id=?', updates)
-                    self.search_revision += 1
+                with db:
+                    db.executemany('UPDATE assets SET search_features=?, error=? WHERE id=?', updates)
+                self.search_revision += 1
+                self._publish_counts(db)
 
     @staticmethod
     def _read_dimensions(stream, path):
@@ -487,7 +581,7 @@ class Library:
                 return None
             dimensions = self._read_dimensions(stream, path)
             try:
-                image, analysis = search_images(stream, path)
+                image, analysis = search_images(stream, path, scan_dimensions=dimensions)
                 rendered = (signatures(image).tobytes(), png_bytes(image), describe(analysis), None)
             except Exception as error:
                 LOG.debug('Cannot render %r: %s', path, error)
@@ -498,30 +592,26 @@ class Library:
         return (*row, descriptor, error, *dimensions, added_at), preview, region
 
     def status(self):
-        with self.lock, closing(self.connect()) as db:
-            db.execute('BEGIN')
-            total, failed = db.execute('SELECT COUNT(*), COUNT(error) FROM assets').fetchone()
-            return dict(self.progress, folder=self.folder, folder_label=self.folder_label,
-                        indexed=total-failed, failed=failed,
-                        interval=self.interval)
+        with self.lock:
+            return dict(self.progress, folder=self.folder, folder_label=self.folder_label, interval=self.interval)
 
     def errors(self):
         with closing(self.connect()) as db:
             return [dict(row) for row in db.execute(
-                'SELECT path, error FROM assets WHERE error IS NOT NULL ORDER BY path LIMIT 100')]
+                'SELECT path, error FROM asset_catalog WHERE error IS NOT NULL ORDER BY path LIMIT 100')]
 
     def gallery(self, page, size=24, *, formats=(), category=None, order='newest', folder='.',
                 added_from=None, added_until=None):
         sort = {
-            'newest': 'added_at DESC, mtime DESC',
-            'oldest': 'added_at ASC, mtime ASC',
+            'newest': 'COALESCE(added_at,mtime) DESC, mtime DESC',
+            'oldest': 'COALESCE(added_at,mtime) ASC, mtime ASC',
             'name': 'path COLLATE NOCASE'
         }[order]
         conditions = ['error IS NULL']
         parameters = []
         if folder != '.':
-            conditions.append('substr(path, 1, ?) = ?')
-            parameters.extend((len(folder) + 1, folder + '/'))
+            conditions.append('path >= ? AND path < ?')
+            parameters.extend((folder + '/', folder + '0'))
         if formats:
             conditions.append('format IN (' + ','.join('?' for _ in formats) + ')')
             parameters.extend(formats)
@@ -538,8 +628,9 @@ class Library:
         where = ' AND '.join(conditions)
         with closing(self.connect()) as db:
             db.execute('BEGIN')
-            total = db.execute(f'SELECT COUNT(*) FROM assets WHERE {where}', parameters).fetchone()[0]
-            rows = db.execute(f'''SELECT path, id, format, width, height, COALESCE(added_at,mtime) FROM assets WHERE {where}
+            total = (db.execute(f'SELECT COUNT(*) FROM asset_catalog WHERE {where}', parameters).fetchone()[0]
+                     if parameters else db.execute('SELECT indexed FROM asset_counts WHERE id=1').fetchone()[0])
+            rows = db.execute(f'''SELECT path, id, format, width, height, COALESCE(added_at,mtime) FROM asset_catalog WHERE {where}
                                   ORDER BY {sort}, path LIMIT ? OFFSET ?''',
                               (*parameters, size, (page - 1) * size))
             return dict(items=[dict(_asset(path, identity, file_format), width=width, height=height,
@@ -559,16 +650,16 @@ class Library:
             row = db.execute('SELECT image FROM thumbnails WHERE id=?', (identity,)).fetchone()
             return row[0] if row else None
 
-    def _current_search_index(self, *, need_regions=False):
+    def _current_search_index(self, *, need_regions=False, throttle=False):
         with self.search_lock:
             revision = self.search_revision
-            scan_cache_fresh = (self.cached_revision >= 0 and self.progress['running']
-                                and monotonic() - self.search_cached_at < 5)
-            if self.cached_revision != revision and not scan_cache_fresh:
+            reuse_during_scan = (self.search_index is not None and self.search_index.assets
+                                 and self.progress['running']
+                                 and monotonic() - self.search_cached_at < SEARCH_REFRESH_SECONDS)
+            if self.cached_revision != revision and not (throttle and reuse_during_scan):
                 with closing(self.connect()) as db:
-                    rows = db.execute('''SELECT path, id, format, search_features FROM assets
-                                         WHERE error IS NULL AND search_features IS NOT NULL
-                                         ORDER BY path''')
+                    rows = db.execute('''SELECT path, id, format, search_features FROM assets NOT INDEXED
+                                         WHERE error IS NULL AND search_features IS NOT NULL''')
                     self.search_index = SearchIndex(rows)
                 self.cached_revision = revision
                 self.search_cached_at = monotonic()
@@ -583,10 +674,12 @@ class Library:
         if interactive and analysis is None:
             index = self.search_index
             regions = None
+            if self.search_revision != self.cached_revision:
+                self.search_refresh.set()
             if index is None:
                 raise LookupError('图库检索索引正在装载，请稍后再试')
         else:
-            index, regions = self._current_search_index(need_regions=analysis is not None)
+            index, regions = self._current_search_index(need_regions=analysis is not None, throttle=interactive)
         ranked = index.search(query, limit, include)
         if analysis is not None:
             allowed = {asset[1] for asset in index.assets if include(asset)} if include else None

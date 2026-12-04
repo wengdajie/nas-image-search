@@ -3,12 +3,21 @@
 import io
 import struct
 import threading
+from contextlib import nullcontext
 from pathlib import Path
 
 import numpy as np
 import pypdfium2 as pdfium
 from PIL import Image, ImageCms, ImageOps
 from psd_tools import PSDImage, ParseLimits
+from psd_tools.constants import ColorMode, Resource
+from psd_tools.psd import PSD
+from psd_tools.psd.color_mode_data import ColorModeData
+from psd_tools.psd.header import FileHeader
+from psd_tools.psd.image_data import ImageData
+from psd_tools.psd.image_resources import ImageResources
+from psd_tools.psd.layer_and_mask import LayerAndMaskInformation
+from psd_tools.psd.parse_limits import parse_context
 
 
 WIDTH = 100
@@ -60,6 +69,31 @@ def _psd_thumbnail(stream):
     return None
 
 
+def _merged_rgb(stream, file_size):
+    # Opaque 8-bit RGB needs no layer metadata to decode the saved merged image.
+    header = FileHeader.read(stream)
+    if (header.color_mode != ColorMode.RGB or header.channels != 3 or header.depth != 8
+            or header.width * header.height > MAX_RASTER_PIXELS):
+        return None
+    limit = ParseLimits(max_read_bytes=MAX_PSD_BYTES, max_total_bytes=MAX_PSD_BYTES)
+    with parse_context(limit):
+        color = ColorModeData.read(stream)
+        resources = ImageResources.read(stream, 'macroman')
+        version = resources.get_data(Resource.VERSION_INFO)
+        if version is not None and not version.has_composite:
+            return None
+        field_size = 4 if header.version == 1 else 8
+        length = int.from_bytes(stream.read(field_size), 'big')
+        if stream.tell() + length + 2 > file_size:
+            return None
+        stream.seek(length, io.SEEK_CUR)
+        data = ImageData.read(stream)
+    psd = PSDImage(PSD(header, color, resources, LayerAndMaskInformation(), data))
+    psd._max_alloc_bytes = 384 * 1024**2
+    image = psd.topil()
+    return (image, header.height / header.width) if image is not None else None
+
+
 def _photoshop(stream, target, *, embedded=True):
     try:
         preview = _psd_thumbnail(stream) if embedded else None
@@ -67,10 +101,19 @@ def _photoshop(stream, target, *, embedded=True):
         preview = None
     if preview is not None and max(preview[0].size) >= target:
         return (*preview, 'Photoshop 嵌入 JPEG 预览')
-    if stream.seek(0, io.SEEK_END) > MAX_PSD_BYTES:
+    file_size = stream.seek(0, io.SEEK_END)
+    if file_size > MAX_PSD_BYTES:
         if preview is not None:
             return (*preview, 'Photoshop 嵌入 JPEG 预览')
         raise ImageRenderError('大型 PSD/PSB 需要嵌入 Photoshop JPEG 缩略图')
+    if target is not None:
+        stream.seek(0)
+        try:
+            merged = _merged_rgb(stream, file_size)
+            if merged is not None:
+                return (*merged, 'Photoshop 合成画面')
+        except (OSError, ValueError, TypeError, struct.error, IndexError):
+            pass
     stream.seek(0)
     try:
         psd = PSDImage.open(stream, max_alloc_bytes=384 * 1024**2,
@@ -173,9 +216,14 @@ def thumbnail(stream, filename):
         return _thumbnail(image, ratio)
 
 
-def search_images(stream, filename, *, interactive=False):
+def search_images(stream, filename, *, interactive=False, scan_dimensions=None):
     lock = RENDER_LOCK
-    if interactive and Path(filename).suffix.lower() in INTERACTIVE_RASTER:
+    suffix = Path(filename).suffix.lower()
+    if scan_dimensions is not None and suffix not in ('.psd', '.psb', '.ai'):
+        width, height = scan_dimensions
+        if width and height and width * height <= 4_000_000:
+            lock = nullcontext()
+    if interactive and suffix in INTERACTIVE_RASTER:
         width, height = image_dimensions(stream, filename)
         if width and height and width * height <= 12_000_000:
             # Small reference images can decode while a design file is being scanned.
