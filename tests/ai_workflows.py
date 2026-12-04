@@ -73,6 +73,34 @@ with TemporaryDirectory() as tmp:
         assert client.get(title_path).json['rows']==[['case.png','蓝绿色','蓝绿色','Teal & White Phone Case']]
         assert member.get(title_path).status_code==404
 
+    form_rows=[dict(name='a.png',qty='2',unit='pcs',product='Phone Case',selling_point='Slim shell'),
+               dict(name='b.png',product='Tablet Cover',selling_point='Folding stand')]
+    with patch('app.ai_workflows.ask',side_effect=['Floral, floral, blossom','Wave']) as vision:
+        resp=client.post('/api/ai/jobs',data=dict(tool='titles',stage='vision',rows=json.dumps(form_rows),
+                         images=[(BytesIO(png),'a.png'),(BytesIO(png),'b.png')]),headers=csrf)
+        assert resp.status_code==202,resp.json
+        recognized=get(resp.json['id'])
+        assert not recognized['artifacts'] and vision.call_count==2
+        first,second=(entry['values'] for entry in recognized['entries'])
+        assert first['basic']=='2 pcs Phone Case Slim shell Floral, blossom Pattern'
+        assert second['basic']=='Tablet Cover Folding stand Wave Pattern'
+    with patch('app.ai_workflows.ask',side_effect=['Optimized A','Optimized B']) as optimize:
+        row_payload=[dict(first,name='a.png'),dict(second,name='b.png')]
+        resp=client.post('/api/ai/jobs',data=dict(tool='titles',stage='optimize',rows=json.dumps(row_payload)),headers=csrf)
+        assert resp.status_code==202,resp.json
+        job=get(resp.json['id'])
+        assert job['artifacts'][0]['name'].endswith('.xlsx')
+        assert [entry['values']['optimized'] for entry in job['entries']]==['Optimized A','Optimized B']
+        assert 'Slim shell' in optimize.call_args_list[0].args[3]
+        assert 'Folding stand' in optimize.call_args_list[1].args[3]
+        assert all(call.args[4] is None for call in optimize.call_args_list)
+    assert client.post('/api/admin/ai',json=dict(node=cfg['node'],folders=cfg['folders'],token=''),headers=csrf).status_code==200
+    with patch('app.ai_workflows.ask') as provider:
+        resp=client.post('/api/ai/jobs',data=dict(tool='titles',stage='export',rows=json.dumps(row_payload)),headers=csrf)
+        assert resp.status_code==202,resp.json
+        assert get(resp.json['id'])['artifacts'] and not provider.called
+    assert client.post('/api/admin/ai',json=dict(node=cfg['node'],folders=cfg['folders'],token='test-only'),headers=csrf).status_code==200
+
     waiting=Event(); release=Event()
     def slow(*args):
         waiting.set()

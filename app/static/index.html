@@ -13,6 +13,7 @@
   <script defer src="/static/catalog.js"></script>
   <script defer src="/static/workspace.js"></script>
   <script defer src="/static/details.js"></script>
+  <script defer src="/static/ai-workbench.js"></script>
   <script defer src="/static/ai-workflows.js"></script>
 </head>
 <body>
@@ -112,7 +113,9 @@
               <div class="ai-panel-heading"><h2 id="ai-current-tool"></h2></div>
               <div id="ai-fields"></div>
               <div class="ai-submit-row">
+                <div id="ai-stage-actions" class="ai-inline"></div>
                 <button type="submit" class="button primary">开始生成</button>
+                <div id="ai-stage-end" class="ai-inline"></div>
                 <p id="ai-task-feedback" class="feedback" role="status"></p>
               </div>
               <div id="ai-upload-table"></div>

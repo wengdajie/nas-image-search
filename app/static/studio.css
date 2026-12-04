@@ -277,3 +277,35 @@ main.frame:has(> #ai-workspace:not([hidden])) { width:min(100% - 48px,1840px); }
   .ai-table :is(th,td):first-child { width:auto; }
   .ai-table img { width:34px; height:34px; }
 }
+
+.ai-prompt-settings { grid-column:1/-1; padding:8px 10px; border:1px solid var(--line); border-radius:7px; }
+.ai-prompt-settings summary { font-size:.86rem; }
+.ai-prompt-settings > label,.ai-prompt-settings .ai-parameters { margin-block:8px; }
+.ai-prompt-preview { white-space:pre-wrap; overflow-wrap:anywhere; font:inherit; color:var(--muted); }
+.ai-title-bulk .ai-parameters { grid-template-columns:repeat(auto-fit,minmax(min(100%,132px),1fr)); }
+.ai-edit-table { min-width:720px; }
+[data-tool="titles"] .ai-edit-table { min-width:1560px; }
+[data-tool="fission"] .ai-edit-table { min-width:1330px; }
+[data-tool] .ai-edit-table :is(th,td):last-child { width:110px; }
+.ai-edit-table th:first-child,.ai-edit-table td:first-child { width:42px; }
+.ai-edit-table tr > :nth-child(2) { width:140px; }
+.ai-edit-table td { vertical-align:top; }
+.ai-edit-table td > :is(input:not([type="checkbox"]),select,textarea) { width:100%; min-width:66px; }
+.ai-edit-table textarea { min-width:125px; resize:vertical; }
+.ai-edit-table textarea[data-key="prompt"] { min-width:215px; }
+.ai-edit-table input[data-key="count"] { min-width:50px; }
+.ai-edit-table th .text-button { display:block; margin-top:3px; font-size:.71rem; white-space:nowrap; }
+.ai-row-controls { gap:2px 8px; }
+.ai-row-live p { margin:0; }
+.ai-submit-row .text-button { padding:6px 8px; border:1px solid var(--line); border-radius:6px; }
+.ai-letter-tile .text-button { font-size:.72rem; }
+#ai-upload-table { min-width:0; }
+.ai-title-bulk .ai-parameters > .text-button { align-self:end; justify-self:start; }
+.ai-edit-table { border-collapse:separate; border-spacing:0; }
+.ai-edit-table :is(th,td):first-child { position:sticky; left:0; min-width:42px; max-width:42px; }
+.ai-edit-table :is(th,td):nth-child(2) { position:sticky; left:42px; border-right:1px solid var(--line); }
+.ai-edit-table td:is(:first-child,:nth-child(2)) { background:var(--surface); }
+.ai-table-original label { min-width:0; overflow-wrap:anywhere; }
+@media (max-width:600px) {
+  .ai-edit-table :is(th,td):nth-child(2) { position:static; }
+}

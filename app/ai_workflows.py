@@ -31,6 +31,17 @@ ARCHIVE_TZ = timezone(timedelta(hours=8))
 XL_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 TRANSPARENT_LETTER = " BACKGROUND OVERRIDE: transparent background, true alpha transparency, isolated letter and its original decorations only. No white or colored backdrop, no paper rectangle, no checkerboard pattern, no cast shadow outside the artwork. Preserve internal watercolor texture and soft edges. Output PNG with transparent background."
 TITLE_FIELDS = ('product','selling_point','qty','scene','traffic','audience','longtail')
+TITLE_ROW_FIELDS = dict(qty='数量',unit='单位',vision='图案内容',product='产品',
+                        selling_point='核心卖点',scene='适配场景',traffic='流量词',audience='人群词',
+                        longtail='长尾句',basic='基础标题',optimized='AI 优化标题')
+JOB_STAGES = {'titles': ('vision','optimize','export'), 'fission': ('analyze','generate'),
+              'alphabet': ('analyze',)}
+ROW_OPTIONS = {'titles': (*TITLE_ROW_FIELDS,'chat_model'), 'fission': ('prompt','count','mode','chat_model',
+               'draw_model','ratio','image_size','transparent','use_reference'),
+               'pattern': ('prompt','extraction','transparent'), 'lineart': ('prompt',)}
+PATTERN_ALPHA = (" Output only the extracted artwork as a PNG with true alpha transparency. "
+                 "Remove the original background and preserve lettering, fine edges and transparent holes. "
+                 "This instruction overrides full-bleed, canvas-fill or solid-background requirements.")
 
 
 def xlsx(rows):
@@ -71,7 +82,8 @@ def reference_image(path, side=1536):
 
 
 def task_options(data,active):
-    options = {key:data.get(key,'').strip() for key in ('prompt',*TITLE_FIELDS)}
+    text_fields = dict.fromkeys(('prompt',*TITLE_ROW_FIELDS,'vision_prompt','optimize_prompt','analysis_prompt'))
+    options = {key:data.get(key,'').strip() for key in text_fields}
     if any(len(value)>30000 for value in options.values()):
         raise ValueError('任务输入过长')
     selections = {
@@ -85,12 +97,85 @@ def task_options(data,active):
         options[key] = data.get(key,default)
         if options[key] not in allowed:
             raise ValueError('请选择有效的模型、画幅及工作流选项')
-    options.update(transparent=data.get('transparent')=='yes',
+    options.update(transparent=data.get('transparent')=='yes',use_reference=data.get('use_reference')=='yes',
                    letters=list(dict.fromkeys(re.findall('[A-Z]',data.get('letters','A').upper()))),
                    count=int(data.get('count','1')))
-    if not 1 <= options['count'] <= 8:
-        raise ValueError('每张图片可生成 1 至 8 个变体')
+    if not 1 <= options['count'] <= 20:
+        raise ValueError('每张图片可生成 1 至 20 个变体')
     return options
+
+
+def analyze_fission(form, path, ask_model):
+    description = ask_model('Analyze.',reference_image(path,1024),
+                            form['analysis_prompt'] or PROMPTS['fission']['analysis']).strip()
+    try:
+        return json.loads(re.sub(r'^\s*\x60{3}(?:json)?\s*|\s*\x60{3}\s*$','',description)).get('image_prompt') or description
+    except (ValueError,AttributeError):
+        return description
+
+
+def compose_title(form):
+    quantity = ' '.join(filter(None,(form['qty'],form['unit'])))
+    return ' '.join(value for value in (quantity,form['product'],form['selling_point'],form['vision'],
+                                        form['scene'],form['traffic'],form['audience'],form['longtail']) if value)
+
+
+def run_title(form, path, stage, ask_model):
+    result = {key:form[key] for key in TITLE_ROW_FIELDS}
+    if stage=='export':
+        return result
+    if stage in ('vision','all'):
+        vision = ask_model(form['vision_prompt'] or PROMPTS['title']['vision'],reference_image(path,1024))
+        result['vision'] = vision.strip().strip('"').replace('。','')
+        if not result['vision']:
+            raise ValueError('未识别到图案内容，请重试此行')
+        if stage=='vision':
+            unique = {}
+            for word in re.split(r'[,，\r\n；;|]',result['vision']):
+                word = ' '.join(word.split())
+                if word:
+                    unique.setdefault(word.casefold(),word)
+            words = list(unique.values())[:5]
+            if words and not words[-1].casefold().endswith('pattern'):
+                words[-1] += ' Pattern'
+            result['vision'] = ', '.join(words)
+        result['basic'] = compose_title(result)
+    if stage in ('optimize','all'):
+        platform = form['platform']
+        if not result['basic']:
+            raise ValueError('请先合成或填写基础标题')
+        values = dict(platform=platform,output_language='Brazilian Portuguese' if platform=='Mercado Livre Brazil' else 'English',
+                      platform_rule=PROMPTS['title']['platforms'][platform],title=result['basic'],pattern=result['vision'],
+                      **{key:result[key] for key in TITLE_FIELDS})
+        values['qty'] = ' '.join(filter(None,(result['qty'],result['unit'])))
+        template = form['optimize_prompt'] or PROMPTS['title']['optimize']
+        prompt = re.sub(r'\{([a-z_]+)\}',lambda m: (values[m[1]] or 'Not provided') if m[1] in values else m[0],template)
+        result['optimized'] = ask_model(prompt).strip().strip('"')
+        if not result['optimized']:
+            raise ValueError('模型未返回有效标题，请重试此行')
+    return result
+
+
+def row_options(raw, tool, stage, active):
+    common = raw.to_dict()
+    rows = json.loads(common.get('rows','[]'))
+    if not isinstance(rows,list) or len(rows)>24:
+        raise ValueError('每批最多 24 行')
+    allowed = set(ROW_OPTIONS.get(tool,()))
+    names, options = [], []
+    for row in rows:
+        if not isinstance(row,dict) or row.keys()-allowed-{'name'}:
+            raise ValueError('批处理行包含未知字段')
+        if any(not isinstance(value,str) or len(value)>30000 for value in row.values()):
+            raise ValueError('批处理行内容过长或格式无效')
+        name = row.get('name','').strip()
+        if len(name)>255:
+            raise ValueError('文件名过长')
+        names.append(name)
+        options.append(task_options(dict(common,**{key:row[key] for key in allowed if key in row}),active))
+    if stage in ('optimize','export') and (not names or any(not name for name in names)):
+        raise ValueError('请选择有文件名的标题行')
+    return names, options
 
 
 def run_tool(tool, form, inputs, ask_model, produce, save_table, *, title_rows=None, serial_start=1):
@@ -102,15 +187,8 @@ def run_tool(tool, form, inputs, ask_model, produce, save_table, *, title_rows=N
     if tool == 'titles':
         columns = title_rows if title_rows is not None else [('文件名','识别关键词','基础标题','优化标题')]
         for name,path in inputs:
-            vision = ask_model(PROMPTS['title']['vision'],reference_image(path,1024)).strip('"').replace('。','')
-            platform = form['platform']
-            title = ' '.join(value for value in (form['product'],vision,form['selling_point'],form['qty']) if value)
-            values = dict(platform=platform,output_language='Brazilian Portuguese' if platform=='Mercado Livre Brazil' else 'English',
-                          platform_rule=PROMPTS['title']['platforms'][platform],title=title,pattern=vision,
-                          **{key:form[key] for key in TITLE_FIELDS})
-            optimize = re.sub(r'\{([a-z_]+)\}',lambda m: (values[m[1]] or 'Not provided') if m[1] in values else m[0],
-                              PROMPTS['title']['optimize'])
-            columns.append((name,vision,title,ask_model(optimize).strip('"')))
+            result = run_title(form,path,'all',ask_model)
+            columns.append((name,result['vision'],result['basic'],result['optimized']))
             save_table(xlsx(columns))
             yield
         return
@@ -133,16 +211,13 @@ def run_tool(tool, form, inputs, ask_model, produce, save_table, *, title_rows=N
         stem = f'{serial:02d}-{stem}'
         if tool == 'fission':
             mode = form['mode']
-            description = prompt or ask_model('Analyze.',reference_image(path,1024),PROMPTS['fission']['analysis'])
-            if not prompt:
-                try:
-                    parsed = json.loads(re.sub(r'^\s*\x60{3}(?:json)?\s*|\s*\x60{3}\s*$','',description))
-                    description = parsed.get('image_prompt') or description
-                except (ValueError,AttributeError):
-                    pass
+            description = prompt or analyze_fission(form,path,ask_model)
+            templates = PROMPTS['fission']['modes'][mode]
             for index in range(form['count']):
-                final = PROMPTS['fission']['modes'][mode][index].replace('NASTOTAL',str(form['count'])).replace('NASBASEPROMPT',description)
-                attached = mode == 'reference_recreate'
+                final = templates[index % len(templates)].replace('NASTOTAL',str(form['count'])).replace('NASBASEPROMPT',description)
+                if index >= len(templates):
+                    final += f' Create distinct variation {index+1} of {form["count"]}.'
+                attached = mode == 'reference_recreate' or form.get('use_reference',False)
                 final += ('\nGenerate the requested artwork using the attached source image as reference.' if attached
                           else '\nCreate and return the finished image now using the description above.')
                 if form['transparent']:
@@ -151,6 +226,8 @@ def run_tool(tool, form, inputs, ask_model, produce, save_table, *, title_rows=N
                 yield
         else:
             final = prompt or (PROMPTS['lineart'] if tool=='lineart' else PROMPTS['pattern'][form['extraction']]['prompt'])
+            if tool=='pattern' and form['transparent']:
+                final += PATTERN_ALPHA
             produce(stem,final,[ref],'2K' if tool=='pattern' else '1K')
             yield
 
@@ -176,6 +253,14 @@ def bind_ai_workflows(app, library):
             state TEXT NOT NULL, done INTEGER NOT NULL, total INTEGER NOT NULL, artifacts TEXT NOT NULL,
             problem TEXT NOT NULL, created INTEGER NOT NULL);
           CREATE INDEX IF NOT EXISTS ai_jobs_owner ON ai_jobs(user,created DESC);
+          CREATE TABLE IF NOT EXISTS ai_job_stages (
+            job TEXT PRIMARY KEY REFERENCES ai_jobs(id) ON DELETE CASCADE, stage TEXT NOT NULL
+          );
+          CREATE TABLE IF NOT EXISTS ai_job_values (
+            job TEXT NOT NULL, position INTEGER NOT NULL, value TEXT NOT NULL,
+            PRIMARY KEY(job,position),
+            FOREIGN KEY(job,position) REFERENCES ai_job_entries(job,position) ON DELETE CASCADE
+          );
           CREATE TABLE IF NOT EXISTS ai_job_stop (
             job TEXT PRIMARY KEY REFERENCES ai_jobs(id) ON DELETE CASCADE
           );
@@ -220,12 +305,13 @@ def bind_ai_workflows(app, library):
             db.execute('UPDATE ai_job_entries SET state=?,done=?,error=? WHERE job=? AND position=?',
                        (state,done,error,job,position))
 
-    def run(job,tool,form,units,staging,cfg,directory,models):
+    def run(job,tool,form,units,staging,cfg,directory,models,stage,row_forms):
         outputs = []
         done = 0
         failures = 0
         node,key = cfg['node'],cfg['token']
-        title_rows = [('文件名','识别关键词','基础标题','优化标题')]
+        title_rows = [('文件名','识别关键词','基础标题','优化标题')] if stage=='all' else [
+            ('序号','文件名',*TITLE_ROW_FIELDS.values())]
 
         def pending():
             with closing(library.connect()) as db:
@@ -251,36 +337,63 @@ def bind_ai_workflows(app, library):
 
         def produce(stem,prompt,refs,force_size=None):
             pending()
-            model = form['draw_model']
+            model = scoped['draw_model']
             supported = models[model].get('sizes') or ['1K']
-            size = force_size or form['image_size']
+            size = force_size or scoped['image_size']
             if size not in supported:
                 size = supported[0]
-            sources = draw(node,key,model,prompt,refs,form['ratio'],size,form['transparent'])
+            sources = draw(node,key,model,prompt,refs,scoped['ratio'],size,scoped['transparent'])
             for index,source in enumerate(sources,1):
                 data,suffix = image_result(source)
                 archive(f'{stem}-{job[:10]}-{index:02d}{suffix}',data)
 
         def ask_model(text,ref=None,system=None):
             pending()
-            return ask(node,key,form['chat_model'],text,ref,system)
+            return ask(node,key,scoped['chat_model'],text,ref,system)
+
+        def result_for(unit,position):
+            with closing(library.connect()) as db, db:
+                db.execute('INSERT INTO ai_job_values VALUES (?,?,?)',(job,position,json.dumps(unit,ensure_ascii=False)))
+
+        def process_unit(position,inputs,scoped):
+            name,path = inputs[0] if inputs else ('',None)
+            if stage=='analyze':
+                text = (analyze_fission(scoped,path,ask_model) if tool=='fission' else
+                        ask_model(scoped['analysis_prompt'] or PROMPTS['alphabet']['analysis'],reference_image(path,1024)))
+                if not isinstance(text,str) or not text.strip():
+                    raise ValueError('模型未返回有效提示词')
+                result_for({'prompt':text.strip()},position)
+                yield
+            elif tool=='titles' and stage!='all':
+                result = run_title(scoped,path,stage,ask_model)
+                if stage!='vision':
+                    row = (str(position+1),name,*(result[k] for k in TITLE_ROW_FIELDS))
+                    archive(f'商品标题-{job[:10]}.xlsx',xlsx([*title_rows,row]))
+                    title_rows.append(row)
+                result_for(result,position)
+                yield
+            else:
+                yield from run_tool(tool,scoped,inputs,ask_model,produce,
+                                    lambda payload:archive(f'商品标题-{job[:10]}.xlsx',payload),
+                                    title_rows=title_rows,serial_start=position+1)
 
         position,completed = None,0
         try:
             pending()
             update(job,'running',0,outputs)
-            if tool=='alphabet' and not form['prompt']:
+            if tool=='alphabet' and stage=='all' and not form['prompt']:
                 ref = reference_image(units[0][1][0][1])
-                form = dict(form,prompt=ask_model(PROMPTS['alphabet']['analysis'],ref))
+                scoped = form
+                form = dict(form,prompt=ask_model(form['analysis_prompt'] or PROMPTS['alphabet']['analysis'],ref))
             for position,(_,inputs,letters,_) in enumerate(units):
                 pending()
                 completed = 0
                 entry(job,position,'running',0)
                 try:
-                    scoped = dict(form,letters=letters) if tool=='alphabet' else form
-                    for _ in run_tool(tool,scoped,inputs,ask_model,produce,
-                                      lambda payload:archive(f'商品标题-{job[:10]}.xlsx',payload),
-                                      title_rows=title_rows,serial_start=position+1):
+                    scoped = row_forms[position] if row_forms else form
+                    if tool=='alphabet':
+                        scoped = dict(scoped,letters=letters)
+                    for _ in process_unit(position,inputs,scoped):
                         done += 1
                         completed += 1
                         entry(job,position,'running',completed)
@@ -321,7 +434,11 @@ def bind_ai_workflows(app, library):
                        model_status=state,model_metadata={name:models[name] for names in active.values() for name in names},
                        configured=bool(config()['token']),
                        presets=PROMPTS['t2i'],fission=FISSION_NAMES,patterns={key:d['label'] for key,d in PROMPTS['pattern'].items()},
-                       platforms=list(PROMPTS['title']['platforms']))
+                       platforms=list(PROMPTS['title']['platforms']), title_fields=TITLE_ROW_FIELDS,
+                       prompts=dict(vision=PROMPTS['title']['vision'],optimize=PROMPTS['title']['optimize'],
+                                    fission=PROMPTS['fission']['analysis'],alphabet=PROMPTS['alphabet']['analysis'],
+                                    pattern={key:d['prompt'] for key,d in PROMPTS['pattern'].items()},
+                                    lineart=PROMPTS['lineart']))
 
     @app.post('/api/admin/ai/models/sync')
     def ai_model_sync():
@@ -365,12 +482,18 @@ def bind_ai_workflows(app, library):
             with closing(library.connect()) as db:
                 db.execute('BEGIN')
                 rows = [dict(row,entries=[]) for row in db.execute(
-                    'SELECT j.*,EXISTS (SELECT 1 FROM ai_job_stop WHERE job=j.id) AS stop_requested '
-                    'FROM ai_jobs j WHERE user=? ORDER BY created DESC,j.rowid DESC LIMIT 50',(user,))]
+                    "SELECT j.*,COALESCE(s.stage,'all') AS stage,"
+                    'EXISTS (SELECT 1 FROM ai_job_stop WHERE job=j.id) AS stop_requested '
+                    'FROM ai_jobs j LEFT JOIN ai_job_stages s ON s.job=j.id '
+                    'WHERE j.user=? ORDER BY j.created DESC,j.rowid DESC LIMIT 50',(user,))]
                 index = {row['id']:row for row in rows}
-                for item in db.execute('SELECT * FROM ai_job_entries WHERE job IN '
-                                       '(SELECT id FROM ai_jobs WHERE user=? ORDER BY created DESC,rowid DESC LIMIT 50) ORDER BY position',(user,)):
-                    index[item['job']]['entries'].append(dict(item))
+                for item in db.execute('SELECT e.*,v.value FROM ai_job_entries e '
+                                       'LEFT JOIN ai_job_values v ON v.job=e.job AND v.position=e.position '
+                                       'WHERE e.job IN (SELECT id FROM ai_jobs WHERE user=? '
+                                       'ORDER BY created DESC,rowid DESC LIMIT 50) ORDER BY e.position',(user,)):
+                    result = dict(item)
+                    result['values'] = json.loads(result.pop('value') or '{}')
+                    index[item['job']]['entries'].append(result)
             for row in rows:
                 row['artifacts'] = [dict(name=Path(path).name,url=f"/api/ai/jobs/{row['id']}/{i}")
                                     for i,path in enumerate(json.loads(row['artifacts']))]
@@ -379,19 +502,33 @@ def bind_ai_workflows(app, library):
         cfg = config()
         if tool not in TOOLS:
             return jsonify(error='请选择有效的 AI 功能'),400
-        if not cfg['token']:
+        stage = request.form.get('stage','all')
+        if stage!='all' and stage not in JOB_STAGES.get(tool,()):
+            return jsonify(error='此功能不支持该工作步骤'),400
+        if not cfg['token'] and stage!='export':
             return jsonify(error='请管理员先在管理设置配置 AI API Key'),409
         uploads = [file for file in request.files.getlist('images') if file.filename]
-        limit = 8 if tool=='t2i' else 1 if tool=='alphabet' else 24
-        if len(uploads)>limit or (tool!='t2i' and not uploads):
+        title_text_only = tool=='titles' and stage in ('optimize','export')
+        limit = 10 if tool=='t2i' else 1 if tool=='alphabet' else 24
+        if len(uploads)>limit or (tool!='t2i' and not uploads and not title_text_only):
             return jsonify(error=f'请提供所需的参考图。此功能每批最多 {limit} 张。'),400
         try:
             active,models,_ = catalog.describe()
             form = task_options(request.form,active)
-            if (tool=='t2i' and not form['prompt']) or (tool=='alphabet' and not form['letters']):
+            names, row_forms = row_options(request.form,tool,stage,active)
+            if (title_text_only and uploads) or (not title_text_only and row_forms and len(row_forms)!=len(uploads)):
+                raise ValueError('处理行与导入图片数量不一致')
+            if (tool=='t2i' and not form['prompt']) or (tool=='alphabet' and stage=='all' and not form['letters']):
                 raise ValueError('请填写提示词或字母')
-            total = (1 if tool=='t2i' else len(form['letters']) if tool=='alphabet' else
-                     len(uploads)*form['count'] if tool=='fission' else len(uploads))
+            if stage=='generate' and any(not row['prompt'] for row in (row_forms or [form])):
+                raise ValueError('请先提取或填写每行的裂变提示词')
+            if tool=='fission' and stage!='analyze':
+                totals = [row['count'] for row in row_forms] if row_forms else [form['count']]*len(uploads)
+            elif tool=='alphabet' and stage!='analyze':
+                totals = [1]*len(form['letters'])
+            else:
+                totals = [1]*(1 if tool=='t2i' else len(names) if title_text_only else len(uploads))
+            total = sum(totals)
             if total > 32:
                 raise ValueError('每个任务最多生成 32 个结果')
             _,location = normalize_path(json.loads(cfg['folders'])[tool])
@@ -414,15 +551,18 @@ def bind_ai_workflows(app, library):
                 target = Path(staging)/str(index)
                 upload.save(target)
                 inputs.append((Path(upload.filename).name,target))
+            if title_text_only:
+                inputs = [(name,None) for name in names]
             units = ([('文生图',inputs,[],1)] if tool=='t2i' else
-                     [(letter,inputs,[letter],1) for letter in form['letters']] if tool=='alphabet' else
-                     [(item[0],[item],[],form['count'] if tool=='fission' else 1) for item in inputs])
+                     [(letter,inputs,[letter],1) for letter in form['letters']] if tool=='alphabet' and stage!='analyze' else
+                     [(item[0],[item],[],count) for item,count in zip(inputs,totals)])
             with closing(library.connect()) as db, db:
                 db.execute("INSERT INTO ai_jobs(id,user,tool,state,done,total,artifacts,problem,created) "
                            "VALUES (?,?,?,'queued',0,?,'[]','',unixepoch())",(job,user,tool,total))
+                db.execute('INSERT INTO ai_job_stages VALUES (?,?)',(job,stage))
                 db.executemany("INSERT INTO ai_job_entries VALUES (?,?,?,'queued',0,?,'')",
                                ((job,i,unit[0],unit[3]) for i,unit in enumerate(units)))
-            future = pool.submit(run,job,tool,form,units,staging,dict(cfg),directory,models)
+            future = pool.submit(run,job,tool,form,units,staging,dict(cfg),directory,models,stage,row_forms)
             with queue_lock:
                 queue[job] = (future,staging)
             def forget(_):
