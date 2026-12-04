@@ -1,6 +1,6 @@
 """Rank near-duplicate images using compact, crop-aware visual signatures."""
 
-from itertools import groupby
+from itertools import groupby, islice
 
 import numpy as np
 from PIL import Image, ImageOps
@@ -174,14 +174,24 @@ class SearchIndex:
                 else:
                     self.blocks.pop(key, None)
 
-    def search(self, image, limit, include=None):
-        if not self.blocks or limit <= 0:
+    def search(self, image, limit, include=None, recent=None):
+        if (not self.blocks and not recent) or limit <= 0:
             return []
         queries, penalties = _query_views(image)
         count = max(limit * 4, 160)
         candidates = [[] for _ in queries]
-        for key, block in self.blocks.items():
-            eligible = np.flatnonzero([include(a) for a in block.assets]) if include else None
+        blocks = self.blocks.copy()
+        first_recent = max(blocks, default=-1) + 1
+        if recent:
+            rows = (r for r in recent.values() if r['search_features'] is not None)
+            key = first_recent
+            while batch := list(islice(rows, BLOCK_SIZE)):
+                blocks[key] = SignatureBlock(batch)
+                key += 1
+        for key, block in blocks.items():
+            shadowed = recent if key < first_recent else None
+            eligible = (np.flatnonzero([(not include or include(a)) and (not shadowed or a[0] not in shadowed)
+                                        for a in block.assets]) if include or shadowed else None)
             if eligible is not None and not eligible.size:
                 continue
             for query, pool in zip(queries, candidates):
@@ -199,6 +209,6 @@ class SearchIndex:
         ranked = []
         for key, group in groupby(np.unique(selected).astype(np.int64), key=lambda row: row // BLOCK_SIZE):
             local = np.fromiter(group, dtype=np.int64) % BLOCK_SIZE
-            ranked.extend(self.blocks[key].refine(local, queries, penalties))
+            ranked.extend(blocks[key].refine(local, queries, penalties))
         ranked.sort(key=lambda pair: (pair[1], pair[0][0]))
         return [(asset, max(0, round(100 * (1 - distance), 1))) for asset, distance in ranked[:limit]]

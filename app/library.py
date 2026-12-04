@@ -27,7 +27,7 @@ from .matching import BLOCK_SIZE, SearchIndex, signatures
 LOG = logging.getLogger(__name__)
 BATCH = 64
 SCAN_WORKERS = max(1, min(2, int(os.environ.get('GALLERY_SCAN_WORKERS', '1'))))
-SEARCH_REFRESH_SECONDS = 180
+SEARCH_REFRESH_SECONDS = 30
 
 SCHEMA = '''
 CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -196,6 +196,8 @@ class Library:
         self.interval = interval
         self.lock = Lock()
         self.search_lock = Lock()
+        self.delta_lock = Lock()
+        self.recent_search = {}
         self.search_revision = 0
         self.cached_revision = -1
         self.search_cached_at = 0.0
@@ -450,8 +452,15 @@ class Library:
                         db.executemany('INSERT INTO thumbnails VALUES (?, ?)', previews)
                         db.executemany('INSERT INTO regions VALUES (?, ?, ?)', regions)
                 if changes:
-                    self.search_revision += 1
-                    if self.search_index is None or not self.search_index.blocks:
+                    with self.delta_lock:
+                        self.search_revision += 1
+                        for row in changes:
+                            self.recent_search[row[0]] = dict(path=row[0], id=row[1], format=row[2],
+                                                              search_features=row[6], revision=self.search_revision)
+                        backlog = len(self.recent_search)
+                    if backlog >= BLOCK_SIZE:
+                        self._current_search_index()
+                    elif not self.search_index or monotonic() - self.search_cached_at >= SEARCH_REFRESH_SECONDS:
                         self.search_refresh.set()
                 if self.thumbnails:
                     for path, identity, *_ in changes:
@@ -694,8 +703,11 @@ class Library:
             if self.cached_revision != revision and not (throttle and reuse_during_scan):
                 with closing(self.connect()) as db:
                     db.execute('BEGIN')
-                    self.search_index = SearchIndex(db, self.search_index)
-                self.cached_revision = revision
+                    updated = SearchIndex(db, self.search_index)
+                with self.delta_lock:
+                    self.search_index = updated
+                    self.cached_revision = revision
+                    self.recent_search = {p:r for p,r in self.recent_search.items() if r['revision'] > revision}
                 self.search_cached_at = monotonic()
             if need_regions and self.region_cached_revision != self.cached_revision:
                 with closing(self.connect()) as db:
@@ -705,8 +717,11 @@ class Library:
             return self.search_index, self.region_index
 
     def search(self, query, limit=60, *, analysis=None, include=None, interactive=False, crop=False):
+        recent = None
         if interactive:
-            index = self.search_index
+            with self.delta_lock:
+                index = self.search_index
+                recent = self.recent_search.copy()
             regions = self.region_index if crop else None
             if crop and self.region_cached_revision != self.cached_revision:
                 self.region_requested = True
@@ -717,11 +732,17 @@ class Library:
                 raise LookupError('图库检索索引正在装载，请稍后再试')
         else:
             index, regions = self._current_search_index(need_regions=analysis is not None, throttle=interactive)
-        ranked = index.search(query, limit, include)
+        ranked = index.search(query, limit, include, recent)
         if analysis is not None:
             allowed = ({a[1] for block in index.blocks.values() for a in block.assets if include(a)}
                        if include and regions is not None else None)
             ranked = self._verify_regions(analysis, ranked, regions, limit, allowed)
+        if ranked:
+            marks = ','.join('?' for _ in ranked)
+            with closing(self.connect()) as db:
+                live = dict(db.execute(f'SELECT path,id FROM asset_catalog WHERE path IN ({marks}) AND error IS NULL',
+                                       tuple(asset[0] for asset, _ in ranked)))
+            ranked = [(asset, score) for asset, score in ranked if live.get(asset[0]) == asset[1]]
         return dict(items=[dict(_asset(*asset), score=score) for asset, score in ranked],
                     folder=self.folder)
 

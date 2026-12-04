@@ -255,7 +255,13 @@ with TemporaryDirectory() as temp:
         Image.new('RGB', (92, 60), 'gold').save(folder / 'late.png')
         with closing(app.extensions['library'].connect()) as db, db:
             db.execute("UPDATE assets SET added_at=NULL, width=NULL, height=NULL WHERE path='sample.tif'")
-        app.extensions['library']._run_scan(False)
+        library = app.extensions['library']
+        # Pin the previous snapshot while the scanner commits a new original.
+        with patch.object(library, '_current_search_index', return_value=(library.search_index,None)):
+            library._run_scan(False)
+            with (folder / 'late.png').open('rb') as ref:
+                match = client.post('/api/search', data={'image': (ref, 'query.png')})
+            assert match.json['items'][0]['name'] == 'late.png'
         assert client.get('/api/gallery').get_json()['items'][0]['name'] == 'late.png'
         filtered = client.get(f'/api/gallery?order=oldest&category={category_id}').get_json()
         assert filtered['total'] == 2
