@@ -9,7 +9,7 @@ import os
 import sqlite3
 import stat
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from datetime import datetime, timezone
 from itertools import islice
 from pathlib import Path, PureWindowsPath
@@ -20,7 +20,7 @@ from tempfile import NamedTemporaryFile
 from PIL import Image
 
 from .geometry import RegionIndex, Verifier, describe
-from .imaging import ImageRenderError, SUFFIXES, image_dimensions, png_bytes, search_images
+from .imaging import ImageRenderError, SUFFIXES, image_dimensions
 from .matching import BLOCK_SIZE, SearchIndex, signatures
 
 
@@ -407,7 +407,11 @@ class Library:
             incomplete = True
             self._scan_issue(error, path)
 
-        with closing(self.connect()) as db, ThreadPoolExecutor(max_workers=SCAN_WORKERS, thread_name_prefix='scan-image') as pool:
+        from .scan_worker import ScanDecoder
+        with ExitStack() as stack:
+            db = stack.enter_context(closing(self.connect()))
+            decoder = stack.enter_context(closing(ScanDecoder())) if Path('/proc/self/statm').is_file() else None
+            pool = stack.enter_context(ThreadPoolExecutor(max_workers=SCAN_WORKERS, thread_name_prefix='scan-image'))
             db.execute('PRAGMA temp_store=FILE')
             db.execute('CREATE TEMP TABLE scan_seen(path TEXT PRIMARY KEY) WITHOUT ROWID')
 
@@ -494,7 +498,7 @@ class Library:
                     added_at = (old[4] or old[0]) if old else scanned_at
                     if old and self.thumbnails:
                         replaced[path] = old[5]
-                    job = pool.submit(self._convert, folder, path, suffix[1:].upper(), stamp, added_at)
+                    job = pool.submit(self._convert, folder, path, suffix[1:].upper(), stamp, added_at, decoder)
                     jobs[job] = path
                     if len(jobs) >= SCAN_WORKERS * 2:
                         consume_completed()
@@ -598,7 +602,7 @@ class Library:
             LOG.debug('Cannot read dimensions for %r: %s', path, error)
             return None, None
 
-    def _convert(self, folder, path, file_format, stamp, added_at):
+    def _convert(self, folder, path, file_format, stamp, added_at, decoder=None):
         identity = repr((folder, path, stamp)).encode()
         row = (path, hashlib.sha256(identity).hexdigest(), file_format, *stamp)
         with self._open_file(str(Path(folder) / path)) as stream:
@@ -606,8 +610,13 @@ class Library:
                 return None
             dimensions = self._read_dimensions(stream, path)
             try:
-                image, analysis = search_images(stream, path, scan_dimensions=dimensions)
-                rendered = (signatures(image).tobytes(), png_bytes(image), describe(analysis), None)
+                from .scan_worker import render
+                large = not all(dimensions) or dimensions[0] * dimensions[1] > 2_000_000
+                if decoder and (large or file_format in ('PSD', 'PSB', 'TIF', 'TIFF', 'AI')):
+                    features, preview, packed, sketch = decoder.convert(self.source, Path(folder) / path, stamp, dimensions)
+                else:
+                    features, preview, packed, sketch = render(stream, path, dimensions)
+                rendered = (features, preview, (packed, sketch), None)
             except Exception as error:
                 LOG.debug('Cannot render %r: %s', path, error)
                 rendered = (None, None, (b'', b''), render_error_message(error))
