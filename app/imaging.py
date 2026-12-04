@@ -10,6 +10,8 @@ from pathlib import Path
 import numpy as np
 import pypdfium2 as pdfium
 from PIL import Image, ImageCms, ImageOps
+
+from .tiff import Directory, primary_canvas
 from psd_tools import PSDImage, ParseLimits
 from psd_tools.constants import ColorMode, Resource
 from psd_tools.psd import PSD
@@ -181,7 +183,11 @@ def _illustrator(stream, target):
 
 
 def _raster(stream, target):
-    with Image.open(stream, formats=RASTER_FORMATS) as source:
+    header = stream.read(4)
+    stream.seek(0)
+    is_tiff = header in (b'II*\x00', b'MM\x00*', b'II+\x00', b'MM\x00+')
+    canvas = primary_canvas(stream, check_canvas) if is_tiff else nullcontext(stream)
+    with canvas as pixels, Image.open(pixels, formats=RASTER_FORMATS) as source:
         if source.width * source.height > MAX_RASTER_PIXELS:
             raise ImageRenderError('图片超过 6400 万像素')
         ratio = None
@@ -212,6 +218,8 @@ def image_dimensions(stream, filename):
     if suffix == '.ai':
         return None, None
     try:
+        if suffix in ('.tif', '.tiff'):
+            return Directory(stream).dimensions()
         if suffix in ('.psd', '.psb'):
             header = stream.read(26)
             if len(header) != 26 or header[:4] != b'8BPS':

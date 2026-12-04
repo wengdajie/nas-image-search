@@ -12,12 +12,12 @@ from time import monotonic, sleep
 from zipfile import ZipFile
 from unittest.mock import patch
 
-from PIL import Image, ImageDraw, ImageOps
+from PIL import Image, ImageDraw, ImageOps, TiffImagePlugin
 from psd_tools import PSDImage
 
 from app import create_app
 from app.geometry import Verifier, describe
-from app.imaging import _merged_rgb
+from app.imaging import _merged_rgb, detail_png, image_dimensions
 from app.pinterest_public import parse_trends
 
 
@@ -34,6 +34,14 @@ with TemporaryDirectory() as temp:
     preview, ratio = _merged_rgb(BytesIO(encoded), len(encoded))
     assert preview.tobytes() == image.tobytes() and ratio == 0.5
     assert _merged_rgb(BytesIO(encoded), 28) is None
+    layered_tiff = BytesIO()
+    tags = TiffImagePlugin.ImageFileDirectory_v2()
+    tags[37724] = b'x' * (2 * 1024**2)
+    image.save(layered_tiff, 'TIFF', compression='tiff_lzw', tiffinfo=tags)
+    layered_tiff.seek(0)
+    assert image_dimensions(layered_tiff, 'layers.tif') == image.size
+    with Image.open(BytesIO(detail_png(layered_tiff, 'layers.tif'))) as decoded:
+        assert decoded.tobytes() == image.tobytes()
     image.save(folder / 'sample.tif')
     Image.new('RGB', image.size, 'tomato').save(folder / 'distractor.png')
     image.save(folder / 'ignored.pdf')
