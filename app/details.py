@@ -1,6 +1,5 @@
 """A manually curated catalog of folder-based detail templates."""
 import hashlib
-import io
 import json
 import logging
 import os
@@ -9,6 +8,8 @@ import stat
 from contextlib import closing
 from pathlib import Path, PurePosixPath
 from threading import Lock, Thread
+from tempfile import NamedTemporaryFile
+from time import time_ns
 
 from flask import jsonify, request, send_file
 from PIL import Image
@@ -27,6 +28,11 @@ CREATE TABLE IF NOT EXISTS detail_config (
 INSERT OR IGNORE INTO detail_config VALUES (1,'library','','[]');
 CREATE TABLE IF NOT EXISTS detail_templates (
     scope TEXT NOT NULL, path TEXT NOT NULL, files TEXT NOT NULL, PRIMARY KEY (scope,path));
+CREATE TABLE IF NOT EXISTS detail_order (
+    scope TEXT NOT NULL, path TEXT NOT NULL, ordinal INTEGER NOT NULL, PRIMARY KEY(scope,path));
+CREATE INDEX IF NOT EXISTS detail_page ON detail_order(scope,ordinal);
+CREATE TABLE IF NOT EXISTS detail_renders (
+    id TEXT PRIMARY KEY, bytes INTEGER NOT NULL, created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS detail_labels (
     scope TEXT NOT NULL, path TEXT NOT NULL, labels TEXT NOT NULL, tags TEXT NOT NULL,
     PRIMARY KEY (scope,path));
@@ -106,6 +112,24 @@ def bind_details(app, library):
     def item_name(path, folder):
         return (Path(folder).name or '根目录文件') if path == '.' else path
 
+    def index_order(db, key, folder, paths):
+        ordered = sorted(paths, key=lambda path: (sort_path(item_name(path, folder)), path))
+        db.execute('DELETE FROM detail_order WHERE scope=?', (key,))
+        db.executemany('INSERT INTO detail_order VALUES (?,?,?)',
+                       ((key, path, i) for i, path in enumerate(ordered)))
+
+    with closing(library.connect()) as db, db:
+        cfg = config(db)
+        _, key = current_scope(cfg)
+        if not db.execute('SELECT 1 FROM detail_order WHERE scope=? LIMIT 1', (key,)).fetchone():
+            paths = (r[0] for r in db.execute('SELECT path FROM detail_templates WHERE scope=?', (key,)))
+            index_order(db, key, cfg['folder'], paths)
+
+    cache_dir = library.db_path.parent / 'detail-previews'
+    cache_dir.mkdir(exist_ok=True)
+    render_slot = Lock()
+    budget = 512 * 1024**2
+
     def scan(source, folder):
         error = ''
         try:
@@ -116,6 +140,7 @@ def bind_details(app, library):
                 db.execute('DELETE FROM detail_templates WHERE scope=?', (key,))
                 db.executemany('INSERT INTO detail_templates VALUES (?,?,?)',
                                ((key, path, json.dumps(files, ensure_ascii=False)) for path, files in items.items()))
+                index_order(db, key, folder, items)
                 db.execute('UPDATE detail_config SET source=?,folder=? WHERE id=1', (source, folder))
         except (OSError, ValueError) as exc:
             error = '抓取失败，请检查模板路径和 NAS 目录读取权限。原有列表已保留。'
@@ -136,28 +161,36 @@ def bind_details(app, library):
             cfg = config(db)
             _, key = current_scope(cfg)
             groups = json.loads(cfg['groups'])
-            rows = db.execute("""SELECT t.path, l.labels, l.tags FROM detail_templates t
-                LEFT JOIN detail_labels l USING(scope,path) WHERE t.scope=?""", (key,))
+            db.create_function('fold', 1, str.casefold)
+            clauses = ['o.scope=?']
+            args = [key]
+            join = ''
+            choices = [(g['name'], request.args.get('group:' + g['name'])) for g in groups
+                       if request.args.get('group:' + g['name']) in g['options']]
+            if query or choices:
+                join = 'LEFT JOIN detail_labels l USING(scope,path)'
+            if query:
+                clauses.append("""(instr(fold(CASE WHEN o.path='.' THEN ? ELSE o.path END),?)>0
+                    OR EXISTS(SELECT 1 FROM json_each(l.tags) WHERE instr(fold(value),?)>0))""")
+                args.extend((item_name('.', cfg['folder']), query, query))
+            for name, chosen in choices:
+                clauses.append('EXISTS(SELECT 1 FROM json_each(l.labels) WHERE key=? AND value=?)')
+                args.extend((name, chosen))
+            selection = ' FROM detail_order o ' + join + ' WHERE ' + ' AND '.join(clauses)
+            total = db.execute('SELECT count(*)' + selection, args).fetchone()[0]
+            page = min(page, max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE))
+            rows = db.execute('WITH page AS (SELECT o.scope,o.path,o.ordinal' + selection +
+                              ' ORDER BY o.ordinal LIMIT ? OFFSET ?) '
+                              'SELECT p.path,t.files,l.labels,l.tags FROM page p '
+                              'JOIN detail_templates t USING(scope,path) LEFT JOIN detail_labels l USING(scope,path) '
+                              'ORDER BY p.ordinal', (*args, PAGE_SIZE, (page-1)*PAGE_SIZE))
             items = []
             for row in rows:
-                name = item_name(row['path'], cfg['folder'])
-                tags = json.loads(row['tags'] or '[]')
-                if query and not any(query in value.casefold() for value in [name, *tags]):
-                    continue
                 labels = json.loads(row['labels'] or '{}')
-                labels = {group['name']: labels[group['name']] for group in groups
-                          if labels.get(group['name']) in group['options']}
-                if any(labels.get(group['name']) != chosen for group in groups
-                       if (chosen := request.args.get('group:' + group['name'])) in group['options']):
-                    continue
-                items.append(dict(id=row['path'], name=name, tags=tags, labels=labels))
-            items.sort(key=lambda item: (sort_path(item['name']), item['id']))
-            total = len(items)
-            page = min(page, max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE))
-            items = items[(page - 1)*PAGE_SIZE:page*PAGE_SIZE]
-            for item in items:
-                item['files'] = json.loads(db.execute('SELECT files FROM detail_templates WHERE scope=? AND path=?',
-                                                       (key, item['id'])).fetchone()[0])
+                items.append(dict(id=row['path'], name=item_name(row['path'], cfg['folder']),
+                                  files=json.loads(row['files']), tags=json.loads(row['tags'] or '[]'),
+                                  labels={g['name']: labels[g['name']] for g in groups
+                                          if labels.get(g['name']) in g['options']}))
         return jsonify(items=items, page=page, total=total, page_size=PAGE_SIZE, groups=groups,
                        configured=bool(cfg['folder']), scope=key)
 
@@ -174,17 +207,56 @@ def bind_details(app, library):
             return jsonify(error='预览文件不存在'), 404
         path = Path(cfg['folder']) / folder_id / filename
         try:
-            mimetype = WEB_IMAGES.get(path.suffix.lower())
-            if mimetype:
-                stream = open_scoped_file(root, path)
-                try:
-                    return send_file(stream, mimetype=mimetype)
-                except Exception:
+            stream = open_scoped_file(root, path)
+            try:
+                stamp = os.fstat(stream.fileno())
+                identity = hashlib.sha256(os.fsencode(f'{key}/{path}/{stamp.st_size}/{stamp.st_mtime_ns}/{stamp.st_ctime_ns}')).hexdigest()
+                mimetype = WEB_IMAGES.get(path.suffix.lower())
+                if request.if_none_match.contains(identity):
+                    response = app.response_class(status=304)
+                elif mimetype:
+                    response = send_file(stream, mimetype=mimetype, etag=identity)
+                    stream = None  # The WSGI response owns this descriptor.
+                else:
+                    target = cache_dir / (identity + '.png')
+                    if not target.is_file():
+                        if not render_slot.acquire(blocking=False):
+                            return jsonify(error='正在生成其他模板预览'), 503, {'Retry-After': '2'}
+                        try:
+                            if not target.is_file():
+                                data = detail_png(stream, path.name)
+                                with NamedTemporaryFile(dir=cache_dir, delete=False) as tmp:
+                                    temporary = Path(tmp.name)
+                                try:
+                                    temporary.write_bytes(data)
+                                    temporary.replace(target)
+                                finally:
+                                    temporary.unlink(missing_ok=True)
+                                with closing(library.connect()) as db, db:
+                                    db.execute('INSERT OR REPLACE INTO detail_renders VALUES (?,?,?)',
+                                               (identity, len(data), time_ns()))
+                                    used = db.execute('SELECT sum(bytes) FROM detail_renders').fetchone()[0]
+                                    if used > budget:
+                                        for old, size in db.execute('SELECT id,bytes FROM detail_renders WHERE id!=? ORDER BY created', (identity,)).fetchall():
+                                            try:
+                                                (cache_dir / (old + '.png')).unlink(missing_ok=True)
+                                            except PermissionError:
+                                                continue
+                                            db.execute('DELETE FROM detail_renders WHERE id=?', (old,))
+                                            used -= size
+                                            if used <= budget:
+                                                break
+                        finally:
+                            render_slot.release()
+                    response = send_file(target, mimetype='image/png', etag=identity)
+                response.set_etag(identity)
+                response.cache_control.private = True
+                response.cache_control.no_cache = True
+                response.vary.add('Cookie')
+                return response
+            finally:
+                if stream is not None:
                     stream.close()
-                    raise
-            with open_scoped_file(root, path) as stream:
-                rendered = detail_png(stream, path.name)
-            return send_file(io.BytesIO(rendered), mimetype='image/png')
         except (FileNotFoundError, NotADirectoryError):
             return jsonify(error='文件已移动，请重新抓取'), 404
         except (OSError, ImageRenderError, Image.DecompressionBombError):

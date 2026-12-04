@@ -1,5 +1,7 @@
 """Rank near-duplicate images using compact, crop-aware visual signatures."""
 
+from itertools import groupby
+
 import numpy as np
 from PIL import Image, ImageOps
 
@@ -95,7 +97,7 @@ def _shortlist(distances, size):
     return np.argpartition(distances, size - 1)[:size]
 
 
-class SearchIndex:
+class SignatureBlock:
     def __init__(self, rows):
         self.assets = []
         blocks = []
@@ -119,28 +121,20 @@ class SearchIndex:
         distance += vertical * np.float32(.14 / 64)
         return distance
 
-    def search(self, image, limit, include=None):
-        if not self.assets or limit <= 0:
-            return []
-        eligible = (np.flatnonzero([include(asset) for asset in self.assets])
-                    if include else np.arange(len(self.assets)))
-        if not len(eligible):
-            return []
-        queries, penalties = _query_views(image)
-        candidates = []
-        for query, penalty in zip(queries, penalties):
-            visual = self._shape(self.bits, query['bits'])
-            mean = query['colors'].reshape(16, 3).sum(axis=0, dtype=np.uint16) // 16
-            mean = mean.astype(np.int16)
-            color_gap = np.abs(self.means[0] - mean[0])
-            color_gap += np.abs(self.means[1] - mean[1])
-            color_gap += np.abs(self.means[2] - mean[2])
-            visual += color_gap * np.float32(.12 / (3 * 255))
-            visual += _CROP_PENALTY + penalty
-            candidates.append(eligible[_shortlist(visual.min(axis=1)[eligible], max(limit * 4, 160))])
-        indexes = np.unique(np.concatenate(candidates))
+    def coarse(self, query):
+        visual = self._shape(self.bits, query['bits'])
+        mean = query['colors'].reshape(16, 3).mean(axis=0).astype(np.int16)
+        gap = np.abs(self.means[0] - mean[0])
+        gap += np.abs(self.means[1] - mean[1])
+        gap += np.abs(self.means[2] - mean[2])
+        visual += gap * np.float32(.12 / (3 * 255))
+        visual += np.minimum(np.abs(self.ratios.astype(np.int32) - query['ratio']) * np.float32(.05 / 300), .05)
+        visual += _CROP_PENALTY
+        return visual.min(axis=1)
+
+    def refine(self, indexes, queries, penalties):
         color = self.colors[indexes].astype(np.int16)
-        ratio = self.ratios[indexes].astype(np.int16)
+        ratio = self.ratios[indexes].astype(np.int32)
         bits = self.bits[:, indexes]
         best = np.full(len(indexes), np.inf, dtype=np.float32)
         for query, penalty in zip(queries, penalties):
@@ -150,5 +144,61 @@ class SearchIndex:
             distance += np.minimum(np.abs(ratio - query['ratio']) * np.float32(.05 / 300), .05)
             distance += _CROP_PENALTY + penalty
             np.minimum(best, distance.min(axis=1), out=best)
-        order = np.argsort(best, kind='stable')[:limit]
-        return [(self.assets[indexes[i]], max(0, round(100 * (1 - float(best[i])), 1))) for i in order]
+        return [(self.assets[i], float(score)) for i, score in zip(indexes, best)]
+
+
+# SQLite rowid ranges stay stable across scans. Only ranges touched by a committed
+# mutation are replaced; an in-flight search keeps its immutable snapshot.
+BLOCK_SIZE = 2048
+
+
+class SearchIndex:
+    def __init__(self, db, previous=None):
+        self.versions = dict(db.execute('SELECT block,version FROM search_blocks'))
+        self.blocks = dict(previous.blocks) if previous is not None else {}
+        fields = 'SELECT rowid,path,id,format,search_features FROM assets'
+        valid = 'error IS NULL AND search_features IS NOT NULL'
+        if previous is None:
+            rows = db.execute(f'{fields} NOT INDEXED WHERE {valid} ORDER BY rowid')
+            for key, group in groupby(rows, key=lambda row: row[0] // BLOCK_SIZE):
+                self.blocks[key] = SignatureBlock(group)
+        else:
+            for key, revision in self.versions.items():
+                if previous.versions.get(key) == revision:
+                    continue
+                rows = db.execute(f'{fields} WHERE rowid>=? AND rowid<? AND {valid} ORDER BY rowid',
+                                  (key * BLOCK_SIZE, (key + 1) * BLOCK_SIZE))
+                block = SignatureBlock(rows)
+                if block.assets:
+                    self.blocks[key] = block
+                else:
+                    self.blocks.pop(key, None)
+
+    def search(self, image, limit, include=None):
+        if not self.blocks or limit <= 0:
+            return []
+        queries, penalties = _query_views(image)
+        count = max(limit * 4, 160)
+        candidates = [[] for _ in queries]
+        for key, block in self.blocks.items():
+            eligible = np.flatnonzero([include(a) for a in block.assets]) if include else None
+            if eligible is not None and not eligible.size:
+                continue
+            for query, pool in zip(queries, candidates):
+                scores = block.coarse(query)
+                distances = scores[eligible] if eligible is not None else scores
+                top = _shortlist(distances, count)
+                indexes = eligible[top] if eligible is not None else top
+                pool.append((scores[indexes], key * BLOCK_SIZE + indexes))
+        selected = []
+        for pool in candidates:
+            if pool:
+                scores = np.concatenate([part[0] for part in pool])
+                indexes = np.concatenate([part[1] for part in pool])
+                selected.extend(indexes[_shortlist(scores, count)])
+        ranked = []
+        for key, group in groupby(np.unique(selected).astype(np.int64), key=lambda row: row // BLOCK_SIZE):
+            local = np.fromiter(group, dtype=np.int64) % BLOCK_SIZE
+            ranked.extend(self.blocks[key].refine(local, queries, penalties))
+        ranked.sort(key=lambda pair: (pair[1], pair[0][0]))
+        return [(asset, max(0, round(100 * (1 - distance), 1))) for asset, distance in ranked[:limit]]

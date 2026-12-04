@@ -38,9 +38,23 @@ function detailImage(scope, item, filename, linkToOriginal) {
   image.alt = filename;
   image.loading = "lazy";
   image.decoding = "async";
-  image.addEventListener("error", () => {
-    image.replaceWith(element("span", "detail-image-error", "无法预览"));
-  }, {once:true});
+  let attempts = 0;
+  image.onerror = () => {
+    if (!image.isConnected) return;
+    if (++attempts <= 4) {
+      setTimeout(() => { if (image.isConnected) image.src = src; }, attempts * 1800 + Math.random() * 600);
+      return;
+    }
+    const retry = element("button", "text-button", "重新载入预览");
+    retry.type = "button";
+    retry.onclick = event => {
+      event.preventDefault();
+      attempts = 0;
+      retry.replaceWith(image);
+      image.src = src;
+    };
+    image.replaceWith(retry);
+  };
   image.src = src;
   frame.append(image);
   return frame;

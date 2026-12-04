@@ -11,6 +11,7 @@ import stat
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
+from itertools import islice
 from pathlib import Path, PureWindowsPath
 from threading import Event, Lock, Thread
 from time import monotonic, sleep, time_ns
@@ -20,12 +21,12 @@ from PIL import Image
 
 from .geometry import RegionIndex, Verifier, describe
 from .imaging import ImageRenderError, SUFFIXES, image_dimensions, png_bytes, search_images
-from .matching import SearchIndex, signatures
+from .matching import BLOCK_SIZE, SearchIndex, signatures
 
 
 LOG = logging.getLogger(__name__)
 BATCH = 64
-SCAN_WORKERS = 2
+SCAN_WORKERS = max(1, min(2, int(os.environ.get('GALLERY_SCAN_WORKERS', '1'))))
 SEARCH_REFRESH_SECONDS = 180
 
 SCHEMA = '''
@@ -201,6 +202,7 @@ class Library:
         self.search_refresh = Event()
         self.search_background = False
         self.search_index = None
+        self.region_requested = False
         self.region_index = None
         self.region_cached_revision = -1
         self.scan_pending = False
@@ -220,6 +222,12 @@ class Library:
                 if column not in columns:
                     db.execute(f'ALTER TABLE assets ADD COLUMN {column} INTEGER')
             db.executescript(CATALOG_SCHEMA)
+            db.execute('CREATE TABLE IF NOT EXISTS search_blocks(block INTEGER PRIMARY KEY,version INTEGER NOT NULL)')
+            for event, row in [('INSERT', 'NEW'), ('DELETE', 'OLD'), ('UPDATE OF search_features,error,path,format,id', 'NEW')]:
+                name = event.split()[0].lower()
+                db.execute(f"""CREATE TRIGGER IF NOT EXISTS search_blocks_{name} AFTER {event} ON assets BEGIN
+                           INSERT INTO search_blocks VALUES ({row}.rowid / {BLOCK_SIZE},1)
+                           ON CONFLICT(block) DO UPDATE SET version=version+1; END""")
             with db:
                 db.execute('BEGIN IMMEDIATE')
                 counts = db.execute('SELECT indexed, failed FROM asset_counts WHERE id=1').fetchone()
@@ -285,7 +293,8 @@ class Library:
             self.search_refresh.wait()
             self.search_refresh.clear()
             try:
-                self._current_search_index(throttle=True)
+                self._current_search_index(throttle=True, need_regions=self.region_requested)
+                self.region_requested = False
             except Exception:
                 LOG.exception('Failed to refresh the image search cache')
 
@@ -399,12 +408,24 @@ class Library:
             self._scan_issue(error, path)
 
         with closing(self.connect()) as db, ThreadPoolExecutor(max_workers=SCAN_WORKERS, thread_name_prefix='scan-image') as pool:
-            previous = {row[0]: tuple(row)[1:] for row in db.execute("""
-                SELECT path,mtime,ctime,size,error,added_at,id
-                FROM asset_catalog
-            """)}
-            ready_regions = {row[0] for row in db.execute('SELECT id FROM regions')}
-            missing = set(previous)
+            db.execute('PRAGMA temp_store=FILE')
+            db.execute('CREATE TEMP TABLE scan_seen(path TEXT PRIMARY KEY) WITHOUT ROWID')
+
+            def inventory():
+                entries = self._scan_files(root, on_walk_error)
+                while batch := list(islice(entries, 128)):
+                    marks = ','.join('?' for _ in batch)
+                    paths = [entry[0] for entry in batch]
+                    previous = {r[0]: tuple(r)[1:] for r in db.execute(f"""
+                        SELECT path,mtime,ctime,size,error,added_at,id,
+                               EXISTS(SELECT 1 FROM regions WHERE regions.id=a.id)
+                        FROM asset_catalog a WHERE path IN ({marks})""", paths)}
+                    with db:
+                        db.executemany('INSERT OR IGNORE INTO scan_seen VALUES (?)', ((p,) for p in paths))
+                    for path, suffix, stamp in batch:
+                        yield path, suffix, stamp, previous.get(path)
+
+            replaced = {}
             jobs = {}
             changes = []
             details = []
@@ -426,13 +447,13 @@ class Library:
                         db.executemany('INSERT INTO regions VALUES (?, ?, ?)', regions)
                 if changes:
                     self.search_revision += 1
-                    if self.search_index is None or not self.search_index.assets:
+                    if self.search_index is None or not self.search_index.blocks:
                         self.search_refresh.set()
                 if self.thumbnails:
                     for path, identity, *_ in changes:
-                        old = previous.get(path)
-                        if old and old[-1] != identity:
-                            (self.thumbnails / (old[-1] + '.png')).unlink(missing_ok=True)
+                        old_id = replaced.pop(path, None)
+                        if old_id and old_id != identity:
+                            (self.thumbnails / (old_id + '.png')).unlink(missing_ok=True)
                 rate = round(checked / max(monotonic() - started, 1), 1)
                 self._publish_counts(db, checked=checked, updated=updated, pending=len(jobs), rate=rate)
                 flushed_at = checked
@@ -450,10 +471,12 @@ class Library:
                     try:
                         record = future.result()
                     except OSError as error:
+                        replaced.pop(path, None)
                         if error.errno not in (errno.ENOENT, errno.ELOOP, errno.ENOTDIR):
                             on_walk_error(error, path)
                         continue
                     if record is None:
+                        replaced.pop(path, None)
                         continue
                     metadata_row, preview, region = record
                     changes.append(metadata_row)
@@ -464,13 +487,13 @@ class Library:
 
             with self.lock:
                 self.progress['phase'] = 'index'
-            for path, suffix, stamp in self._scan_files(root, on_walk_error):
-                missing.discard(path)
-                old = previous.get(path)
+            for path, suffix, stamp, old in inventory():
                 checked += 1
                 if (not old or old[:3] != stamp or (manual and old[3])
-                        or (old[3] is None and old[-1] not in ready_regions)):
+                        or (old[3] is None and not old[6])):
                     added_at = (old[4] or old[0]) if old else scanned_at
+                    if old and self.thumbnails:
+                        replaced[path] = old[5]
                     job = pool.submit(self._convert, folder, path, suffix[1:].upper(), stamp, added_at)
                     jobs[job] = path
                     if len(jobs) >= SCAN_WORKERS * 2:
@@ -484,7 +507,7 @@ class Library:
                     except OSError as error:
                         on_walk_error(error, path)
                     else:
-                        details.append((*dimensions, old[0], old[-1]))
+                        details.append((*dimensions, old[0], old[5]))
                 if len(changes) >= 32 or (details and len(details) >= BATCH) or monotonic() - last_write >= 2:
                     flush()
                 elif checked - flushed_at >= 1024:
@@ -503,14 +526,16 @@ class Library:
                     return first['error'], 0
                 return '部分目录或文件读取失败，暂时保留此前的索引记录', 0
             removed = 0
-            if missing:
-                with db:
-                    removed = db.executemany('DELETE FROM assets WHERE path=?', ((path,) for path in missing)).rowcount
+            with db:
+                db.execute("""CREATE TEMP TABLE removed_files AS SELECT path,id FROM asset_catalog a
+                              WHERE NOT EXISTS(SELECT 1 FROM scan_seen s WHERE s.path=a.path)""")
+                removed = db.execute('DELETE FROM assets WHERE path IN (SELECT path FROM removed_files)').rowcount
+            if removed:
                 self.search_revision += 1
                 self._publish_counts(db)
                 if self.thumbnails:
-                    for path in missing:
-                        (self.thumbnails / (previous[path][-1] + '.png')).unlink(missing_ok=True)
+                    for identity, in db.execute('SELECT id FROM removed_files'):
+                        (self.thumbnails / (identity + '.png')).unlink(missing_ok=True)
         return '', removed
 
     def _save_thumbnail(self, identity, image):
@@ -607,7 +632,8 @@ class Library:
             'oldest': 'COALESCE(added_at,mtime) ASC, mtime ASC',
             'name': 'path COLLATE NOCASE'
         }[order]
-        conditions = ['error IS NULL']
+        source = 'asset_catalog a'
+        conditions = ['a.error IS NULL']
         parameters = []
         if folder != '.':
             conditions.append('path >= ? AND path < ?')
@@ -616,8 +642,8 @@ class Library:
             conditions.append('format IN (' + ','.join('?' for _ in formats) + ')')
             parameters.extend(formats)
         if category is not None:
-            conditions.append('''(width,height) IN
-                                 (SELECT width,height FROM size_options WHERE category=?)''')
+            source = 'size_options s CROSS JOIN asset_catalog a INDEXED BY gallery_dimensions'
+            conditions.extend(('s.category=?', 'a.width=s.width', 'a.height=s.height'))
             parameters.append(category)
         if added_from is not None:
             conditions.append('COALESCE(added_at,mtime) >= ?')
@@ -628,9 +654,9 @@ class Library:
         where = ' AND '.join(conditions)
         with closing(self.connect()) as db:
             db.execute('BEGIN')
-            total = (db.execute(f'SELECT COUNT(*) FROM asset_catalog WHERE {where}', parameters).fetchone()[0]
+            total = (db.execute(f'SELECT COUNT(*) FROM {source} WHERE {where}', parameters).fetchone()[0]
                      if parameters else db.execute('SELECT indexed FROM asset_counts WHERE id=1').fetchone()[0])
-            rows = db.execute(f'''SELECT path, id, format, width, height, COALESCE(added_at,mtime) FROM asset_catalog WHERE {where}
+            rows = db.execute(f'''SELECT a.path, a.id, a.format, a.width, a.height, COALESCE(added_at,mtime) FROM {source} WHERE {where}
                                   ORDER BY {sort}, path LIMIT ? OFFSET ?''',
                               (*parameters, size, (page - 1) * size))
             return dict(items=[dict(_asset(path, identity, file_format), width=width, height=height,
@@ -653,27 +679,29 @@ class Library:
     def _current_search_index(self, *, need_regions=False, throttle=False):
         with self.search_lock:
             revision = self.search_revision
-            reuse_during_scan = (self.search_index is not None and self.search_index.assets
+            reuse_during_scan = (self.search_index is not None and self.search_index.blocks
                                  and self.progress['running']
                                  and monotonic() - self.search_cached_at < SEARCH_REFRESH_SECONDS)
             if self.cached_revision != revision and not (throttle and reuse_during_scan):
                 with closing(self.connect()) as db:
-                    rows = db.execute('''SELECT path, id, format, search_features FROM assets NOT INDEXED
-                                         WHERE error IS NULL AND search_features IS NOT NULL''')
-                    self.search_index = SearchIndex(rows)
+                    db.execute('BEGIN')
+                    self.search_index = SearchIndex(db, self.search_index)
                 self.cached_revision = revision
                 self.search_cached_at = monotonic()
             if need_regions and self.region_cached_revision != self.cached_revision:
                 with closing(self.connect()) as db:
                     regions = db.execute('SELECT id, sketch FROM regions WHERE length(sketch) > 0')
-                    self.region_index = RegionIndex(regions)
+                    self.region_index = RegionIndex(regions, self.db_path.parent)
                 self.region_cached_revision = self.cached_revision
             return self.search_index, self.region_index
 
-    def search(self, query, limit=60, *, analysis=None, include=None, interactive=False):
-        if interactive and analysis is None:
+    def search(self, query, limit=60, *, analysis=None, include=None, interactive=False, crop=False):
+        if interactive:
             index = self.search_index
-            regions = None
+            regions = self.region_index if crop else None
+            if crop and self.region_cached_revision != self.cached_revision:
+                self.region_requested = True
+                self.search_refresh.set()
             if self.search_revision != self.cached_revision:
                 self.search_refresh.set()
             if index is None:
@@ -682,20 +710,23 @@ class Library:
             index, regions = self._current_search_index(need_regions=analysis is not None, throttle=interactive)
         ranked = index.search(query, limit, include)
         if analysis is not None:
-            allowed = {asset[1] for asset in index.assets if include(asset)} if include else None
+            allowed = ({a[1] for block in index.blocks.values() for a in block.assets if include(a)}
+                       if include and regions is not None else None)
             ranked = self._verify_regions(analysis, ranked, regions, limit, allowed)
         return dict(items=[dict(_asset(*asset), score=score) for asset, score in ranked],
                     folder=self.folder)
 
     def _verify_regions(self, query, ranked, regions, limit, allowed=None):
-        if not ranked or not regions.ids:
+        if not ranked:
             return ranked
         if ranked[0][1] == 100 and (len(ranked) < 2 or ranked[1][1] < 100):
             return ranked
         packed, sketch = describe(query)
         if not packed:
             return ranked
-        candidates = {*regions.candidates(sketch, allowed=allowed), *(asset[1] for asset, _ in ranked[:20])}
+        candidates = {asset[1] for asset, _ in ranked[:12]}
+        if regions is not None:
+            candidates.update(regions.candidates(sketch, allowed=allowed))
         placeholders = ','.join('?' for _ in candidates)
         results = {asset[1]: (asset, score) for asset, score in ranked}
         verified = {}

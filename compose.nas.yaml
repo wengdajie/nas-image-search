@@ -8,12 +8,21 @@ services:
     image: "${NAS_GALLERY_IMAGE:-ghcr.io/wengdajie/nas-image-search:latest}"
     pull_policy: missing
     restart: unless-stopped
+    cpus: "${NAS_GALLERY_CPUS:-1.0}"
+    mem_limit: "${NAS_GALLERY_MEMORY:-768m}"
+    memswap_limit: "${NAS_GALLERY_MEMORY:-768m}"
+    cpu_shares: 256
+    pids_limit: 128
     user: "0:0"
     group_add:
       - "${NAS_LIBRARY_GID:-10001}"
     ports:
       - "${NAS_GALLERY_BIND:-0.0.0.0}:${NAS_GALLERY_PORT:-${NAS_BROWSER_PORT:-6680}}:8080"
     environment:
+      GALLERY_DECODE_MB: "${NAS_GALLERY_DECODE_MB:-256}"
+      GALLERY_SCAN_WORKERS: "${NAS_SCAN_WORKERS:-1}"
+      MALLOC_ARENA_MAX: "2"
+      OMP_NUM_THREADS: "1"
       DETAIL_SOURCE_ID: "${NAS_DETAIL_TEMPLATE_PATH:-./detail-templates}"
       LIBRARY_SUBDIR: "${NAS_LIBRARY_SUBDIR:-.}"
       LIBRARY_SOURCE_ID: *library-path

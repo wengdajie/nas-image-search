@@ -348,9 +348,10 @@
         <h2>样机模板</h2>
         <p class="feedback">底图和蒙版使用相同画布尺寸。蒙版的透明区域露出图案，图案等比居中填满画布。</p>
         <form id="template-form" class="catalog-entry">
+          <label>产品组<input name="product_group" list="mockup-group-names" maxlength="60" placeholder="例如，彩银壳"><datalist id="mockup-group-names"></datalist></label>
           <div id="template-rows" class="catalog-rows"></div>
           <div class="file-inline">
-            <button id="template-add" class="button secondary" type="button">添加一套样机</button>
+            <button id="template-add" class="button secondary" type="button">添加一个颜色</button>
             <button id="template-save" class="button primary" type="submit">保存样机</button>
             <button id="template-cancel" class="button secondary" type="button" hidden>取消编辑</button>
           </div>

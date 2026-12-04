@@ -36,6 +36,8 @@ def bind_catalog(app, library):
             db.execute("""INSERT INTO size_options SELECT id,width,height FROM size_categories c
                           WHERE NOT EXISTS (SELECT 1 FROM size_options WHERE category=c.id)""")
             columns = {row['name'] for row in db.execute('PRAGMA table_info(mockup_templates)')}
+            if 'product_group' not in columns:
+                db.execute("ALTER TABLE mockup_templates ADD COLUMN product_group TEXT NOT NULL DEFAULT ''")
             if 'mask' not in columns:
                 db.execute('ALTER TABLE mockup_templates ADD COLUMN mask BLOB')
 
@@ -59,7 +61,7 @@ def bind_catalog(app, library):
             for row in db.execute('SELECT category,width,height FROM size_options ORDER BY width,height'):
                 categories[row['category']]['sizes'].append(dict(width=row['width'], height=row['height']))
             templates = [dict(row) for row in db.execute(
-                'SELECT id, name, x, y, width, height, radius, layer, fit, mask IS NOT NULL AS layered '
+                'SELECT id, name, product_group, x, y, width, height, radius, layer, fit, mask IS NOT NULL AS layered '
                 'FROM mockup_templates ORDER BY id')]
         return jsonify(categories=list(categories.values()), templates=templates)
 
@@ -152,8 +154,11 @@ def bind_catalog(app, library):
             names = request.form.getlist('names')
             if not 1 <= len(backgrounds) == len(masks) == len(names) <= 8:
                 return jsonify(error='请为每套模板分别上传一张底图和一张蒙版'), 400
+            group = request.form.get('product_group', '').strip()
+            if len(group) > 60:
+                return jsonify(error='产品组名称最多 60 个字符'), 400
             try:
-                rows = [((name.strip() or Path(base.filename or '').stem or '样机模板')[:60],
+                rows = [(group, (name.strip() or Path(base.filename or '').stem or '样机模板')[:60],
                          *upload_layers(base, mask)) for name, base, mask in zip(names, backgrounds, masks)]
             except (OSError, Image.DecompressionBombError):
                 return jsonify(error='底图或蒙版无法读取，请检查图片格式'), 422
@@ -163,8 +168,8 @@ def bind_catalog(app, library):
                 db.execute('BEGIN IMMEDIATE')
                 if db.execute('SELECT COUNT(*) FROM mockup_templates').fetchone()[0] + len(rows) > 40:
                     return jsonify(error='最多可保存 40 个模板'), 409
-                db.executemany('''INSERT INTO mockup_templates(name,image,mask,x,y,width,height,radius,layer,fit)
-                                  VALUES (?,?,?,0,0,100,100,0,'back','cover')''', rows)
+                db.executemany('''INSERT INTO mockup_templates(product_group,name,image,mask,x,y,width,height,radius,layer,fit)
+                                  VALUES (?,?,?,?,0,0,100,100,0,'back','cover')''', rows)
             return jsonify(count=len(rows)), 201
         uploads = request.files.getlist('templates')
         if not 1 <= len(uploads) <= 8:
@@ -199,6 +204,9 @@ def bind_catalog(app, library):
         if not isinstance(name, str) or not 1 <= len(name.strip()) <= 60:
             return jsonify(error='模板名称须为 1 至 60 个字符'), 400
         if not request.is_json:
+            group = data.get('product_group')
+            if group is not None and len(group.strip()) > 60:
+                return jsonify(error='产品组名称最多 60 个字符'), 400
             background, mask = request.files.get('backgrounds'), request.files.get('masks')
             if bool(background) != bool(mask):
                 return jsonify(error='替换时请同时上传底图和蒙版'), 400
@@ -209,6 +217,8 @@ def bind_catalog(app, library):
             except ValueError as error:
                 return jsonify(error=str(error)), 400
             with closing(library.connect()) as db, db:
+                if group is not None:
+                    db.execute('UPDATE mockup_templates SET product_group=? WHERE id=?', (group.strip(), identity))
                 if layers:
                     result = db.execute('UPDATE mockup_templates SET name=?, image=?, mask=? WHERE id=?',
                                         (name.strip(), *layers, identity))

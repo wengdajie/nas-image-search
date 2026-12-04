@@ -1,5 +1,7 @@
 """Shortlist detailed image regions and verify a shared geometric transform."""
 
+from tempfile import TemporaryFile
+from itertools import islice
 from threading import local
 
 import cv2
@@ -38,28 +40,40 @@ def _unpack(packed):
 
 
 class RegionIndex:
-    def __init__(self, rows):
-        self.ids = []
-        chunks = []
-        for identity, sketch in rows:
-            self.ids.append(identity)
-            chunks.append(sketch)
-        self.matrix = np.frombuffer(b''.join(chunks), dtype='<u8').reshape(-1, _SKETCH_WORDS)
-        self.density = np.sqrt(np.bitwise_count(self.matrix).sum(axis=1, dtype=np.uint16))
+    # Sketch pages live in the OS file cache and can be reclaimed under pressure.
+    record = np.dtype([('id', 'u1', 32), ('matrix', '<u8', _SKETCH_WORDS), ('density', '<f4')])
+
+    def __init__(self, rows, directory):
+        self.file = TemporaryFile(dir=directory)
+        rows = iter(rows)
+        count = 0
+        while batch := list(islice(rows, 1024)):
+            page = np.empty(len(batch), dtype=self.record)
+            for i, (identity, sketch) in enumerate(batch):
+                page['id'][i] = np.frombuffer(bytes.fromhex(identity), dtype='u1')
+                page['matrix'][i] = np.frombuffer(sketch, dtype='<u8')
+            page['density'] = np.sqrt(np.bitwise_count(page['matrix']).sum(axis=1, dtype=np.uint16))
+            self.file.write(page.tobytes())
+            count += len(batch)
+        self.file.flush()
+        self.rows = np.memmap(self.file, dtype=self.record, mode='r', shape=(count,)) if count else ()
 
     def candidates(self, sketch, limit=36, allowed=None):
-        if not sketch or not self.ids:
+        if not sketch:
             return []
         query = np.frombuffer(sketch, dtype='<u8')
-        overlap = np.bitwise_count(self.matrix & query).sum(axis=1, dtype=np.uint16) / self.density
-        eligible = (np.flatnonzero([identity in allowed for identity in self.ids])
-                    if allowed is not None else np.arange(len(overlap)))
-        if not len(eligible):
-            return []
-        overlap = overlap[eligible]
-        limit = min(limit, len(overlap))
-        indexes = np.argpartition(overlap, len(overlap) - limit)[-limit:]
-        return [self.ids[eligible[i]] for i in indexes[np.argsort(overlap[indexes])[::-1]]]
+        best = []
+        for offset in range(0, len(self.rows), 2048):
+            page = self.rows[offset:offset + 2048]
+            scores = np.bitwise_count(page['matrix'] & query).sum(axis=1, dtype=np.uint16) / page['density']
+            eligible = (np.flatnonzero([key.tobytes().hex() in allowed for key in page['id']])
+                        if allowed is not None else np.arange(len(page)))
+            n = min(limit, len(eligible))
+            if n:
+                top = eligible[np.argpartition(scores[eligible], -n)[-n:]]
+                best.extend((float(scores[i]), page['id'][i].tobytes().hex()) for i in top)
+        best.sort(reverse=True)
+        return [key for _, key in best[:limit]]
 
 
 class Verifier:

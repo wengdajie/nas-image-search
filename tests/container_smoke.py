@@ -97,6 +97,15 @@ with TemporaryDirectory() as temp:
             with member.get('/api/detail/preview', query_string=url) as view:
                 assert view.status_code == 200
                 assert Image.open(BytesIO(view.data)).size == expected
+        with patch('app.details.detail_png', side_effect=AssertionError('cached preview was decoded again')):
+            with member.get('/api/detail/preview', query_string=url) as cached:
+                assert cached.status_code == 200 and cached.cache_control.private
+                etag = cached.headers['ETag']
+            assert member.get('/api/detail/preview', query_string=url, headers={'If-None-Match': etag}).status_code == 304
+        Image.new('RGB', (441, 300), 'lime').save(nested / '图 10.tif')
+        with member.get('/api/detail/preview', query_string=url, headers={'If-None-Match': etag}) as changed:
+            assert changed.status_code == 200 and changed.headers['ETag'] != etag
+            assert Image.open(BytesIO(changed.data)).size == (441, 300)
         groups = dict(groups=[dict(name='产品分类', options=['菲林', 'UV'])])
         assert client.post('/api/admin/detail/groups', json=groups, headers=headers).status_code == 200
         labels = dict(id=template['id'], scope=scope, labels={'产品分类': 'UV'}, tags=['磨砂'])
@@ -215,12 +224,18 @@ with TemporaryDirectory() as temp:
         ImageDraw.Draw(mask).rectangle((0, 0, 220, 28), fill='black')
         mask.save(overlay, 'PNG')
         layered = client.post('/api/catalog/templates', headers=catalog_headers, data={
-            'names': ['分层'], 'backgrounds': (BytesIO(bottom.getvalue()), 'base.png'),
+            'product_group': '保护壳', 'names': ['分层'], 'backgrounds': (BytesIO(bottom.getvalue()), 'base.png'),
             'masks': (BytesIO(overlay.getvalue()), 'mask.png'),
         })
         assert layered.status_code == 201
         new_template = client.get('/api/catalog').json['templates'][-1]
         assert new_template['layered'] and new_template['name'] == '分层'
+        assert new_template['product_group'] == '保护壳'
+        legacy = settings['templates'][0]
+        assert legacy['product_group'] == ''
+        assert client.post(f"/api/catalog/templates/{legacy['id']}", headers=catalog_headers,
+                           data=dict(name='红色', product_group='保护壳')).status_code == 200
+        assert sum(t['product_group'] == '保护壳' for t in client.get('/api/catalog').json['templates']) == 2
         with client.get(f"/api/catalog/templates/{new_template['id']}/mask") as response:
             assert Image.open(BytesIO(response.data)).getpixel((80,80))[3] == 0
         for template in settings['templates']:

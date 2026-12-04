@@ -2,6 +2,12 @@
 
 一个在 NAS 或局域网主机上运行的 Docker 图库。支持以图搜图、Pinterest 和 Google 在线搜图、原件下载和批量文件管理。
 
+## 低配置 NAS 与多颜色样机
+
+默认给图库容器分配最多一个 CPU 核、768 MiB 内存，禁用额外的容器交换空间。扫描默认使用一个转换线程。可在项目的 `.env` 设置 `NAS_GALLERY_CPUS`、`NAS_GALLERY_MEMORY`、`NAS_SCAN_WORKERS`（1 或 2），重新创建图库容器后生效。已有自定义 Compose 的项目需要同步服务中的资源配置。单次解码预算默认 256 MiB，可用 `NAS_GALLERY_DECODE_MB` 调整。超出预算的 Photoshop 素材优先使用嵌入预览，缺少可用预览的超大文件会记入扫描问题。
+
+在管理设置的「样机模板」填写产品组，每个颜色各添加一套底图和蒙版。图库的「样机预览」选择产品组后会同时显示该组各色效果。已有样机可通过「编辑」加入产品组。详情模板的原尺寸转换结果自动保存在 `data/detail-previews`，根据源文件状态更新，缓存预算为 512 MiB。
+
 ## 群晖 Container Manager 全新部署
 
 1. 在 File Station 中选择项目存放位置，例如 `/volume1/docker/nas-gallery-new`。新建一个空目录，并在其中创建 `data` 和 `thumbnails`。Docker Compose 也能自动创建这两个目录。原图库使用另一个现有目录，安装包和项目数据都放在原图库之外。

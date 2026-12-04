@@ -8,6 +8,8 @@ async function refreshCatalog() {
   catalogState.loaded = true;
   catalogState.categories = data.categories;
   catalogState.templates = data.templates;
+  const groups = [...new Set(data.templates.map(item => item.product_group).filter(Boolean))];
+  byId("mockup-group-names").replaceChildren(...groups.map(name => new Option(name, name)));
   const select = byId("search-size");
   const current = select.value;
   select.replaceChildren(new Option("全部尺寸", ""), ...data.categories.map(category =>
@@ -72,7 +74,7 @@ function renderCatalog() {
     thumb.src = templateUrl(item.id);
     thumb.loading = "lazy";
     thumb.alt = "";
-    li.append(thumb, element("span", "", item.name + (item.layered ? "" : " · 旧模板")),
+    li.append(thumb, element("span", "", (item.product_group ? item.product_group + " / " : "") + item.name + (item.layered ? "" : " · 旧模板")),
       catalogButton("编辑", () => setTemplateEdit(item)), removeCatalogItem("/templates/" + item.id, item.name));
     return li;
   }));
@@ -118,7 +120,7 @@ function addTemplateRow(item = null) {
   const rows = byId("template-rows");
   if (rows.children.length >= 8) return;
   const row = element("div", "catalog-option-row template-option-row");
-  const name = rowInput(row, "名称", item ? "name" : "names", {maxLength:60, required:Boolean(item), value:item?.name || ""});
+  const name = rowInput(row, "颜色或款式名称", item ? "name" : "names", {maxLength:60, required:Boolean(item), value:item?.name || ""});
   rowInput(row, "底图", "backgrounds", {type:"file", accept:".png,.jpg,.jpeg,.webp", required:!item});
   rowInput(row, "透明蒙版", "masks", {type:"file", accept:".png,.webp", required:!item});
   if (!item) row.append(catalogButton("移除", () => {
@@ -130,6 +132,7 @@ function addTemplateRow(item = null) {
 
 function setTemplateEdit(item = null) {
   catalogState.edit = item;
+  templateForm.elements.product_group.value = item?.product_group || "";
   byId("template-rows").replaceChildren();
   addTemplateRow(item);
   byId("template-add").hidden = Boolean(item);
@@ -277,24 +280,48 @@ async function openMockups(item) {
       feedback("mockup-feedback", "请先在「设置」中添加样机模板。");
       return;
     }
-    catalogState.selected ??= new Set(catalogState.templates.slice(0, 4).map(template => template.id));
+    const groups = new Map();
+    for (const template of catalogState.templates) {
+      const key = template.product_group || null;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(template);
+    }
+    const available = [...groups.keys()];
+    catalogState.group = groups.has(catalogState.group) ? catalogState.group : available[0];
     const identity = item.thumbnail.split("/").pop();
     catalogState.art = loadBitmap("/api/catalog/art/" + identity);
     catalogState.art.catch(() => {});
-    byId("mockup-select").replaceChildren(...catalogState.templates.map(template => {
-      const field = element("label", "mockup-option");
-      const checkbox = element("input");
-      checkbox.type = "checkbox";
-      checkbox.checked = catalogState.selected.has(template.id);
-      checkbox.addEventListener("change", () => {
-        if (checkbox.checked) catalogState.selected.add(template.id);
-        else catalogState.selected.delete(template.id);
-        renderMockups();
-      });
-      field.append(checkbox, template.name);
-      return field;
-    }));
-    renderMockups();
+    const label = element("label", "mockup-option", "产品组");
+    const select = element("select");
+    for (const [key, variants] of groups) {
+      const name = variants[0].product_group || "未分组";
+      select.add(new Option(name + " · " + variants.length + " 款", String(available.indexOf(key))));
+    }
+    select.selectedIndex = available.indexOf(catalogState.group);
+    label.append(select);
+    const choices = element("div", "mockup-select");
+    function chooseGroup() {
+      catalogState.group = available[select.selectedIndex];
+      const variants = groups.get(catalogState.group);
+      catalogState.selected = new Set((catalogState.group ? variants : variants.slice(0, 4)).map(variant => variant.id));
+      choices.replaceChildren(...variants.map(variant => {
+        const field = element("label", "mockup-option");
+        const input = element("input");
+        input.type = "checkbox";
+        input.checked = catalogState.selected.has(variant.id);
+        input.onchange = () => {
+          if (input.checked) catalogState.selected.add(variant.id);
+          else catalogState.selected.delete(variant.id);
+          renderMockups();
+        };
+        field.append(input, variant.name);
+        return field;
+      }));
+      renderMockups();
+    }
+    select.onchange = chooseGroup;
+    byId("mockup-select").replaceChildren(label, choices);
+    chooseGroup();
   } catch (error) { feedback("mockup-feedback", error.message, true); }
 }
 byId("mockup-close").addEventListener("click", () => byId("mockup-dialog").close());

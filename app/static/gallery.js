@@ -183,10 +183,11 @@ function makeCard(item, folder, first, downloadOnly) {
 
 function render(payload, search) {
   results.hidden = false;
-  label("results-title", payload.mode === "original" ? "原稿候选" : search ? "相似素材" : "全部素材");
+  const filtered = !search && Object.values(state.galleryFilters).some(Boolean);
+  label("results-title", payload.mode === "original" ? "原稿候选" : search ? "相似素材" : filtered ? "筛选结果" : "全部素材");
   label("results-summary", search
     ? payload.items.length + " 个结果 · " + "按相似度排序" + " · 匹配 " + payload.elapsed_ms + " ms"
-    : payload.total + " 个已索引素材");
+    : payload.total + (filtered ? " 个匹配素材" : " 个已索引素材"));
   byId("gallery-display").hidden = search;
   const grid = byId("grid");
   const paint = ++state.paint;
@@ -199,7 +200,6 @@ function render(payload, search) {
     if (offset + batch < payload.items.length) requestAnimationFrame(() => append(offset + batch));
   }
   append(0);
-  const filtered = !search && Object.values(state.galleryFilters).some(Boolean);
   byId("empty").hidden = payload.items.length !== 0;
   label("empty-title", search || filtered
     ? "索引中没有符合条件的结果" : state.running ? "正在建立索引" : "图库暂无可用素材");
@@ -515,17 +515,24 @@ for (const button of document.querySelectorAll("[data-match]")) {
     if (state.image) search(state.image, state.crop);
   });
 }
+function applyGalleryFilters() {
+  if (state.view !== "gallery") return;
+  try {
+    state.galleryFilters = readGalleryFilters();
+    state.page = 1;
+    feedback("gallery-filter-feedback", "");
+    results.setAttribute("aria-busy", "true");
+    byId("grid").replaceChildren();
+    byId("empty").hidden = byId("pager").hidden = true;
+    label("results-summary", "正在筛选…");
+    showGallery(1);
+  } catch (error) { feedback("gallery-filter-feedback", error.message, true); }
+}
 byId("search-filters").addEventListener("submit", event => {
   event.preventDefault();
-  if (state.view === "gallery") {
-    try {
-      state.galleryFilters = readGalleryFilters();
-      feedback("gallery-filter-feedback", "");
-      showGallery(1);
-    } catch (error) { feedback("gallery-filter-feedback", error.message, true); }
-  }
-  else if (state.image) search(state.image, state.crop);
+  applyGalleryFilters();
 });
+byId("search-filters").addEventListener("change", applyGalleryFilters);
 
 byId("lens-google").addEventListener("click", event => {
   const reference = state.image;

@@ -52,8 +52,8 @@ def create_app(config=None):
                       app.config['LIBRARY_SUBDIR'], app.config['SCAN_INTERVAL_SECONDS'],
                       app.config['LIBRARY_SOURCE_ID'], app.config['THUMBNAIL_DIR'])
     app.extensions['library'] = library
-    search_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="reference-search")
-    search_slots = BoundedSemaphore(2)
+    search_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="reference-search")
+    search_slots = BoundedSemaphore(1)
     thumb_slots = BoundedSemaphore(2)
     bind_accounts(app, library)
     bind_ai_workflows(app, library)
@@ -97,7 +97,7 @@ def create_app(config=None):
         if category_id is not None:
             with closing(library.connect()) as db:
                 allowed = {row[0] for row in db.execute(
-                    """SELECT a.id FROM size_options s JOIN assets a ON a.width=s.width AND a.height=s.height
+                    """SELECT a.id FROM size_options s JOIN asset_catalog a ON a.width=s.width AND a.height=s.height
                        WHERE s.category=? AND a.error IS NULL""", (category_id,))}
         if folder == '.' and not formats and allowed is None:
             return None
@@ -116,7 +116,7 @@ def create_app(config=None):
             "default-src 'self'; img-src 'self' data: blob:; object-src 'none'; "
             "base-uri 'none'; frame-ancestors 'none'; form-action 'self' https://lens.google.com https://www.google.com"
         )
-        cacheable_thumb = request.endpoint == 'thumb' and response.status_code in (200,304)
+        cacheable_thumb = request.endpoint in ('thumb', 'detail_preview') and response.status_code in (200,304)
         if request.path.startswith('/api/') and not cacheable_thumb:
             response.headers['Cache-Control'] = 'no-store'
         return response
@@ -233,7 +233,7 @@ def create_app(config=None):
                     image = analysis.resize((WIDTH, max(1, round(WIDTH * analysis.height / analysis.width))))
                 limit = 30 if mode == 'similar' else 60
                 result = library.search(image, limit, include=include,
-                                         analysis=analysis if mode == 'original' and crop else None,
+                                         analysis=analysis if mode == 'original' else None, crop=bool(crop),
                                          interactive=True)
                 result['elapsed_ms'] = max(1, round((perf_counter() - started)*1000))
                 result['preview'] = 'data:image/png;base64,'+b64encode(png_bytes(preview)).decode('ascii')

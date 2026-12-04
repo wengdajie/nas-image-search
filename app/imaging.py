@@ -1,6 +1,7 @@
 """Render design files and describe their appearance at thumbnail resolution."""
 
 import io
+import os
 import struct
 import threading
 from contextlib import nullcontext
@@ -30,6 +31,12 @@ REFERENCE_RENDER_LOCK = threading.Lock()
 INTERACTIVE_RASTER = frozenset({'.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp'})
 MAX_PSD_BYTES = 256 * 1024**2
 MAX_RASTER_PIXELS = 64_000_000
+DECODE_BUDGET = max(32, int(os.environ.get('GALLERY_DECODE_MB', '256'))) * 1024**2
+
+
+def check_canvas(width, height, bytes_per_pixel):
+    if width * height * bytes_per_pixel > DECODE_BUDGET:
+        raise ImageRenderError('此画布超出单次解码预算，可嵌入 Photoshop 预览或调高 NAS_GALLERY_DECODE_MB')
 
 class ImageRenderError(ValueError):
     """An image cannot be rendered within the supported formats or limits."""
@@ -89,7 +96,7 @@ def _merged_rgb(stream, file_size):
         stream.seek(length, io.SEEK_CUR)
         data = ImageData.read(stream)
     psd = PSDImage(PSD(header, color, resources, LayerAndMaskInformation(), data))
-    psd._max_alloc_bytes = 384 * 1024**2
+    psd._max_alloc_bytes = min(DECODE_BUDGET, 384 * 1024**2)
     image = psd.topil()
     return (image, header.height / header.width) if image is not None else None
 
@@ -106,6 +113,14 @@ def _photoshop(stream, target, *, embedded=True):
         if preview is not None:
             return (*preview, 'Photoshop 嵌入 JPEG 预览')
         raise ImageRenderError('大型 PSD/PSB 需要嵌入 Photoshop JPEG 缩略图')
+    stream.seek(0)
+    header = FileHeader.read(stream)
+    try:
+        check_canvas(header.width, header.height, max(12, header.channels * (header.depth // 8) * 3))
+    except ImageRenderError:
+        if preview is not None:
+            return (*preview, 'Photoshop 嵌入 JPEG 预览')
+        raise
     if target is not None:
         stream.seek(0)
         try:
@@ -116,7 +131,7 @@ def _photoshop(stream, target, *, embedded=True):
             pass
     stream.seek(0)
     try:
-        psd = PSDImage.open(stream, max_alloc_bytes=384 * 1024**2,
+        psd = PSDImage.open(stream, max_alloc_bytes=min(DECODE_BUDGET, 384 * 1024**2),
                             limits=ParseLimits(max_read_bytes=MAX_PSD_BYTES,
                                                max_total_bytes=MAX_PSD_BYTES))
         if psd.width * psd.height > MAX_RASTER_PIXELS:
@@ -155,6 +170,7 @@ def _illustrator(stream, target):
             if target is None and (width + 1) * (height + 1) > MAX_RASTER_PIXELS:
                 raise ImageRenderError('AI 画板超过 6400 万像素')
             scale = 1 if target is None else target / max(width, height)
+            check_canvas(max(1, round(width * scale)), max(1, round(height * scale)), 12)
             bitmap = page.render(scale=scale, rev_byteorder=True)
             try:
                 return bitmap.to_pil().copy(), height / width
@@ -175,6 +191,7 @@ def _raster(stream, target):
                 ratio = 1 / ratio
             scale = min(1, target / max(source.size))
             source.draft(None, tuple(max(1, round(dimension * scale)) for dimension in source.size))
+        check_canvas(source.width, source.height, 12)
         image = ImageOps.exif_transpose(source)
         return image, ratio if ratio is not None else image.height / image.width
 
