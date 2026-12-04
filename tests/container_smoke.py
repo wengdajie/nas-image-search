@@ -156,6 +156,11 @@ with TemporaryDirectory() as temp:
         assert similar['items'][0]['name'] == 'distractor.png'
         assert client.post('/api/scan', json={'folder': '.'}, headers={'X-NAS-CSRF': csrf}).status_code == 400
         assert client.get('/api/status').get_json()['folder'] == 'test'
+        image_url = client.get('/api/gallery').get_json()['items'][0]['thumbnail']
+        thumbnail_response = client.get(image_url)
+        assert thumbnail_response.status_code == 200
+        assert thumbnail_response.cache_control.private and thumbnail_response.cache_control.max_age == 900
+        assert client.get(image_url, headers={'If-None-Match': thumbnail_response.headers['ETag']}).status_code == 304
 
         with patch('app.library.os.scandir', side_effect=PermissionError(13, 'permission denied')):
             app.extensions['library']._run_scan(False)

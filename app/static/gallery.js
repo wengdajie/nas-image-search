@@ -127,6 +127,14 @@ function makeCard(item, folder, first, downloadOnly) {
   image.loading = "lazy";
   image.decoding = "async";
   image.alt = "";
+  let retries = 0;
+  image.onerror = () => {
+    if (retries >= 4 || !image.isConnected) return;
+    const attempt = ++retries;
+    setTimeout(() => {
+      if (image.isConnected) image.src = item.thumbnail + "?retry=" + attempt;
+    }, 450 * 2 ** attempt + Math.random() * 350);
+  };
   image.src = item.thumbnail;
   const preview = element("button", "card-preview");
   preview.type = "button";

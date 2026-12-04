@@ -54,6 +54,7 @@ def create_app(config=None):
     app.extensions['library'] = library
     search_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="reference-search")
     search_slots = BoundedSemaphore(2)
+    thumb_slots = BoundedSemaphore(2)
     bind_accounts(app, library)
     bind_ai_workflows(app, library)
     bind_markets(app, library)
@@ -115,7 +116,8 @@ def create_app(config=None):
             "default-src 'self'; img-src 'self' data: blob:; object-src 'none'; "
             "base-uri 'none'; frame-ancestors 'none'; form-action 'self' https://lens.google.com https://www.google.com"
         )
-        if request.path.startswith('/api/'):
+        cacheable_thumb = request.endpoint == 'thumb' and response.status_code in (200,304)
+        if request.path.startswith('/api/') and not cacheable_thumb:
             response.headers['Cache-Control'] = 'no-store'
         return response
 
@@ -165,10 +167,19 @@ def create_app(config=None):
     def thumb(identity):
         if len(identity) != 64 or any(c not in '0123456789abcdef' for c in identity):
             return error('找不到该缩略图', 404)
-        image = library.thumb(identity)
+        if not thumb_slots.acquire(blocking=False):
+            return jsonify(error='缩略图正在加载，请稍候'), 503, {'Retry-After': '1'}
+        try:
+            image = library.thumb(identity)
+        finally:
+            thumb_slots.release()
         if image is None:
             return error('找不到该缩略图', 404)
-        return send_file(io.BytesIO(image), mimetype='image/png')
+        response = send_file(io.BytesIO(image), mimetype='image/png', etag=identity, max_age=900)
+        response.cache_control.public = False
+        response.cache_control.private = True
+        response.vary.add('Cookie')
+        return response
 
     @app.post('/api/scan')
     def scan():
