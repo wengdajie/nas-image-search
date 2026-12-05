@@ -282,28 +282,31 @@ async function openMockups(item) {
     }
     const groups = new Map();
     for (const template of catalogState.templates) {
-      const key = template.product_group || null;
+      const key = template.product_group ? "group:" + template.product_group : "template:" + template.id;
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(template);
     }
     const available = [...groups.keys()];
-    catalogState.group = groups.has(catalogState.group) ? catalogState.group : available[0];
+    catalogState.selected = new Set();
     const identity = item.thumbnail.split("/").pop();
-    catalogState.art = loadBitmap("/api/catalog/art/" + identity);
-    catalogState.art.catch(() => {});
+
     const label = element("label", "mockup-option", "产品组");
     const select = element("select");
+    const prompt = new Option("请选择产品", "", true, true);
+    prompt.disabled = true;
+    select.add(prompt);
     for (const [key, variants] of groups) {
-      const name = variants[0].product_group || "未分组";
+      const name = variants[0].product_group || variants[0].name;
       select.add(new Option(name + " · " + variants.length + " 款", String(available.indexOf(key))));
     }
-    select.selectedIndex = available.indexOf(catalogState.group);
+
     label.append(select);
     const choices = element("div", "mockup-select");
     function chooseGroup() {
-      catalogState.group = available[select.selectedIndex];
-      const variants = groups.get(catalogState.group);
-      catalogState.selected = new Set((catalogState.group ? variants : variants.slice(0, 4)).map(variant => variant.id));
+      const variants = groups.get(available[Number(select.value)]);
+      catalogState.art ??= loadBitmap("/api/catalog/art/" + identity);
+      catalogState.art.catch(() => {});
+      catalogState.selected = new Set(variants.map(variant => variant.id));
       choices.replaceChildren(...variants.map(variant => {
         const field = element("label", "mockup-option");
         const input = element("input");
@@ -321,7 +324,7 @@ async function openMockups(item) {
     }
     select.onchange = chooseGroup;
     byId("mockup-select").replaceChildren(label, choices);
-    chooseGroup();
+    feedback("mockup-feedback", "请选择要预览的产品。");
   } catch (error) { feedback("mockup-feedback", error.message, true); }
 }
 byId("mockup-close").addEventListener("click", () => byId("mockup-dialog").close());

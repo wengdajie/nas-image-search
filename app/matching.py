@@ -14,7 +14,7 @@ _DCT[0] /= np.sqrt(2)
 _CROP_PENALTY = np.array([0, .005, .024, .026, .026, .026, .026, .018], dtype=np.float32)
 
 
-def _trim(image):
+def _trim(image, minimum_fraction=.55):
     pixels = np.asarray(image, dtype=np.int16)
     corners = pixels[[0, 0, -1, -1], [0, -1, 0, -1]]
     background = np.median(corners, axis=0).astype(np.int16)
@@ -28,7 +28,7 @@ def _trim(image):
     bounds = (int(xs[0]), int(ys[0]), int(xs[-1] + 1), int(ys[-1] + 1))
     if bounds == (0, 0, image.width, image.height):
         return image
-    if bounds[2] - bounds[0] < image.width * .55 or bounds[3] - bounds[1] < image.height * .55:
+    if bounds[2] - bounds[0] < image.width * minimum_fraction or bounds[3] - bounds[1] < image.height * minimum_fraction:
         return image
     return image.crop(bounds)
 
@@ -83,7 +83,7 @@ def signatures(image):
 
 def _query_views(image):
     image = _search_canvas(image)
-    trimmed = _trim(image)
+    trimmed = _trim(image, minimum_fraction=.18)
     views = [(image, 0), (ImageOps.mirror(image), .028)]
     if trimmed is not image:
         views.extend(((trimmed, .003), (ImageOps.mirror(trimmed), .031)))
@@ -105,11 +105,11 @@ class SignatureBlock:
             self.assets.append((row['path'], row['id'], row['format']))
             blocks.append(row['search_features'])
         data = np.frombuffer(b''.join(blocks), dtype=SIGNATURE).reshape(-1, VIEW_COUNT)
-        self.bits = np.ascontiguousarray(data['bits'].transpose(2, 0, 1))
+        self.bits = np.ascontiguousarray(data['bits'].transpose(2, 1, 0))
         self.colors = np.ascontiguousarray(data['colors'])
-        self.ratios = np.ascontiguousarray(data['ratio'])
+        self.ratios = np.ascontiguousarray(data['ratio'].T, dtype=np.int32)
         color_sum = self.colors.reshape(-1, VIEW_COUNT, 16, 3).sum(axis=2, dtype=np.uint16)
-        self.means = np.ascontiguousarray((color_sum // 16).transpose(2, 0, 1), dtype=np.int16)
+        self.means = np.ascontiguousarray((color_sum // 16).transpose(2, 1, 0), dtype=np.int16)
 
     @staticmethod
     def _shape(bits, query):
@@ -121,21 +121,20 @@ class SignatureBlock:
         distance += vertical * np.float32(.14 / 64)
         return distance
 
-    def coarse(self, query):
+    def coarse(self, query, mean):
         visual = self._shape(self.bits, query['bits'])
-        mean = query['colors'].reshape(16, 3).mean(axis=0).astype(np.int16)
         gap = np.abs(self.means[0] - mean[0])
         gap += np.abs(self.means[1] - mean[1])
         gap += np.abs(self.means[2] - mean[2])
         visual += gap * np.float32(.12 / (3 * 255))
-        visual += np.minimum(np.abs(self.ratios.astype(np.int32) - query['ratio']) * np.float32(.05 / 300), .05)
-        visual += _CROP_PENALTY
-        return visual.min(axis=1)
+        visual += np.minimum(np.abs(self.ratios - query['ratio']) * np.float32(.05 / 300), .05)
+        visual += _CROP_PENALTY[:, None]
+        return visual.min(axis=0)
 
     def refine(self, indexes, queries, penalties):
         color = self.colors[indexes].astype(np.int16)
-        ratio = self.ratios[indexes].astype(np.int32)
-        bits = self.bits[:, indexes]
+        ratio = self.ratios[:, indexes].T
+        bits = self.bits[:, :, indexes].transpose(0, 2, 1)
         best = np.full(len(indexes), np.inf, dtype=np.float32)
         for query, penalty in zip(queries, penalties):
             distance = self._shape(bits, query['bits'])
@@ -179,6 +178,11 @@ class SearchIndex:
             return []
         queries, penalties = _query_views(image)
         count = max(limit * 4, 160)
+        means = [q['colors'].reshape(16,3).mean(axis=0).astype(np.int16) for q in queries]
+        canvas = _search_canvas(image)
+        rotations = [_describe(canvas.transpose(op)) for op in
+                     (Image.Transpose.ROTATE_90, Image.Transpose.ROTATE_180, Image.Transpose.ROTATE_270)]
+        rotated_hits = [[] for _ in rotations]
         candidates = [[] for _ in queries]
         blocks = self.blocks.copy()
         first_recent = max(blocks, default=-1) + 1
@@ -194,8 +198,27 @@ class SearchIndex:
                                         for a in block.assets]) if include or shadowed else None)
             if eligible is not None and not eligible.size:
                 continue
-            for query, pool in zip(queries, candidates):
-                scores = block.coarse(query)
+            # Compare full-frame hashes first. Only plausible rotated originals
+            # need the more expensive spatial-color and gradient comparison.
+            for (bits, colors, ratio), hits in zip(rotations, rotated_hits):
+                if int(bits[0]).bit_count() < 10:
+                    continue
+                mask = (np.bitwise_count(block.bits[0, 0] ^ bits[0]) <= 8)
+                mask &= np.abs(block.ratios[0] - ratio) < 75
+                if eligible is not None:
+                    allowed = np.zeros(len(mask), dtype=bool)
+                    allowed[eligible] = True
+                    mask &= allowed
+                ids = np.flatnonzero(mask)
+                if len(ids):
+                    dist = block._shape(block.bits[:, 0, ids], bits)
+                    gap = np.abs(block.colors[ids,0].astype(np.int16) - colors).mean(axis=1)
+                    dist += gap * np.float32(.26 / 255) + .008
+                    dist += np.abs(block.ratios[0, ids] - ratio) * np.float32(.05 / 300)
+                    for i in _shortlist(dist, limit):
+                        hits.append((block.assets[ids[i]], float(dist[i])))
+            for query, mean, pool in zip(queries, means, candidates):
+                scores = block.coarse(query, mean)
                 distances = scores[eligible] if eligible is not None else scores
                 top = _shortlist(distances, count)
                 indexes = eligible[top] if eligible is not None else top
@@ -210,5 +233,10 @@ class SearchIndex:
         for key, group in groupby(np.unique(selected).astype(np.int64), key=lambda row: row // BLOCK_SIZE):
             local = np.fromiter(group, dtype=np.int64) % BLOCK_SIZE
             ranked.extend(blocks[key].refine(local, queries, penalties))
+        best = dict(ranked)
+        for hits in rotated_hits:
+            for asset, score in hits:
+                best[asset] = min(best.get(asset, 1.), score)
+        ranked = list(best.items())
         ranked.sort(key=lambda pair: (pair[1], pair[0][0]))
         return [(asset, max(0, round(100 * (1 - distance), 1))) for asset, distance in ranked[:limit]]

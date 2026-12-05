@@ -283,9 +283,13 @@
             <button id="export-retry" type="button" class="button secondary" hidden>重试失败项</button>
           </div>
         </section>
-        <div class="file-table-wrap">
+        <div class="file-display-bar">
+          <label><input id="file-all" type="checkbox"> 选择本页文件</label>
+          <label>视图 <select id="file-layout"><option value="list">列表</option><option value="icons">图标</option></select></label>
+        </div>
+        <div class="file-table-wrap" id="file-entries">
           <table>
-            <thead><tr><th><input id="file-all" type="checkbox" aria-label="勾选当前页文件"></th><th>文件名</th><th>大小</th><th>操作</th></tr></thead>
+            <thead><tr><th>选择</th><th>文件名</th><th>大小</th><th>操作</th></tr></thead>
             <tbody id="file-rows"></tbody>
           </table>
         </div>

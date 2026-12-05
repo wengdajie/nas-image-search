@@ -69,11 +69,33 @@ function fileRow(item) {
     link.setAttribute("aria-label", "下载 " + item.name);
     action.append(link);
   }
+  if (byId("file-layout").value === "icons") {
+    const icon = element("span", item.folder ? "file-glyph folder-glyph" : "file-glyph",
+      item.folder ? "文件夹" : item.name.split(".").pop().toUpperCase());
+    if (item.thumbnail) {
+      const preview = element("img");
+      preview.loading = "lazy";
+      preview.alt = "";
+      preview.onerror = () => preview.remove();
+      preview.src = item.thumbnail;
+      icon.append(preview);
+    }
+    if (item.folder) name.firstChild.prepend(icon);
+    else name.prepend(icon);
+  }
   row.append(selection, name, size, action);
   return row;
 }
 
+const fileLayout = byId("file-layout");
+fileLayout.value = readTransfer("nas-file-layout") === "icons" ? "icons" : "list";
+fileLayout.onchange = () => {
+  saveTransfer("nas-file-layout", fileLayout.value);
+  renderFiles();
+};
+
 function renderFiles() {
+  byId("file-entries").dataset.layout = fileLayout.value;
   byId("file-rows").replaceChildren(...files.items.map(fileRow));
   if (!files.items.length) {
     const row = element("tr");

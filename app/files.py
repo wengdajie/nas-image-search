@@ -1,5 +1,6 @@
 """Authenticated operations within the configured gallery directory."""
 
+from contextlib import closing
 import errno
 import hmac
 import io
@@ -304,7 +305,16 @@ def bind_files(app, library):
                                   size=0 if directory_flag else metadata.st_size))
         items.sort(key=lambda item: (not item['folder'], item['name'].casefold(), item['name']))
         count = len(items)
-        return jsonify(folder=folder, items=items[(page-1)*60:page*60], total=count,
+        visible = items[(page-1)*60:page*60]
+        paths = [item['path'] for item in visible if not item['folder']]
+        if paths:
+            marks = ','.join('?' for _ in paths)
+            with closing(library.connect()) as db:
+                previews = dict(db.execute(f'SELECT path,id FROM asset_catalog WHERE path IN ({marks}) AND error IS NULL', paths))
+            for item in visible:
+                if item['path'] in previews:
+                    item['thumbnail'] = '/api/thumb/' + previews[item['path']]
+        return jsonify(folder=folder, items=visible, total=count,
                        page=page, pages=max(1, (count + 59)//60))
 
     @routes.post('/upload')
