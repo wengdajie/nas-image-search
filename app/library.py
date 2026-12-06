@@ -689,8 +689,22 @@ class Library:
         where = ' AND '.join(conditions)
         with closing(self.connect()) as db:
             db.execute('BEGIN')
-            total = (db.execute(f'SELECT COUNT(*) FROM {source} WHERE {where}', parameters).fetchone()[0]
-                     if parameters else db.execute('SELECT indexed FROM asset_counts WHERE id=1').fetchone()[0])
+            if filename:
+                # Reuse the same compact hit list for counting and pagination.
+                # Broad searches can page the ordering index without reading
+                # thousands of catalog rows just to sort and discard them.
+                db.execute('CREATE TEMP TABLE filename_hits(id INTEGER PRIMARY KEY)')
+                db.execute(f'INSERT INTO filename_hits SELECT a.rowid FROM {source} WHERE {where}', parameters)
+                total = db.execute('SELECT count(*) FROM filename_hits').fetchone()[0]
+                source = 'asset_catalog a'
+                if total >= 512:
+                    order_index = 'gallery_name' if order == 'name' else 'gallery_chronology'
+                    source += f' INDEXED BY {order_index}'
+                where = 'a.error IS NULL AND a.rowid IN (SELECT id FROM filename_hits)'
+                parameters = []
+            else:
+                total = (db.execute(f'SELECT COUNT(*) FROM {source} WHERE {where}', parameters).fetchone()[0]
+                         if parameters else db.execute('SELECT indexed FROM asset_counts WHERE id=1').fetchone()[0])
             rows = db.execute(f'''SELECT a.path, a.id, a.format, a.width, a.height, COALESCE(added_at,mtime) FROM {source} WHERE {where}
                                   ORDER BY {sort}, path LIMIT ? OFFSET ?''',
                               (*parameters, size, (page - 1) * size))
