@@ -288,6 +288,7 @@ function scanControls() {
 }
 
 function applyStatus(value) {
+  state.searchReady = value.search_ready;
   const changedFolder = state.folder !== null && value.folder !== state.folder;
   const signature = [value.folder, value.status, value.indexed, value.finished_at].join("|");
   state.folder = value.folder;
@@ -432,6 +433,14 @@ async function search(file, crop = null) {
   if (state.referenceUrl) form.set("preview", "0");
   if (crop) form.set("crop", JSON.stringify(crop));
   try {
+    while (state.searchReady === false) {
+      const info = await api("/api/status", {signal:controller.signal});
+      state.searchReady = info.search_ready;
+      if (info.search_ready !== false) break;
+      feedback("search-feedback", "正在装载检索索引 · " + info.search_loaded + " / " + info.indexed);
+      await new Promise(resolve => setTimeout(resolve, 1200));
+      if (controller.signal.aborted || revision !== state.revision) return;
+    }
     let payload = await api("/api/search", { method: "POST", body: form, signal: controller.signal });
     let displayed = false;
     while (payload.ticket) {

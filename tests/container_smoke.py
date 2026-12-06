@@ -16,6 +16,7 @@ from unittest.mock import patch
 from PIL import Image, ImageDraw, ImageOps, TiffImagePlugin
 from psd_tools import PSDImage
 
+from app.matching import SearchIndex
 from app import create_app
 from app.geometry import Verifier, describe
 from app.imaging import _merged_rgb, detail_png, image_dimensions
@@ -155,6 +156,19 @@ with TemporaryDirectory() as temp:
 
         def image_search(**options):
             return client.post('/api/search', data=dict(image=(BytesIO(data), 'query.png'), **options))
+
+        lib = app.extensions['library']
+        packs = list((lib.db_path.parent / 'search-cache').glob('*.pack'))
+        assert packs
+        with closing(lib.connect()) as db:
+            statements = []
+            db.set_trace_callback(statements.append)
+            restored = SearchIndex(db, cache_dir=packs[0].parent, namespace=lib.search_namespace)
+            assert not any('SELECT path,id,format,search_features' in q for q in statements)
+            assert restored.search(image, 1)[0][0][0] == 'sample.tif'
+            packs[0].write_bytes(b'incomplete')
+            SearchIndex(db, cache_dir=packs[0].parent, namespace=lib.search_namespace)
+            assert any('SELECT path,id,format,search_features' in q for q in statements)
 
         release = Event()
         def slow_verification(query, ranked, *args):

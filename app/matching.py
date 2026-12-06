@@ -1,5 +1,9 @@
 """Rank near-duplicate images using compact, crop-aware visual signatures."""
 
+import hashlib
+import json
+import os
+from tempfile import NamedTemporaryFile
 from itertools import groupby, islice
 
 import numpy as np
@@ -152,26 +156,72 @@ BLOCK_SIZE = 2048
 
 
 class SearchIndex:
-    def __init__(self, db, previous=None):
+    def __init__(self, db, previous=None, *, cache_dir=None, namespace='', progress=None):
         self.versions = dict(db.execute('SELECT block,version FROM search_blocks'))
         self.blocks = dict(previous.blocks) if previous is not None else {}
-        fields = 'SELECT rowid,path,id,format,search_features FROM assets'
-        valid = 'error IS NULL AND search_features IS NOT NULL'
+        if cache_dir:
+            try:
+                cache_dir.mkdir(exist_ok=True)
+            except OSError:
+                cache_dir = None
         if previous is None:
-            rows = db.execute(f'{fields} NOT INDEXED WHERE {valid} ORDER BY rowid')
-            for key, group in groupby(rows, key=lambda row: row[0] // BLOCK_SIZE):
-                self.blocks[key] = SignatureBlock(group)
+            keys = range(db.execute('SELECT coalesce(max(rowid),0) FROM assets').fetchone()[0] // BLOCK_SIZE + 1)
         else:
-            for key, revision in self.versions.items():
-                if previous.versions.get(key) == revision:
-                    continue
-                rows = db.execute(f'{fields} WHERE rowid>=? AND rowid<? AND {valid} ORDER BY rowid',
-                                  (key * BLOCK_SIZE, (key + 1) * BLOCK_SIZE))
+            keys = (k for k,v in self.versions.items() if previous.versions.get(k) != v)
+        loaded = 0
+        for key in keys:
+            path = cache_dir / f'{key}.pack' if cache_dir else None
+            version = f'1/{namespace}/{self.versions.get(key,0)}\n'.encode()
+            block = None
+            if path:
+                try:
+                    with path.open('rb') as stream:
+                        if stream.readline(128) == version:
+                            digest = stream.read(32)
+                            header = stream.readline(32 * 1024**2)
+                            meta = json.loads(header)
+                            raw = stream.read(BLOCK_SIZE * VIEW_COUNT * SIGNATURE.itemsize + 1)
+                            width = VIEW_COUNT * SIGNATURE.itemsize
+                            if (len(meta) <= BLOCK_SIZE and len(raw) == len(meta) * width
+                                    and hashlib.sha256(header + raw).digest() == digest):
+                                block = SignatureBlock(dict(path=p,id=i,format=f,search_features=raw[j*width:(j+1)*width])
+                                                       for j,(p,i,f) in enumerate(meta))
+                except (OSError, ValueError, TypeError):
+                    pass
+            if block is None:
+                rows = db.execute("""SELECT path,id,format,search_features FROM assets WHERE rowid>=? AND rowid<?
+                                  AND error IS NULL AND search_features IS NOT NULL ORDER BY rowid""",
+                                  (key * BLOCK_SIZE, (key + 1) * BLOCK_SIZE)).fetchall()
                 block = SignatureBlock(rows)
-                if block.assets:
-                    self.blocks[key] = block
-                else:
-                    self.blocks.pop(key, None)
+                if path:
+                    tmp = None
+                    try:
+                        with NamedTemporaryFile(dir=cache_dir, delete=False) as out:
+                            tmp = out.name
+                            out.write(version)
+                            header = json.dumps(block.assets, ensure_ascii=False).encode() + b'\n'
+                            raw = b''.join(row['search_features'] for row in rows)
+                            out.write(hashlib.sha256(header + raw).digest())
+                            out.write(header)
+                            out.write(raw)
+                        os.replace(tmp, path)
+                    except OSError:
+                        cache_dir = None
+                    finally:
+                        if tmp and os.path.exists(tmp):
+                            try:
+                                os.unlink(tmp)
+                            except OSError:
+                                pass
+            if block.assets:
+                self.blocks[key] = block
+            else:
+                self.blocks.pop(key, None)
+            loaded += len(block.assets)
+            if progress and previous is None:
+                progress(loaded)
+        if progress:
+            progress(sum(len(b.assets) for b in self.blocks.values()))
 
     def search(self, image, limit, include=None, recent=None):
         if (not self.blocks and not recent) or limit <= 0:

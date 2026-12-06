@@ -252,6 +252,10 @@ class Library:
                     db.execute('DELETE FROM settings')
                     db.executemany('INSERT INTO settings VALUES (?, ?)',
                                    [('source', scope_id), ('folder', self.folder)])
+            with db:
+                db.execute("INSERT OR IGNORE INTO settings VALUES ('search_namespace',lower(hex(randomblob(16))))")
+                self.search_namespace = db.execute("SELECT value FROM settings WHERE name='search_namespace'").fetchone()[0]
+            self.search_loaded_count = 0
             self._publish_counts(db)
 
     def _publish_counts(self, db, **progress):
@@ -640,7 +644,7 @@ class Library:
 
     def status(self):
         with self.lock:
-            return dict(self.progress, folder=self.folder, folder_label=self.folder_label, interval=self.interval)
+            return dict(self.progress, search_ready=self.search_index is not None, search_loaded=self.search_loaded_count, folder=self.folder, folder_label=self.folder_label, interval=self.interval)
 
     def errors(self):
         with closing(self.connect()) as db:
@@ -707,7 +711,9 @@ class Library:
             if self.cached_revision != revision and not (throttle and reuse_during_scan):
                 with closing(self.connect()) as db:
                     db.execute('BEGIN')
-                    updated = SearchIndex(db, self.search_index)
+                    updated = SearchIndex(db, self.search_index, cache_dir=self.db_path.parent / 'search-cache',
+                                          namespace=self.search_namespace,
+                                          progress=lambda n: setattr(self, 'search_loaded_count', n))
                 with self.delta_lock:
                     self.search_index = updated
                     self.cached_revision = revision
