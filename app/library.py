@@ -61,7 +61,10 @@ CREATE TABLE IF NOT EXISTS embeddings (
 CREATE INDEX IF NOT EXISTS assets_gallery ON assets(path COLLATE NOCASE) WHERE error IS NULL;
 '''
 
-CATALOG_SCHEMA = """
+# Strip the trailing run of non-slash characters to locate the basename.
+# Built-in SQL functions also work for existing databases opened by older clients.
+FILENAME_SQL = "lower(substr(path,length(rtrim(path,replace(path,'/','')))+1))"
+CATALOG_SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS asset_catalog (
     path TEXT PRIMARY KEY, id TEXT NOT NULL, format TEXT NOT NULL, mtime INTEGER NOT NULL,
     ctime INTEGER NOT NULL, size INTEGER NOT NULL, error TEXT, width INTEGER, height INTEGER,
@@ -69,6 +72,7 @@ CREATE TABLE IF NOT EXISTS asset_catalog (
 );
 CREATE INDEX IF NOT EXISTS gallery_chronology ON asset_catalog(COALESCE(added_at,mtime) DESC,mtime DESC,path)
     WHERE error IS NULL;
+CREATE INDEX IF NOT EXISTS gallery_filename ON asset_catalog({FILENAME_SQL}) WHERE error IS NULL;
 CREATE INDEX IF NOT EXISTS gallery_name ON asset_catalog(path COLLATE NOCASE) WHERE error IS NULL;
 CREATE INDEX IF NOT EXISTS gallery_dimensions ON asset_catalog(width,height) WHERE error IS NULL;
 CREATE INDEX IF NOT EXISTS gallery_format ON asset_catalog(format) WHERE error IS NULL;
@@ -652,7 +656,7 @@ class Library:
                 'SELECT path, error FROM asset_catalog WHERE error IS NOT NULL ORDER BY path LIMIT 100')]
 
     def gallery(self, page, size=24, *, formats=(), category=None, order='newest', folder='.',
-                added_from=None, added_until=None):
+                added_from=None, added_until=None, filename=''):
         sort = {
             'newest': 'COALESCE(added_at,mtime) DESC, mtime DESC',
             'oldest': 'COALESCE(added_at,mtime) ASC, mtime ASC',
@@ -661,6 +665,11 @@ class Library:
         source = 'asset_catalog a'
         conditions = ['a.error IS NULL']
         parameters = []
+        if filename:
+            # Search only the compact index, then retrieve matching catalog rows.
+            conditions.append(f'''a.rowid IN (SELECT rowid FROM asset_catalog INDEXED BY gallery_filename
+                                  WHERE error IS NULL AND instr({FILENAME_SQL},lower(?)) > 0)''')
+            parameters.append(filename)
         if folder != '.':
             conditions.append('path >= ? AND path < ?')
             parameters.extend((folder + '/', folder + '0'))
@@ -784,9 +793,17 @@ class Library:
         if missing:
             marks = ','.join('?' for _ in missing)
             with closing(self.connect()) as db:
-                fresh = list(db.execute(f'''SELECT path, assets.id, format, regions.data FROM assets
-                                       JOIN regions USING (id) WHERE assets.id IN ({marks})
-                                       AND length(regions.data) > 0''', tuple(missing)))
+                # The global shortlist already contains paths and formats. Fetch
+                # metadata only for new candidates introduced by a region search.
+                metadata = {asset[1]: asset for asset, _ in ranked}
+                extra = missing.difference(metadata)
+                if extra:
+                    placeholders = ','.join('?' for _ in extra)
+                    metadata.update((row[1], tuple(row)) for row in db.execute(
+                        f'SELECT path,id,format FROM assets WHERE id IN ({placeholders})', tuple(extra)))
+                fresh = [(*metadata[identity], data) for identity, data in db.execute(
+                    f'SELECT id,data FROM regions WHERE id IN ({marks}) AND length(data)>0', tuple(missing))
+                         if identity in metadata]
             with self.region_features_lock:
                 for row in fresh:
                     self.region_features[row[1]] = tuple(row)

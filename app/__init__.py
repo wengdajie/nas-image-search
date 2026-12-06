@@ -153,6 +153,9 @@ def create_app(config=None):
             formats = formats_for(request.args.get('format', ''))
             category_id = size_category(request.args.get('category', ''))
             folder = library._normalize(request.args.get('folder', '').strip())
+            filename = request.args.get('filename', '').strip()
+            if len(filename) > 255 or '\0' in filename:
+                raise ValueError('请输入不超过 255 个字符的文件名')
             size = int(request.args.get('page_size', '24'))
             if not 1 <= size <= 200:
                 raise ValueError('每页数量应为 1 至 200')
@@ -164,7 +167,7 @@ def create_app(config=None):
         except ValueError as exception:
             return error(str(exception), 400)
         return jsonify(library.gallery(page, size, formats=formats, category=category_id, order=order, folder=folder,
-                                       added_from=start, added_until=end))
+                                       added_from=start, added_until=end, filename=filename))
 
     @app.get('/api/thumb/<identity>')
     def thumb(identity):

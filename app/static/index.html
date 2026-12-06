@@ -205,6 +205,7 @@
     <p id="scan-feedback" class="feedback scan-feedback" hidden role="status"></p>
 
         <form id="search-filters" class="catalog-filters" hidden aria-label="图库筛选">
+          <label>文件名<input id="gallery-filename" type="search" maxlength="255" placeholder="输入名称、编号或扩展名"></label>
           <label>目录<input id="search-folder" aria-label="子目录" maxlength="1024" placeholder="全部子目录"></label>
           <label>格式<select id="search-format" aria-label="文件格式">
             <option value="">全部格式</option>
@@ -218,7 +219,7 @@
           <label data-gallery-only>排序<select id="gallery-order"><option value="newest">最新入库</option><option value="oldest">最早入库</option><option value="name">文件名</option></select></label>
           <label data-gallery-only>入库起始<input id="gallery-from" type="date"></label>
           <label data-gallery-only>入库截止<input id="gallery-until" type="date"></label>
-          <button class="button secondary" type="submit">应用筛选</button>
+          <button class="button secondary" type="submit">搜索 / 筛选</button>
         </form>
         <p id="gallery-filter-feedback" class="feedback" role="status"></p>
 

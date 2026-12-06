@@ -134,6 +134,20 @@ with TemporaryDirectory() as temp:
         assert status['status'] == 'complete' and status['indexed'] == 2, status
         items = client.get('/api/gallery').get_json()['items']
         assert {item['name'] for item in items} == {'sample.tif', 'distractor.png'}
+        def find_name(name, **filters):
+            return client.get('/api/gallery', query_string=dict(filename=name, **filters)).json
+        assert find_name('AMPle.TI')['items'][0]['name'] == 'sample.tif'
+        assert find_name('sample', format='png')['total'] == 0
+        assert find_name('%')['total'] == 0
+        assert find_name('.')['total'] == 2
+        assert find_name('.', page_size=1, page=2)['pages'] == 2
+        with closing(app.extensions['library'].connect()) as db, db:
+            db.execute("UPDATE asset_catalog SET path='目录/彩虹_100%.png' WHERE path='distractor.png'")
+        assert find_name('彩虹_100%')['items'][0]['name'] == '彩虹_100%.png'
+        assert find_name('目录')['total'] == 0
+        with closing(app.extensions['library'].connect()) as db, db:
+            db.execute("UPDATE asset_catalog SET path='distractor.png' WHERE path='目录/彩虹_100%.png'")
+        assert client.get('/api/gallery', query_string={'filename':'x'*256}).status_code == 400
         previews = list((base / 'thumbnails').glob('*.png'))
         assert len(previews) == 2
         assert all(Image.open(path).width == 100 for path in previews)

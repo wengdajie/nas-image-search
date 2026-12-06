@@ -224,6 +224,7 @@ function readGalleryFilters() {
   const first = byId("gallery-from").value;
   const last = byId("gallery-until").value;
   const query = searchFilters();
+  query.filename = byId("gallery-filename").value.trim();
   if (first && last && first > last) throw new Error("入库截止日期不能早于起始日期。");
   if (first) query.added_from = new Date(first + "T00:00:00").getTime();
   if (last) {
@@ -555,7 +556,13 @@ byId("search-filters").addEventListener("submit", event => {
   event.preventDefault();
   applyGalleryFilters();
 });
-byId("search-filters").addEventListener("change", applyGalleryFilters);
+const filenameInput = byId("gallery-filename");
+byId("search-filters").addEventListener("change", event => {
+  if (event.target !== filenameInput) applyGalleryFilters();
+});
+filenameInput.addEventListener("input", () => {
+  if (!filenameInput.value && state.galleryFilters.filename) applyGalleryFilters();
+});
 
 byId("lens-google").addEventListener("click", event => {
   const reference = state.image;
