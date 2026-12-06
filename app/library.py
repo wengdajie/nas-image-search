@@ -9,6 +9,7 @@ import os
 import sqlite3
 import stat
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from collections import OrderedDict
 from contextlib import ExitStack, closing, contextmanager
 from datetime import datetime, timezone
 from itertools import islice
@@ -195,6 +196,8 @@ class Library:
         self.folder_label = (mount_name or '共享根目录') if self.folder == '.' else self.folder
         self.interval = interval
         self.lock = Lock()
+        from .scan_worker import ScanDecoder
+        self.decoder = ScanDecoder() if Path('/proc/self/statm').is_file() else None
         self.search_lock = Lock()
         self.delta_lock = Lock()
         self.recent_search = {}
@@ -205,6 +208,8 @@ class Library:
         self.search_background = False
         self.search_index = None
         self.region_requested = False
+        self.region_features = OrderedDict()
+        self.region_features_lock = Lock()
         self.region_index = None
         self.region_cached_revision = -1
         self.scan_pending = False
@@ -409,10 +414,9 @@ class Library:
             incomplete = True
             self._scan_issue(error, path)
 
-        from .scan_worker import ScanDecoder
         with ExitStack() as stack:
             db = stack.enter_context(closing(self.connect()))
-            decoder = stack.enter_context(closing(ScanDecoder())) if Path('/proc/self/statm').is_file() else None
+            decoder = self.decoder
             pool = stack.enter_context(ThreadPoolExecutor(max_workers=SCAN_WORKERS, thread_name_prefix='scan-image'))
             db.execute('PRAGMA temp_store=FILE')
             db.execute('CREATE TEMP TABLE scan_seen(path TEXT PRIMARY KEY) WITHOUT ROWID')
@@ -716,7 +720,7 @@ class Library:
                 self.region_cached_revision = self.cached_revision
             return self.search_index, self.region_index
 
-    def search(self, query, limit=60, *, analysis=None, include=None, interactive=False, crop=False):
+    def search(self, query, limit=60, *, analysis=None, include=None, interactive=False, crop=False, on_candidates=None):
         recent = None
         if interactive:
             with self.delta_lock:
@@ -733,23 +737,31 @@ class Library:
         else:
             index, regions = self._current_search_index(need_regions=analysis is not None, throttle=interactive)
         ranked = index.search(query, limit, include, recent)
-        if analysis is not None:
-            allowed = ({a[1] for block in index.blocks.values() for a in block.assets if include(a)}
-                       if include and regions is not None else None)
-            ranked = self._verify_regions(analysis, ranked, regions, limit, allowed)
-        if ranked:
-            marks = ','.join('?' for _ in ranked)
-            with closing(self.connect()) as db:
-                live = dict(db.execute(f'SELECT path,id FROM asset_catalog WHERE path IN ({marks}) AND error IS NULL',
-                                       tuple(asset[0] for asset, _ in ranked)))
-            ranked = [(asset, score) for asset, score in ranked if live.get(asset[0]) == asset[1]]
-        return dict(items=[dict(_asset(*asset), score=score) for asset, score in ranked],
-                    folder=self.folder)
+        def payload(matches):
+            items = []
+            if matches:
+                marks = ','.join('?' for _ in matches)
+                with closing(self.connect()) as db:
+                    live = dict(db.execute(f'SELECT path,id FROM asset_catalog WHERE path IN ({marks}) AND error IS NULL',
+                                           tuple(asset[0] for asset, _ in matches)))
+                items = [dict(_asset(*asset), score=score) for asset, score in matches if live.get(asset[0]) == asset[1]]
+            return dict(items=items, folder=self.folder)
+
+        if analysis is None or not ranked:
+            return payload(ranked)
+        first = payload(ranked)
+        if on_candidates:
+            on_candidates(first)
+        allowed = ({a[1] for block in index.blocks.values() for a in block.assets if include(a)}
+                   if include and regions is not None else None)
+        refined = self._verify_regions(analysis, ranked, regions, limit, allowed)
+        return first if refined == ranked else payload(refined)
 
     def _verify_regions(self, query, ranked, regions, limit, allowed=None):
         if not ranked:
             return ranked
-        if ranked[0][1] == 100 and (len(ranked) < 2 or ranked[1][1] < 100):
+        if ranked[0][1] == 100 or (regions is None and ranked[0][1] >= 98.5 and
+                                      (len(ranked) == 1 or ranked[0][1] - ranked[1][1] >= 2)):
             return ranked
         packed, sketch = describe(query)
         if not packed:
@@ -757,19 +769,29 @@ class Library:
         candidates = {asset[1] for asset, _ in ranked[:12]}
         if regions is not None:
             candidates.update(regions.candidates(sketch, allowed=allowed))
-        placeholders = ','.join('?' for _ in candidates)
         results = {asset[1]: (asset, score) for asset, score in ranked}
         verified = {}
         verifier = Verifier(packed)
-        with closing(self.connect()) as db:
-            rows = db.execute(f'''SELECT path, assets.id, format, regions.data FROM assets
-                                  JOIN regions USING (id) WHERE assets.id IN ({placeholders})
-                                  AND length(regions.data) > 0''', tuple(candidates))
-            for path, identity, file_format, features in rows:
-                score = verifier.score(features)
-                if score:
-                    verified[identity] = score
-                if score and (identity not in results or score > results[identity][1]):
+        with self.region_features_lock:
+            rows = [self.region_features[key] for key in candidates if key in self.region_features]
+            missing = candidates.difference(self.region_features)
+        if missing:
+            marks = ','.join('?' for _ in missing)
+            with closing(self.connect()) as db:
+                fresh = list(db.execute(f'''SELECT path, assets.id, format, regions.data FROM assets
+                                       JOIN regions USING (id) WHERE assets.id IN ({marks})
+                                       AND length(regions.data) > 0''', tuple(missing)))
+            with self.region_features_lock:
+                for row in fresh:
+                    self.region_features[row[1]] = tuple(row)
+                while len(self.region_features) > 256:
+                    self.region_features.popitem(last=False)
+            rows.extend(fresh)
+        for path, identity, file_format, features in rows:
+            score = verifier.score(features)
+            if score:
+                verified[identity] = score
+                if identity not in results or score > results[identity][1]:
                     results[identity] = ((path, identity, file_format), score)
         return sorted(results.values(), key=lambda value: (
             -value[1], -verified.get(value[0][1], 0), value[0][0]))[:limit]

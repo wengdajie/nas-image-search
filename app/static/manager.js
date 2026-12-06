@@ -35,6 +35,50 @@ function formatSize(bytes) {
   return (bytes / (1024 ** 2)).toFixed(1) + " MiB";
 }
 
+const previewQueue = [];
+let previewRequests = 0;
+const previewObserver = new IntersectionObserver(entries => {
+  for (const entry of entries) {
+    if (entry.isIntersecting) {
+      previewObserver.unobserve(entry.target);
+      previewQueue.push(entry.target);
+    }
+  }
+  drainFilePreviews();
+}, {rootMargin:"120px"});
+
+async function loadFilePreview(img) {
+  let url = img.dataset.url;
+  while (img.isConnected && img.offsetParent !== null) {
+    const response = await fetch(url);
+    if (response.status === 503) {
+      await new Promise(resolve => setTimeout(resolve, 800 + Math.random() * 600));
+      continue;
+    }
+    if (!response.ok && url !== img.dataset.fallback) {
+      url = img.dataset.fallback;
+      continue;
+    }
+    if (!response.ok) throw new Error("预览不可用");
+    const blob = URL.createObjectURL(await response.blob());
+    try {
+      if (!img.isConnected) return;
+      img.src = blob;
+      await img.decode();
+    } finally { URL.revokeObjectURL(blob); }
+    return;
+  }
+}
+function drainFilePreviews() {
+  while (previewQueue.length && previewRequests < 2) {
+    const img = previewQueue.shift();
+    if (!img.isConnected) continue;
+    previewRequests++;
+    loadFilePreview(img).catch(() => { img.removeAttribute("src"); img.title = "预览不可用"; })
+      .finally(() => { previewRequests--; drainFilePreviews(); });
+  }
+}
+
 function fileRow(item) {
   const row = element("tr", "file-row");
   const selection = element("td");
@@ -69,15 +113,15 @@ function fileRow(item) {
     link.setAttribute("aria-label", "下载 " + item.name);
     action.append(link);
   }
-  if (byId("file-layout").value === "icons") {
+  if (!item.folder || byId("file-layout").value === "icons") {
     const icon = element("span", item.folder ? "file-glyph folder-glyph" : "file-glyph",
       item.folder ? "文件夹" : item.name.split(".").pop().toUpperCase());
-    if (item.thumbnail) {
+    if (item.preview_url) {
       const preview = element("img");
-      preview.loading = "lazy";
+      preview.dataset.fallback = item.preview_url;
       preview.alt = "";
-      preview.onerror = () => preview.remove();
-      preview.src = item.thumbnail;
+      preview.dataset.url = item.thumbnail || item.preview_url;
+      previewObserver.observe(preview);
       icon.append(preview);
     }
     if (item.folder) name.firstChild.prepend(icon);
@@ -95,6 +139,8 @@ fileLayout.onchange = () => {
 };
 
 function renderFiles() {
+  previewObserver.disconnect();
+  previewQueue.length = 0;
   byId("file-entries").dataset.layout = fileLayout.value;
   byId("file-rows").replaceChildren(...files.items.map(fileRow));
   if (!files.items.length) {

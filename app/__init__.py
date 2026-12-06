@@ -2,15 +2,16 @@
 
 import io
 import os
+import secrets
 import json
 from base64 import b64encode
 from pathlib import Path
 from contextlib import closing
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as SearchTimeout
-from threading import BoundedSemaphore
-from time import perf_counter
+from threading import BoundedSemaphore, Lock
+from time import perf_counter, sleep
 
-from flask import Flask, jsonify, request, send_file
+from flask import Flask, jsonify, request, send_file, session
 
 from .accounts import bind_accounts
 from .ai_workflows import bind_ai_workflows
@@ -55,6 +56,8 @@ def create_app(config=None):
     search_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="reference-search")
     search_slots = BoundedSemaphore(1)
     thumb_slots = BoundedSemaphore(2)
+    jobs = {}
+    jobs_lock = Lock()
     bind_accounts(app, library)
     bind_ai_workflows(app, library)
     bind_markets(app, library)
@@ -116,7 +119,7 @@ def create_app(config=None):
             "default-src 'self'; img-src 'self' data: blob:; object-src 'none'; "
             "base-uri 'none'; frame-ancestors 'none'; form-action 'self' https://lens.google.com https://www.google.com"
         )
-        cacheable_thumb = request.endpoint in ('thumb', 'detail_preview') and response.status_code in (200,304)
+        cacheable_thumb = request.endpoint in ('thumb', 'detail_preview', 'files.file_thumbnail') and response.status_code in (200,304)
         if request.path.startswith('/api/') and not cacheable_thumb:
             response.headers['Cache-Control'] = 'no-store'
         return response
@@ -192,6 +195,28 @@ def create_app(config=None):
             return error('当前扫描正在进行，请稍后重试', 409)
         return jsonify(library.status()), 202
 
+    def search_response(job, wait=0):
+        try:
+            result = job['task'].result(timeout=wait)
+        except SearchTimeout:
+            if not job.get('progressive'):
+                return error('处理时间较长，请通过以图搜图页面查看进度', 503)
+            return jsonify(ticket=job['ticket'], partial=job.get('partial')), 202
+        except LookupError as exc:
+            return error(str(exc), 503)
+        except Exception:
+            app.logger.exception('Image retrieval failed')
+            return error('以图搜图暂时无法使用，请查看服务日志', 503)
+        return jsonify(result) if isinstance(result, dict) else result
+
+    @app.get('/api/search/jobs/<ticket>')
+    def search_progress(ticket):
+        with jobs_lock:
+            job = jobs.get(ticket)
+        if not job or job['owner'] != session.get('nas_csrf') or perf_counter()-job['start'] > 180:
+            return error('搜索已过期，请重新搜索', 404)
+        return search_response(job)
+
     @app.post('/api/search')
     def search():
         image_file = request.files.get('image')
@@ -214,6 +239,9 @@ def create_app(config=None):
         started = perf_counter()
         if not search_slots.acquire(blocking=False):
             return error('图像搜索正在处理其他请求，请稍后再试', 503)
+        progressive = request.form.get('progressive') == '1'
+        need_preview = request.form.get('preview') != '0'
+        job = dict(ticket=secrets.token_urlsafe(20), owner=session.get('nas_csrf'), start=started, progressive=progressive)
         try:
             original = io.BytesIO(image_file.read())
             filename = Path(image_file.filename).name
@@ -232,11 +260,17 @@ def create_app(config=None):
                         return error('所选区域太小', 400)
                     image = analysis.resize((WIDTH, max(1, round(WIDTH * analysis.height / analysis.width))))
                 limit = 30 if mode == 'similar' else 60
+                def report(first):
+                    job['partial'] = dict(first, mode=mode, elapsed_ms=round((perf_counter()-started)*1000))
+                if progressive and library.search_background:
+                    while library.search_index is None and perf_counter()-started < 90:
+                        sleep(.25)
                 result = library.search(image, limit, include=include,
                                          analysis=analysis if mode == 'original' else None, crop=bool(crop),
-                                         interactive=True)
+                                         interactive=True, on_candidates=report if progressive else None)
                 result['elapsed_ms'] = max(1, round((perf_counter() - started)*1000))
-                result['preview'] = 'data:image/png;base64,'+b64encode(png_bytes(preview)).decode('ascii')
+                if need_preview:
+                    result['preview'] = 'data:image/png;base64,'+b64encode(png_bytes(preview)).decode('ascii')
                 result['mode'] = mode
                 return result
 
@@ -249,17 +283,17 @@ def create_app(config=None):
         except Exception:
             search_slots.release()
             raise
-        try:
-            response = task.result(timeout=max(.05, 4.7 - (perf_counter()-started)))
-        except SearchTimeout:
-            task.cancel()
-            return error('此次匹配超过了 5 秒，请试用较小的 PNG/JPG 或稍后重试。', 503)
-        except LookupError as exc:
-            return error(str(exc),503)
-        except Exception:
-            app.logger.exception('Image retrieval failed')
-            return error('以图搜图暂时无法使用，请查看服务日志', 503)
-        return jsonify(response) if isinstance(response,dict) else response
+        job['task'] = task
+        if progressive:
+            with jobs_lock:
+                for key in list(jobs):
+                    if perf_counter()-jobs[key]['start'] > 180:
+                        del jobs[key]
+                while len(jobs) >= 8:
+                    del jobs[next(iter(jobs))]
+                jobs[job['ticket']] = job
+            return search_response(job, .35)
+        return search_response(job, 120)
 
     @app.errorhandler(413)
     def too_large(_exception):

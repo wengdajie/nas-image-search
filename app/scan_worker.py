@@ -7,9 +7,10 @@ import select
 import subprocess
 import sys
 from threading import Lock
+from time import monotonic
 
 from .geometry import describe
-from .imaging import DECODE_BUDGET, ImageRenderError, png_bytes, search_images
+from .imaging import DECODE_BUDGET, ImageRenderError, png_bytes, search_images, thumbnail
 from .matching import signatures
 
 
@@ -24,6 +25,15 @@ class ScanDecoder:
         self.process = None
         self.completed = 0
         self.lock = Lock()
+        self.last_used = 0.
+
+    def close_if_idle(self):
+        if self.lock.acquire(blocking=False):
+            try:
+                if monotonic() - self.last_used >= 60:
+                    self.close()
+            finally:
+                self.lock.release()
 
     def close(self):
         if self.process is not None:
@@ -37,7 +47,7 @@ class ScanDecoder:
             self.process.stdout.close()
             self.process = None
 
-    def convert(self, root, relative, stamp, dimensions):
+    def convert(self, root, relative, stamp, dimensions, *, preview_only=False):
         with self.lock:
             if self.process is None or self.completed >= 128:
                 self.close()
@@ -46,7 +56,7 @@ class ScanDecoder:
                     stdout=subprocess.PIPE, text=True, encoding='utf-8')
                 self.completed = 0
             try:
-                message = json.dumps([str(root), str(relative), stamp, dimensions])
+                message = json.dumps([str(root), str(relative), stamp, dimensions, preview_only])
                 self.process.stdin.write(message + '\n')
                 self.process.stdin.flush()
                 if not select.select([self.process.stdout], [], [], 120)[0]:
@@ -58,6 +68,7 @@ class ScanDecoder:
             except (BrokenPipeError, TimeoutError, ValueError):
                 self.close()
                 raise ImageRenderError('文件解码超过资源或时间限制，可使用嵌入预览后重新扫描') from None
+            self.last_used = monotonic()
             self.completed += 1
             if 'errno' in answer:
                 raise OSError(answer['errno'], answer['error'])
@@ -82,11 +93,11 @@ def main():
         pass
     for message in sys.stdin:
         try:
-            root, relative, stamp, dimensions = json.loads(message)
+            root, relative, stamp, dimensions, preview_only = json.loads(message)
             with open_scoped_file(Path(root), relative) as stream:
                 if _stamp(os.fstat(stream.fileno())) != tuple(stamp):
                     raise FileNotFoundError(2, '文件已变更')
-                blobs = render(stream, relative, dimensions)
+                blobs = (png_bytes(thumbnail(stream, relative)),) if preview_only else render(stream, relative, dimensions)
                 answer = {'images': [base64.b64encode(b).decode('ascii') for b in blobs]}
         except OSError as exc:
             if exc.errno:

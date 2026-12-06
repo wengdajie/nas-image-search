@@ -10,6 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 from zipfile import ZipFile
+from threading import Event
 from unittest.mock import patch
 
 from PIL import Image, ImageDraw, ImageOps, TiffImagePlugin
@@ -155,6 +156,35 @@ with TemporaryDirectory() as temp:
         def image_search(**options):
             return client.post('/api/search', data=dict(image=(BytesIO(data), 'query.png'), **options))
 
+        release = Event()
+        def slow_verification(query, ranked, *args):
+            release.wait(10)
+            return ranked
+        with patch.object(app.extensions['library'], '_verify_regions', side_effect=slow_verification):
+            try:
+                pending = image_search(progressive='1', preview='0')
+                assert pending.status_code == 202 and pending.json['partial']['items']
+                route = '/api/search/jobs/' + pending.json['ticket']
+                assert member.get(route).status_code == 404
+                assert client.get(route).status_code == 202
+            finally:
+                release.set()
+            for _ in range(100):
+                completed = client.get(route)
+                if completed.status_code == 200:
+                    break
+                sleep(.02)
+            assert completed.json['items'][0]['name'] == 'sample.tif' and 'preview' not in completed.json
+
+        pending_file = folder / '尚未扫描.png'
+        image.save(pending_file)
+        entries = client.get('/api/files').json['items']
+        unindexed = next(entry for entry in entries if entry['name'] == pending_file.name)
+        assert 'thumbnail' not in unindexed
+        with member.get(unindexed['preview_url']) as generated:
+            assert generated.status_code == 200 and Image.open(BytesIO(generated.data)).size == (100, 50)
+        pending_file.unlink()
+        assert member.get(unindexed['preview_url']).status_code == 404
         cropped = image_search(crop=json.dumps([.12, .1, .7, .85]), format='tif')
         assert cropped.status_code == 200
         assert [item['name'] for item in cropped.get_json()['items']] == ['sample.tif']

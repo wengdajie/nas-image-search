@@ -428,9 +428,23 @@ async function search(file, crop = null) {
   const form = new FormData();
   form.set("image", file, file.name || "clipboard.png");
   form.set("mode", state.match);
+  form.set("progressive", "1");
+  if (state.referenceUrl) form.set("preview", "0");
   if (crop) form.set("crop", JSON.stringify(crop));
   try {
-    const payload = await api("/api/search", { method: "POST", body: form, signal: controller.signal });
+    let payload = await api("/api/search", { method: "POST", body: form, signal: controller.signal });
+    let displayed = false;
+    while (payload.ticket) {
+      if (controller.signal.aborted || revision !== state.revision) return;
+      if (payload.partial && !displayed) {
+        render(payload.partial, true);
+        displayed = true;
+      }
+      feedback("search-feedback", displayed ? "已显示候选，正在核对局部图案…" : "正在匹配参考图…");
+      await new Promise(resolve => setTimeout(resolve, displayed ? 600 : 350));
+      if (controller.signal.aborted) return;
+      payload = await api("/api/search/jobs/" + encodeURIComponent(payload.ticket), {signal:controller.signal});
+    }
     if (revision !== state.revision) return;
     if (payload.folder !== state.folder) {
       feedback("search-feedback", "扫描范围已切换，请重新选择参考图", true);

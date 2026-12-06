@@ -1,5 +1,7 @@
 """Authenticated operations within the configured gallery directory."""
 
+from urllib.parse import urlencode
+from collections import OrderedDict
 from contextlib import closing
 import errno
 import hmac
@@ -17,7 +19,7 @@ from zipfile import ZIP_STORED, ZipFile
 from flask import Blueprint, jsonify, request, send_file, session
 from PIL import Image
 
-from .imaging import ImageRenderError, SUFFIXES, export_image, validate_upload
+from .imaging import ImageRenderError, SUFFIXES, export_image, validate_upload, thumbnail, png_bytes
 from .library import _linked, _stamp
 
 
@@ -213,6 +215,8 @@ def bind_files(app, library):
     enabled = bool(app.config['ADMIN_PASSWORD'])
     writable = enabled and app.config['FILE_WRITES']
     routes = Blueprint('files', __name__, url_prefix='/api/files')
+    preview_slot = Lock()
+    preview_cache = OrderedDict()
     transfers_lock = Lock()
     uploads = {}
     exports = {}
@@ -240,6 +244,8 @@ def bind_files(app, library):
         def reap_transfers():
             while True:
                 sleep(60)
+                if library.decoder:
+                    library.decoder.close_if_idle()
                 with transfers_lock:
                     prune_transfers()
 
@@ -290,7 +296,7 @@ def bind_files(app, library):
                     metadata = child.stat(follow_symlinks=False)
                 except FileNotFoundError:
                     continue
-                if _linked(metadata):
+                if _linked(metadata) or child.name in ('@eaDir', '#recycle'):
                     continue
                 directory_flag = stat.S_ISDIR(metadata.st_mode)
                 if not directory_flag and (not stat.S_ISREG(metadata.st_mode)
@@ -302,7 +308,7 @@ def bind_files(app, library):
                 except FileError:
                     continue
                 items.append(dict(name=child.name, path=path, folder=directory_flag,
-                                  size=0 if directory_flag else metadata.st_size))
+                                  size=0 if directory_flag else metadata.st_size, version=metadata.st_mtime_ns))
         items.sort(key=lambda item: (not item['folder'], item['name'].casefold(), item['name']))
         count = len(items)
         visible = items[(page-1)*60:page*60]
@@ -312,10 +318,48 @@ def bind_files(app, library):
             with closing(library.connect()) as db:
                 previews = dict(db.execute(f'SELECT path,id FROM asset_catalog WHERE path IN ({marks}) AND error IS NULL', paths))
             for item in visible:
+                if item['folder']:
+                    continue
+                item['preview_url'] = '/api/files/thumbnail?' + urlencode(dict(path=item['path'], v=item['version']))
                 if item['path'] in previews:
                     item['thumbnail'] = '/api/thumb/' + previews[item['path']]
         return jsonify(folder=folder, items=visible, total=count,
                        page=page, pages=max(1, (count + 59)//60))
+
+    @routes.get('/thumbnail')
+    def file_thumbnail():
+        path = _relative(request.args.get('path'))
+        if not preview_slot.acquire(blocking=False):
+            return jsonify(error='正在生成其他预览'), 503, {'Retry-After':'1'}
+        try:
+            relative = _scope(library, path)
+            with library._open_file(relative) as stream:
+                stamp = _stamp(os.fstat(stream.fileno()))
+                key = path, stamp
+                image = preview_cache.get(key)
+                if image is None:
+                    if library.decoder:
+                        image, = library.decoder.convert(library.source, relative, stamp, None, preview_only=True)
+                    else:
+                        image = png_bytes(thumbnail(stream, path))
+                    if _stamp(os.fstat(stream.fileno())) != stamp:
+                        return jsonify(error='文件已更新'), 409
+                    preview_cache[key] = image
+                    while sum(map(len, preview_cache.values())) > 8 * 1024**2 or len(preview_cache) > 256:
+                        preview_cache.popitem(last=False)
+                if key in preview_cache:
+                    preview_cache.move_to_end(key)
+            response = send_file(io.BytesIO(image), mimetype='image/png', max_age=300)
+            response.cache_control.public = False
+            response.cache_control.private = True
+            response.vary.add('Cookie')
+            return response
+        except (FileNotFoundError, NotADirectoryError):
+            return jsonify(error='文件已移动'), 404
+        except (ValueError, OSError):
+            return jsonify(error='无法生成此文件的预览'), 422
+        finally:
+            preview_slot.release()
 
     @routes.post('/upload')
     def upload():

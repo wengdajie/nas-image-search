@@ -373,3 +373,6 @@ dialog p, dialog li { color: var(--muted); margin-top: 8px; font-size: .86rem; o
 .file-glyph { display:grid; place-items:center; position:relative; height:90px; background:var(--line); border-radius:6px; margin-bottom:8px; font-weight:650; }
 .file-glyph img { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; background:var(--line); }
 .folder-glyph { color:#795617; background:#f3ebd2; }
+
+#file-entries[data-layout=list] .file-glyph { display:inline-grid; vertical-align:middle; width:46px; height:42px; margin:0 9px 0 0; font-size:.65rem; }
+.file-glyph img:not([src]) { opacity:0; }
