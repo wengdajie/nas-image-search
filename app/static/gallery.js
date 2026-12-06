@@ -443,12 +443,12 @@ async function search(file, crop = null) {
       if (controller.signal.aborted || revision !== state.revision) return;
     }
     let payload = await api("/api/search", { method: "POST", body: form, signal: controller.signal });
-    let displayed = false;
+    let displayed = 0;
     while (payload.ticket) {
       if (controller.signal.aborted || revision !== state.revision) return;
-      if (payload.partial && !displayed) {
+      if (payload.partial && payload.partial.items.length > displayed) {
         render(payload.partial, true);
-        displayed = true;
+        displayed = payload.partial.items.length;
       }
       feedback("search-feedback", displayed ? "已显示候选，正在核对局部图案…" : "正在匹配参考图…");
       await new Promise(resolve => setTimeout(resolve, displayed ? 600 : 350));

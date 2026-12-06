@@ -667,14 +667,16 @@ class Library:
         parameters = []
         if filename:
             # Search only the compact index, then retrieve matching catalog rows.
-            conditions.append(f'''a.rowid IN (SELECT rowid FROM asset_catalog INDEXED BY gallery_filename
-                                  WHERE error IS NULL AND instr({FILENAME_SQL},lower(?)) > 0)''')
+            filename_query = f'''SELECT rowid FROM asset_catalog INDEXED BY gallery_filename
+                                 WHERE error IS NULL AND instr({FILENAME_SQL},lower(?)) > 0'''
+            conditions.append(f'a.rowid IN ({filename_query})')
             parameters.append(filename)
         if folder != '.':
             conditions.append('path >= ? AND path < ?')
             parameters.extend((folder + '/', folder + '0'))
         if formats:
-            conditions.append('format IN (' + ','.join('?' for _ in formats) + ')')
+            format_condition = 'format IN (' + ','.join('?' for _ in formats) + ')'
+            conditions.append(format_condition)
             parameters.extend(formats)
         if category is not None:
             source = 'size_options s CROSS JOIN asset_catalog a INDEXED BY gallery_dimensions'
@@ -694,7 +696,12 @@ class Library:
                 # Broad searches can page the ordering index without reading
                 # thousands of catalog rows just to sort and discard them.
                 db.execute('CREATE TEMP TABLE filename_hits(id INTEGER PRIMARY KEY)')
-                db.execute(f'INSERT INTO filename_hits SELECT a.rowid FROM {source} WHERE {where}', parameters)
+                hits = f'SELECT a.rowid FROM {source} WHERE {where}'
+                if folder == '.' and category is None and added_from is None and added_until is None:
+                    hits = filename_query
+                    if formats:
+                        hits += f' INTERSECT SELECT rowid FROM asset_catalog WHERE error IS NULL AND {format_condition}'
+                db.execute(f'INSERT INTO filename_hits {hits}', parameters)
                 total = db.execute('SELECT count(*) FROM filename_hits').fetchone()[0]
                 source = 'asset_catalog a'
                 if total >= 512:
@@ -778,7 +785,14 @@ class Library:
 
         if analysis is None or not ranked:
             return payload(ranked)
-        first = payload(ranked)
+        if on_candidates and len(ranked) > 6:
+            head = payload(ranked[:6])
+            if head['items']:
+                on_candidates(head)
+            tail = payload(ranked[6:])
+            first = dict(tail, items=head['items'] + tail['items'])
+        else:
+            first = payload(ranked)
         if on_candidates:
             on_candidates(first)
         allowed = ({a[1] for block in index.blocks.values() for a in block.assets if include(a)}
