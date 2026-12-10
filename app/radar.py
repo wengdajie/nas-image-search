@@ -8,7 +8,7 @@ from http.client import HTTPException
 from threading import Thread
 from time import sleep, time
 from urllib.error import HTTPError
-from urllib.request import build_opener
+from urllib.request import Request, build_opener
 
 from flask import jsonify
 
@@ -16,12 +16,23 @@ from .pinterest_public import NoRedirect
 
 SHANGHAI = timezone(timedelta(hours=8))
 RAW = 'https://raw.githubusercontent.com/Baodan168/product-radar/main/data/'
+CONTENTS = 'https://api.github.com/repos/Baodan168/product-radar/contents/data/'
 PORTAL = 'https://baodan168.github.io/product-radar/'
 FEEDS = ('discovery', 'bestsellers', 'categories')
 
 
 def fetch_json(path):
-    with build_opener(NoRedirect()).open(RAW + path, timeout=8) as response:
+    opener = build_opener(NoRedirect())
+    try:
+        with opener.open(RAW + path, timeout=8) as response:
+            return json.loads(response.read(256_000))
+    except HTTPError as error:
+        if error.code == 404:
+            raise
+    except (HTTPException, OSError, ValueError):
+        pass
+    alternative = Request(CONTENTS + path + '?ref=main', headers={'Accept': 'application/vnd.github.raw+json'})
+    with opener.open(alternative, timeout=10) as response:
         return json.loads(response.read(256_000))
 
 
