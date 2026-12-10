@@ -4,9 +4,10 @@ import logging
 from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
 from http.client import HTTPException
+from pathlib import Path
 from threading import Thread
 from time import sleep, time
-from urllib.request import build_opener
+from urllib.request import Request, build_opener
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from flask import jsonify, request
@@ -68,7 +69,8 @@ def planning_events(market, year):
 
 def fetch_holidays(market, year):
     url = f'https://nagerholidays.com/api/v4/Holidays/{market}/{year}'
-    with build_opener(NoRedirect()).open(url, timeout=7) as response:
+    message = Request(url, headers={'User-Agent': 'NAS-Gallery/1.0', 'Accept': 'application/json'})
+    with build_opener(NoRedirect()).open(message, timeout=7) as response:
         payload = json.loads(response.read(96_000))
     if not isinstance(payload, list) or not payload:
         raise ValueError('No holiday data')
@@ -91,6 +93,9 @@ def bind_events(app, library):
         db.execute('''CREATE TABLE IF NOT EXISTS event_calendar (
                            market TEXT NOT NULL,year INTEGER NOT NULL,payload TEXT NOT NULL,
                            updated INTEGER NOT NULL,PRIMARY KEY(market,year))''')
+        seed = json.loads(Path(__file__).with_name('event_seed.json').read_text(encoding='utf-8'))
+        db.executemany('INSERT OR IGNORE INTO event_calendar VALUES (?,?,?,0)',
+                       ((key[:2], int(key[3:]), json.dumps(value, ensure_ascii=False)) for key,value in seed.items()))
 
     def refresh():
         now = int(time())
@@ -133,7 +138,8 @@ def bind_events(app, library):
             days = (date.fromisoformat(event['date']) - today).days
             if 0 <= days <= 180:
                 upcoming.append(dict(event, days=days))
-        return dict(items=upcoming, today=today.isoformat(), updated=max((r['updated'] for r in cached), default=None))
+        return dict(items=upcoming, today=today.isoformat(),
+                    updated=max((r['updated'] for r in cached), default=None), has_holidays=bool(cached))
 
     app.extensions['events_refresh'] = refresh
     app.extensions['events_calendar'] = calendar

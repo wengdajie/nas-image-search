@@ -780,10 +780,13 @@ class Library:
 
     def search(self, query, limit=60, *, analysis=None, include=None, interactive=False, crop=False, on_candidates=None):
         recent = None
+        stable_revision = None
         if interactive:
             with self.delta_lock:
                 index = self.search_index
                 recent = self.recent_search.copy()
+                if self.search_revision == self.cached_revision:
+                    stable_revision = self.cached_revision
             regions = self.region_index if crop else None
             if crop and self.region_cached_revision != self.cached_revision:
                 self.region_requested = True
@@ -796,6 +799,8 @@ class Library:
             index, regions = self._current_search_index(need_regions=analysis is not None, throttle=interactive)
         ranked = index.search(query, limit, include, recent, original=analysis is not None and not crop)
         def payload(matches):
+            if not crop and stable_revision is not None and stable_revision == self.search_revision:
+                return dict(items=[dict(_asset(*asset), score=score) for asset, score in matches], folder=self.folder)
             items = []
             if matches:
                 marks = ','.join('?' for _ in matches)

@@ -40,7 +40,8 @@ async function loadOverview() {
     }
     label("today-index-status", data.gallery.running ? "扫描中 · 已检查 " + data.gallery.checked.toLocaleString("zh-CN") + " 项" :
       data.gallery.finished_at ? "上次扫描 " + new Date(data.gallery.finished_at).toLocaleString("zh-CN") : "等待扫描");
-    label("event-status", data.updated ? "策划日历与 Nager.Date 公共假日" : "策划日历 · 公共假日待同步");
+    label("event-status", data.updated ? "策划日历与 Nager.Date 公共假日" :
+      data.has_holidays ? "策划日历与 Nager.Date 离线快照" : "策划日历 · 公共假日待同步");
     eventsShown = data.items;
     renderEvents();
   } catch (error) {
