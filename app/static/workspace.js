@@ -52,6 +52,7 @@ function showInspirations() {
 }
 
 async function loadMarket() {
+  loadRadar();
   const ticket = ++marketTicket;
   try {
     const data = await api("/api/market");
@@ -72,22 +73,32 @@ async function loadMarket() {
         element("strong", "rank-value", row.weekly || "年度主题"));
       return li;
     }));
+    byId("pinterest-keywords").replaceChildren(...(data.keywords || []).map(word =>
+      onlineLink("pinterest", word, word)));
   } catch (error) {
     if (ticket === marketTicket) label("pinterest-status", error.message);
   }
 }
 
 async function loadMarketSettings() {
-  const cfg = await api("/api/admin/market");
   const form = byId("market-settings");
-  form.elements.hours.value = cfg.hours;
-  form.elements.enabled.checked = cfg.enabled;
+  form.inert = true;
+  try {
+    const cfg = await api("/api/admin/market");
+    form.elements.hours.value = cfg.hours;
+    form.elements.enabled.checked = cfg.enabled;
+    form.elements.keywords.value = cfg.keywords.join("\n");
+  } finally {
+    form.inert = false;
+  }
 }
 
 catalogAction(byId("market-settings"), async data => {
-  const input = {enabled:data.has("enabled"), hours:Number(data.get("hours"))};
+  const input = {enabled:data.has("enabled"), hours:Number(data.get("hours")),
+    keywords:data.get("keywords").split(/\r?\n/).map(word => word.trim()).filter(Boolean)};
   await api("/api/admin/market", {method:"POST", headers:workspaceHeaders(), body:JSON.stringify(input)});
   feedback("catalog-feedback","更新计划已保存。");
+  loadMarket();
 });
 byId("market-refresh").onclick = async event => {
   const button = event.currentTarget;
@@ -144,5 +155,4 @@ api("/api/account").then(account => {
   byId("sign-out").title = account.user + " · 退出";
 });
 showInspirations();
-loadMarket();
 setInterval(() => { if (!document.hidden && state.view === "home") loadMarket(); }, 60000);

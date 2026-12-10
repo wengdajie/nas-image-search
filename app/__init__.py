@@ -16,6 +16,8 @@ from flask import Flask, jsonify, request, send_file, session
 from .accounts import bind_accounts
 from .ai_workflows import bind_ai_workflows
 from .markets import bind_markets
+from .notifications import bind_notifications
+from .radar import bind_radar
 from .catalog import bind_catalog
 from .files import bind_files
 from .details import bind_details
@@ -61,6 +63,8 @@ def create_app(config=None):
     bind_accounts(app, library)
     bind_ai_workflows(app, library)
     bind_markets(app, library)
+    bind_radar(app, library)
+    bind_notifications(app, library)
     bind_files(app, library)
     bind_catalog(app, library)
     bind_details(app, library)

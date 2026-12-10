@@ -12,6 +12,7 @@
   <script defer src="/static/manager.js"></script>
   <script defer src="/static/catalog.js"></script>
   <script defer src="/static/workspace.js"></script>
+  <script defer src="/static/radar-admin.js"></script>
   <script defer src="/static/details.js"></script>
   <script defer src="/static/ai-workbench.js"></script>
   <script defer src="/static/ai-workflows.js"></script>
@@ -54,9 +55,21 @@
           <div class="section-top"><h2 id="trend-title">Pinterest 流行趋势</h2></div>
           <p id="pinterest-status" class="feedback" role="status"></p>
           <ul id="pinterest-rows" class="trend-list"></ul>
+          <div id="pinterest-keywords" class="radar-links"></div>
           <a class="text-button" href="https://trends.pinterest.com/" target="_blank" rel="noopener noreferrer">查看 Pinterest Trends ↗</a>
         </section>
       </div>
+      <section class="radar-section" aria-labelledby="radar-title">
+        <div class="section-top radar-header">
+          <div><h2 id="radar-title">选品雷达</h2><p>Amazon UK · Product Radar</p></div>
+          <a class="button secondary" href="https://baodan168.github.io/product-radar/" target="_blank" rel="noopener noreferrer">打开完整雷达 ↗</a>
+        </div>
+        <div class="radar-grid">
+          <article class="trend-panel"><h3>每日选品</h3><p id="radar-discovery-date" class="feedback" role="status"></p><ol id="radar-discovery" class="radar-items"></ol></article>
+          <article class="trend-panel"><h3>榜单新进</h3><p id="radar-bestsellers-date" class="feedback" role="status"></p><ol id="radar-bestsellers" class="radar-items"></ol></article>
+          <article class="trend-panel"><h3>类目关键词</h3><label>类目<select id="radar-category" disabled></select></label><p id="radar-categories-date" class="feedback" role="status"></p><div id="radar-categories" class="radar-links"></div></article>
+        </div>
+      </section>
     </section>
     <section id="details-workspace" hidden aria-labelledby="detail-title">
       <header class="module-heading">
@@ -309,6 +322,8 @@
           <button type="button" data-setting="mockups" aria-pressed="false">样机模板</button>
           <button type="button" data-setting="ai" aria-pressed="false">AI 接口与存档</button>
           <button type="button" data-setting="trends" aria-pressed="false">Pinterest 趋势</button>
+          <button type="button" data-setting="webhooks" aria-pressed="false">消息推送</button>
+          <button type="button" data-setting="users" aria-pressed="false">用户管理</button>
         </nav>
         <div id="catalog-editor" class="settings-editor">
           <p id="catalog-feedback" class="feedback" role="status"></p>
@@ -329,12 +344,45 @@
           </section>
           <section class="catalog-section" data-settings-panel="trends" hidden>
             <h2>Pinterest 趋势</h2>
-            <form id="market-settings" class="catalog-entry">
+            <form id="market-settings" class="catalog-entry" inert>
               <label class="trend-switch"><input type="checkbox" name="enabled">定时获取公开趋势</label>
               <label>间隔（小时）<input name="hours" type="number" value="24" min="1" max="168" required></label>
+              <label class="radar-wide">关注关键词（每行一个，最多 30 个）<textarea name="keywords" rows="5" placeholder="手机壁纸&#10;圣诞配色"></textarea></label>
               <button type="submit" class="button primary">保存</button>
               <button id="market-refresh" type="button" class="button secondary">立即更新</button>
             </form>
+          </section>
+          <section class="catalog-section" data-settings-panel="users" hidden>
+            <h2>用户管理</h2>
+            <form id="member-form" class="catalog-entry">
+              <label>用户名<input name="username" maxlength="64" required autocomplete="off"></label>
+              <label>初始密码<input name="password" type="password" required autocomplete="new-password"></label>
+              <button type="submit" class="button primary">添加成员</button>
+            </form>
+            <ul id="member-list" class="radar-admin-list"></ul>
+          </section>
+          <section class="catalog-section" data-settings-panel="webhooks" hidden>
+            <h2>消息推送</h2>
+            <p>同一频道每天发送一次。当天错过设定时间时，会在服务恢复或启用后补发。</p>
+            <form id="webhook-form" class="catalog-entry">
+              <label>频道名<input name="name" maxlength="80" required></label>
+              <label>平台<select name="platform"><option value="dingtalk">钉钉</option><option value="wecom">企业微信</option><option value="feishu">飞书</option></select></label>
+              <label>每日发送时间（北京时间）<input name="daily" type="time" value="09:15" required></label>
+              <label>趋势条数上限<input name="item_limit" type="number" value="6" min="1" max="12" required></label>
+              <label class="radar-wide">Webhook 地址<input name="url" type="password" maxlength="512" autocomplete="off" required></label>
+              <label class="radar-wide">签名密钥（钉钉或飞书启用加签时填写）<input name="secret" type="password" maxlength="256" autocomplete="off"></label>
+              <fieldset class="webhook-topics"><legend>推送内容</legend>
+                <label><input name="topics" type="checkbox" value="gallery" checked>今日新入库</label>
+                <label><input name="topics" type="checkbox" value="pinterest" checked>Pinterest 趋势</label>
+                <label><input name="topics" type="checkbox" value="radar" checked>选品雷达</label>
+                <label><input name="enabled" type="checkbox">启用定时推送</label>
+              </fieldset>
+              <button class="button primary" type="submit">保存频道</button>
+              <button class="button secondary" type="button" id="webhook-reset" hidden>取消编辑</button>
+            </form>
+            <ul id="webhook-list" class="radar-admin-list"></ul>
+            <h3>最近发送记录</h3><button id="webhook-reload" class="text-button" type="button">刷新记录</button>
+            <ul id="webhook-history" class="radar-admin-list"></ul>
           </section>
       <section class="catalog-section" data-settings-panel="sizes">
         <h2>尺寸分类</h2>

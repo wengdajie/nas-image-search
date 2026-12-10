@@ -347,7 +347,7 @@ with TemporaryDirectory() as temp:
         items = parse_trends(preview)
         assert items[0]['name'] == 'icy wallpaper'
         with patch('app.markets.fetch_feed', return_value=items) as fetch:
-            cfg = dict(hours=24, enabled=True)
+            cfg = dict(hours=24, enabled=True, keywords=['手机壁纸', '蓝色配色'])
             result = client.post('/api/admin/market', json=cfg, headers={'X-NAS-CSRF':credentials['csrf']})
             assert result.json == cfg
             reconfigured.extensions['market_tick']()
@@ -360,6 +360,48 @@ with TemporaryDirectory() as temp:
                 reconfigured.extensions['market_tick']()
             feed = client.get('/api/market').json
             assert feed['error'] and feed['items'][0]['name'] == 'icy wallpaper'
+            assert feed['keywords'] == cfg['keywords']
+        admin_headers = {'X-NAS-CSRF':credentials['csrf']}
+        assert member.get('/api/admin/users').status_code == 403
+        assert member.get('/api/admin/webhooks').status_code == 403
+        new_member = dict(username='成员一', password='1')
+        assert client.post('/api/admin/users', json=new_member, headers=admin_headers).status_code == 201
+        colleague = reconfigured.test_client()
+        assert colleague.post('/api/account/login', json=new_member).status_code == 200
+        assert colleague.get('/api/gallery').status_code == 200
+        assert client.delete('/api/admin/users/成员一', headers=admin_headers).status_code == 200
+        assert colleague.get('/api/gallery').status_code == 401
+        assert colleague.post('/api/account/login', json=new_member).status_code == 401
+        assert client.delete('/api/admin/users/admin', headers=admin_headers).status_code == 404
+        radar_data = dict(date='2026-12-10', items=[dict(name='Holiday phone cases')])
+        with patch('app.radar.fetch_snapshot', return_value=radar_data):
+            reconfigured.extensions['radar_refresh']()
+        with patch('app.radar.fetch_snapshot', side_effect=OSError):
+            reconfigured.extensions['radar_refresh']()
+        assert client.get('/api/radar').json['feeds']['discovery']['items'] == radar_data['items']
+        assert client.get('/api/radar').json['feeds']['discovery']['error']
+        settings = dict(name='设计组', platform='feishu', daily='00:00', enabled=True,
+                        topics=['gallery', 'pinterest', 'radar'], item_limit=6, secret='secret')
+        hook_path = '/api/admin/webhooks'
+        assert client.post(hook_path, json=dict(settings, url='https://localhost/hook'),
+                           headers=admin_headers).status_code == 400
+        saved = client.post(hook_path, json=dict(settings, url='https://open.feishu.cn/open-apis/bot/v2/hook/example'),
+                            headers=admin_headers)
+        assert saved.status_code == 200
+        hook = saved.json['id']
+        with patch('app.notifications.send_message', return_value='') as deliver:
+            tick = reconfigured.extensions['webhook_tick']
+            tick()
+            tick()
+            assert deliver.call_count == 1
+            message = deliver.call_args.args[1]
+            assert all(term in message for term in ('今日入库图片', '手机壁纸', 'Holiday phone cases'))
+            assert client.post(f'{hook_path}/{hook}', headers=admin_headers).status_code == 202
+            tick()
+            assert deliver.call_count == 2
+        channels = client.get(hook_path).json
+        assert 'url' not in channels['channels'][0] and 'secret' not in channels['channels'][0]
+        assert [row['state'] for row in channels['history']] == ['sent', 'sent']
         assert credentials['writable']
         headers = {'X-NAS-CSRF': credentials['csrf']}
         assert client.get('/api/files?folder=../escape').status_code == 400

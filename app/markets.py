@@ -45,6 +45,8 @@ def bind_markets(app, library):
         columns = {row['name'] for row in db.execute('PRAGMA table_info(public_trends)')}
         if 'source' not in columns:
             db.execute("ALTER TABLE public_trends ADD COLUMN source TEXT NOT NULL DEFAULT 'pinterest'")
+        if 'keywords' not in columns:
+            db.execute("ALTER TABLE public_trends ADD COLUMN keywords TEXT NOT NULL DEFAULT '[]'")
     wake = Event()
     gate = Lock()
 
@@ -95,7 +97,10 @@ def bind_markets(app, library):
     def market():
         cfg = config()
         return jsonify(items=json.loads(cfg['items']), updated=cfg['updated'], error=cfg['error'],
-                       enabled=bool(cfg['enabled']), url=TRENDS_URL, source=cfg['source'])
+                       enabled=bool(cfg['enabled']), url=TRENDS_URL, source=cfg['source'],
+                       keywords=json.loads(cfg['keywords']))
+
+    app.extensions['market_config'] = config
 
     @app.route('/api/admin/market', methods=['GET', 'POST'])
     def market_settings():
@@ -104,12 +109,17 @@ def bind_markets(app, library):
             hours, enabled = ((data.get('hours'), data.get('enabled')) if isinstance(data, dict) else (None, None))
             if type(hours) is not int or not 1 <= hours <= 168 or type(enabled) is not bool:
                 return jsonify(error='更新间隔应为 1 至 168 小时'), 400
+            words = data.get('keywords', json.loads(config()['keywords']))
+            if not isinstance(words, list) or len(words) > 30 or any(
+                    not isinstance(word, str) or not 1 <= len(word.strip()) <= 80 for word in words):
+                return jsonify(error='最多设置 30 个关键词，每个 1 至 80 字'), 400
+            words = list(dict.fromkeys(word.strip() for word in words))
             with closing(library.connect()) as db, db:
-                db.execute('UPDATE public_trends SET hours=?, enabled=?, revision=revision+1 WHERE id=1',
-                           (hours, enabled))
+                db.execute('''UPDATE public_trends SET hours=?, enabled=?, keywords=?, revision=revision+1
+                              WHERE id=1''', (hours, enabled, json.dumps(words, ensure_ascii=False)))
             wake.set()
         cfg = config()
-        return jsonify(hours=cfg['hours'], enabled=bool(cfg['enabled']))
+        return jsonify(hours=cfg['hours'], enabled=bool(cfg['enabled']), keywords=json.loads(cfg['keywords']))
 
     @app.post('/api/admin/market/refresh')
     def refresh_market():

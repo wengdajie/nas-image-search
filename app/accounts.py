@@ -25,6 +25,9 @@ def bind_accounts(app, library):
         seed = db.execute('SELECT value FROM auth_secret WHERE id=1').fetchone()[0]
         app.secret_key = hmac.digest(seed, (admin + '\0' + password).encode(), 'sha256')
         db.execute('CREATE TABLE IF NOT EXISTS members (username TEXT PRIMARY KEY, password_hash TEXT NOT NULL)')
+        db.execute("""CREATE TABLE IF NOT EXISTS member_access (
+                      username TEXT PRIMARY KEY REFERENCES members(username), token TEXT NOT NULL,
+                      disabled INTEGER NOT NULL DEFAULT 0)""")
         db.execute("""CREATE TABLE IF NOT EXISTS ai_library (
             username TEXT NOT NULL, asset TEXT REFERENCES assets(id) ON DELETE CASCADE,
             added INTEGER NOT NULL, PRIMARY KEY(username,asset))""")
@@ -33,6 +36,13 @@ def bind_accounts(app, library):
 
     @app.before_request
     def authorize():
+        if session.get('role') == 'member' and (request.path == '/' or request.path.startswith('/api/')):
+            with closing(library.connect()) as db:
+                member = db.execute('''SELECT m.username, a.token, a.disabled FROM members m
+                                    LEFT JOIN member_access a USING(username) WHERE m.username=?''',
+                                    (session.get('user'),)).fetchone()
+            if not member or member['disabled'] or member['token'] != session.get('member_token'):
+                session.clear()
         if request.path == '/':
             if not session.get('role'):
                 return app.send_static_file('login.html')
@@ -83,11 +93,26 @@ def bind_accounts(app, library):
                 failures.popitem(last=False)
             return count < 15
 
-    def sign_in(name, role):
+    def sign_in(name, role, token=None):
         session.clear()
         session.permanent = True
-        session.update(user=name, role=role, nas_csrf=secrets.token_urlsafe(32))
+        session.update(user=name, role=role, nas_csrf=secrets.token_urlsafe(32), member_token=token)
         return account_info()
+
+    def create_member(values):
+        if not values:
+            return jsonify(error='请填写用户名和密码'), 400
+        name, entered = values
+        if not re.fullmatch(r'[\w.-]{1,64}', name):
+            return jsonify(error='用户名可使用字母、汉字、数字及 ._-'), 400
+        if name == admin:
+            return jsonify(error='该账号不可用'), 409
+        try:
+            with closing(library.connect()) as db, db:
+                db.execute('INSERT INTO members VALUES (?,?)', (name, generate_password_hash(entered)))
+        except sqlite3.IntegrityError:
+            return jsonify(error='该账号已存在或已归档'), 409
+        return None
 
     @app.post('/api/account/login')
     def account_login():
@@ -103,9 +128,11 @@ def bind_accounts(app, library):
                     return sign_in(name, 'admin')
             else:
                 with closing(library.connect()) as db:
-                    row = db.execute('SELECT password_hash FROM members WHERE username=?', (name,)).fetchone()
-                if row and check_password_hash(row[0], entered):
-                    return sign_in(name, 'member')
+                    row = db.execute('''SELECT password_hash, token, disabled FROM members
+                                        LEFT JOIN member_access USING(username) WHERE username=?''',
+                                     (name,)).fetchone()
+                if row and not row['disabled'] and check_password_hash(row['password_hash'], entered):
+                    return sign_in(name, 'member', row['token'])
         return jsonify(error='账号或密码错误'), 401
 
     @app.post('/api/account/register')
@@ -115,19 +142,27 @@ def bind_accounts(app, library):
         if not attempt():
             return jsonify(error='请稍后再试'), 429
         values = credentials()
-        if not values:
-            return jsonify(error='请填写用户名和密码'), 400
-        name, entered = values
-        if not re.fullmatch(r'[\w.-]{1,64}', name):
-            return jsonify(error='用户名可使用字母、汉字、数字及 ._-'), 400
-        if name == admin:
-            return jsonify(error='该账号不可用'), 409
-        try:
-            with closing(library.connect()) as db, db:
-                db.execute('INSERT INTO members VALUES (?,?)', (name, generate_password_hash(entered)))
-        except sqlite3.IntegrityError:
-            return jsonify(error='该账号不可用'), 409
-        return sign_in(name, 'member'), 201
+        problem = create_member(values)
+        return problem if problem else (sign_in(values[0], 'member'), 201)
+
+    @app.route('/api/admin/users', methods=['GET', 'POST'])
+    def admin_users():
+        if request.method == 'POST':
+            problem = create_member(credentials())
+            return problem if problem else (jsonify(ok=True), 201)
+        with closing(library.connect()) as db:
+            rows = db.execute('''SELECT username, COALESCE(disabled,0) AS disabled FROM members
+                                 LEFT JOIN member_access USING(username) ORDER BY disabled,username''')
+            return jsonify(admin=admin, items=[dict(row) for row in rows])
+
+    @app.delete('/api/admin/users/<name>')
+    def admin_user_remove(name):
+        with closing(library.connect()) as db, db:
+            changed = db.execute('''INSERT INTO member_access(username,token,disabled)
+                                   SELECT username,?,1 FROM members WHERE username=?
+                                   ON CONFLICT(username) DO UPDATE SET token=excluded.token,disabled=1''',
+                                 (secrets.token_urlsafe(24), name)).rowcount
+        return jsonify(ok=True) if changed else (jsonify(error='成员不存在'), 404)
 
     @app.post('/api/account/logout')
     def account_logout():

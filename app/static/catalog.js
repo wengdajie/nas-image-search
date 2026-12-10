@@ -149,7 +149,9 @@ async function selectSettings(section) {
   if (["sizes","mockups"].includes(section) && catalogState.loaded) renderCatalog();
   else feedback("catalog-feedback", "正在读取当前设置…");
   try {
-    if (section === "ai") await loadAiSettings();
+    if (section === "webhooks") await loadWebhooks();
+    else if (section === "users") await loadMembers();
+    else if (section === "ai") await loadAiSettings();
     else await (section === "trends" ? loadMarketSettings() : refreshCatalog());
     if (catalogState.ticket === ticket) feedback("catalog-feedback", "");
   } catch (error) {
