@@ -15,8 +15,9 @@ function radarAmazon(query, title, asin) {
 
 function renderRadarCategory() {
   const active = radarCategories[byId("radar-category").value];
-  byId("radar-categories").replaceChildren(...(active?.keywords || []).map(word =>
-    radarAmazon(word, word)));
+  const links = (active?.keywords || []).map(word => radarAmazon(word, word));
+  byId("radar-categories").replaceChildren(...links);
+  if (active && !links.length) label("radar-categories", "此类目暂无公开关键词");
 }
 
 async function loadRadar() {
@@ -44,7 +45,9 @@ async function loadRadar() {
     const selected = radarCategories[select.value]?.category;
     radarCategories = feeds.categories?.items || [];
     select.replaceChildren(...radarCategories.map((row, index) => new Option(row.name || row.category, index)));
-    const preferred = radarCategories.findIndex(row => row.category === (selected || "Phone"));
+    let preferred = radarCategories.findIndex(row => selected ? row.category === selected :
+      row.category === "Phone" && row.keywords.length);
+    if (preferred < 0) preferred = radarCategories.findIndex(row => row.keywords.length);
     if (preferred >= 0) select.value = preferred;
     select.disabled = !radarCategories.length;
     renderRadarCategory();

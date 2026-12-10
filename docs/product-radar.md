@@ -19,7 +19,7 @@
 | --- | --- |
 | 每日选品 | `data/discovery/YYYY-MM-DD.json`，按北京时间查找最近一周内的最新快照 |
 | 榜单新进 | `data/bestseller_snapshots/trend_digest.json`，展示上游记录的新上榜商品和 Amazon UK 链接 |
-| 类目关键词 | `data/category_trends/UK/_index.json`，支持类目切换，优先显示手机配件类，存在时显示其关键词 |
+| 类目关键词 | `data/category_trends/UK/_index.json`，支持类目切换。手机配件类有公开关键词时优先展示，否则默认打开首个有词的类目 |
 
 后台约每小时同步这三类公开快照，GitHub Raw 请求异常时使用 GitHub Contents API 读取同一文件。SQLite 按来源记录数据日期、最近成功时间和刷新错误。首页从本地 API 读取缓存，来源故障时展示上次成功结果和状态。完整选品页面、资讯与补货跟进通过上游门户访问。参见 [GitHub Contents API](https://docs.github.com/en/rest/repos/contents#get-repository-content)。
 
