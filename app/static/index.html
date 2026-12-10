@@ -36,16 +36,31 @@
 
   <main class="frame">
     <section id="home-workspace" aria-labelledby="home-title">
-      <header class="studio-home">
-        <div><p class="studio-date" id="market-date"></p><h1 id="home-title">图案灵感</h1>
-          <p>从壁纸、配色和节日主题开始，发现可用于新图案的视觉元素。</p>
-          <div class="file-inline">
-            <button type="button" class="button primary" id="home-search">以图搜图</button>
-            <button type="button" class="button secondary" id="home-online">在线以图搜图</button>
-          </div>
-        </div>
-        <div class="studio-home-art" aria-hidden="true"></div>
+      <header class="overview-heading">
+        <div><h1 id="home-title">今日概览</h1><p id="market-date" class="feedback"></p></div>
+        <label>站点<select id="event-market">
+          <option value="GB">英国</option><option value="US">美国</option><option value="MX">墨西哥</option>
+          <option value="BR">巴西</option><option value="DE">德国</option><option value="FR">法国</option>
+          <option value="CA">加拿大</option><option value="JP">日本</option>
+        </select></label>
       </header>
+      <div class="overview-grid">
+        <section class="trend-panel" aria-labelledby="today-library">
+          <div class="section-top"><h2 id="today-library">图库动态</h2><button type="button" class="text-button" id="home-search">以图搜图</button></div>
+          <dl class="overview-metrics">
+            <div><dt>今日入库</dt><dd id="today-added">—</dd></div>
+            <div><dt>已入库</dt><dd id="today-indexed">—</dd></div>
+            <div><dt>扫描失败</dt><dd id="today-failed">—</dd></div>
+          </dl>
+          <p id="today-index-status" class="feedback" role="status"></p>
+          <button type="button" class="text-button" id="home-online">在线以图搜图</button>
+        </section>
+        <section class="trend-panel overview-events" aria-labelledby="calendar-heading">
+          <div class="section-top"><h2 id="calendar-heading">活动与节日</h2><button type="button" id="event-more" class="text-button" hidden>展开全部</button></div>
+          <p id="event-status" class="feedback" role="status"></p>
+          <ul id="event-list" class="radar-items"></ul>
+        </section>
+      </div>
       <div class="inspiration-layout">
         <section aria-labelledby="inspiration-title">
           <div class="section-top"><h2 id="inspiration-title">壁纸灵感</h2></div>
@@ -59,17 +74,6 @@
           <a class="text-button" href="https://trends.pinterest.com/" target="_blank" rel="noopener noreferrer">查看 Pinterest Trends ↗</a>
         </section>
       </div>
-      <section class="radar-section" aria-labelledby="radar-title">
-        <div class="section-top radar-header">
-          <div><h2 id="radar-title">选品雷达</h2><p>Amazon UK · Product Radar</p></div>
-          <a class="button secondary" href="https://baodan168.github.io/product-radar/" target="_blank" rel="noopener noreferrer">打开完整雷达 ↗</a>
-        </div>
-        <div class="radar-grid">
-          <article class="trend-panel"><h3>每日选品</h3><p id="radar-discovery-date" class="feedback" role="status"></p><ol id="radar-discovery" class="radar-items"></ol></article>
-          <article class="trend-panel"><h3>榜单新进</h3><p id="radar-bestsellers-date" class="feedback" role="status"></p><ol id="radar-bestsellers" class="radar-items"></ol></article>
-          <article class="trend-panel"><h3>类目关键词</h3><label>类目<select id="radar-category" disabled></select></label><p id="radar-categories-date" class="feedback" role="status"></p><div id="radar-categories" class="radar-links"></div></article>
-        </div>
-      </section>
     </section>
     <section id="details-workspace" hidden aria-labelledby="detail-title">
       <header class="module-heading">
@@ -374,7 +378,7 @@
               <fieldset class="webhook-topics"><legend>推送内容</legend>
                 <label><input name="topics" type="checkbox" value="gallery" checked>今日新入库</label>
                 <label><input name="topics" type="checkbox" value="pinterest" checked>Pinterest 趋势</label>
-                <label><input name="topics" type="checkbox" value="radar" checked>选品雷达</label>
+                <label><input name="topics" type="checkbox" value="radar" checked>英国活动与节日</label>
                 <label><input name="enabled" type="checkbox">启用定时推送</label>
               </fieldset>
               <button class="button primary" type="submit">保存频道</button>

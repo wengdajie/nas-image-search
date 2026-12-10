@@ -1,6 +1,7 @@
 """Exercise the API and Linux filesystem path inside the production image."""
 
 import random
+from datetime import date
 from io import BytesIO
 from contextlib import closing
 import json
@@ -373,13 +374,17 @@ with TemporaryDirectory() as temp:
         assert colleague.get('/api/gallery').status_code == 401
         assert colleague.post('/api/account/login', json=new_member).status_code == 401
         assert client.delete('/api/admin/users/admin', headers=admin_headers).status_code == 404
-        radar_data = dict(date='2026-12-10', items=[dict(name='Holiday phone cases')])
-        with patch('app.radar.fetch_snapshot', return_value=radar_data):
-            reconfigured.extensions['radar_refresh']()
-        with patch('app.radar.fetch_snapshot', side_effect=OSError):
-            reconfigured.extensions['radar_refresh']()
-        assert client.get('/api/radar').json['feeds']['discovery']['items'] == radar_data['items']
-        assert client.get('/api/radar').json['feeds']['discovery']['error']
+        with patch('app.events.local_day', return_value=date(2026, 6, 19)):
+            with patch('app.events.fetch_holidays', return_value=[
+                    dict(date='2026-06-20', name='测试公共假日', local='', themes='', kind='公共假日')]):
+                reconfigured.extensions['events_refresh']()
+            br = client.get('/api/events?market=BR').json
+            us = client.get('/api/events?market=US').json
+            assert br['items'][0]['name'] == '测试公共假日'
+            assert any(item['name'] == '六月节' for item in br['items'])
+            assert any(item['name'] == '美国独立日' for item in us['items'])
+            assert not any(item['name'] == '六月节' for item in us['items'])
+        assert client.get('/api/events?market=XX').status_code == 400
         settings = dict(name='设计组', platform='feishu', daily='00:00', enabled=True,
                         topics=['gallery', 'pinterest', 'radar'], item_limit=6, secret='secret')
         hook_path = '/api/admin/webhooks'
@@ -395,7 +400,7 @@ with TemporaryDirectory() as temp:
             tick()
             assert deliver.call_count == 1
             message = deliver.call_args.args[1]
-            assert all(term in message for term in ('今日入库图片', '手机壁纸', 'Holiday phone cases'))
+            assert all(term in message for term in ('今日入库图片', '手机壁纸', '英国活动与节日'))
             assert client.post(f'{hook_path}/{hook}', headers=admin_headers).status_code == 202
             tick()
             assert deliver.call_count == 2

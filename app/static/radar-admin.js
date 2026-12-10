@@ -1,63 +1,63 @@
 "use strict";
 
-let radarCategories = [];
-let radarLoading = false;
+const marketSelect = byId("event-market");
+const eventMore = byId("event-more");
+let overviewRequest = null;
+let eventsShown = [];
+let expandedEvents = false;
+try {
+  const saved = localStorage.getItem("nas-event-market");
+  if ([...marketSelect.options].some(option => option.value === saved)) marketSelect.value = saved;
+} catch {}
 
-function radarAmazon(query, title, asin) {
-  const link = element("a", "text-button", title);
-  const url = new URL(asin ? "/dp/" + asin : "/s", "https://www.amazon.co.uk");
-  if (!asin) url.searchParams.set("k", query);
-  link.href = url.href;
-  link.target = "_blank";
-  link.rel = "noopener noreferrer";
-  return link;
+function renderEvents() {
+  byId("event-list").replaceChildren(...eventsShown.slice(0, expandedEvents ? 50 : 5).map(event => {
+    const row = element("li", "event-row");
+    const copy = element("div", "event-copy");
+    const stamp = element("div", "event-stamp");
+    copy.append(element("strong", "", event.name),
+      element("small", "", [event.local, event.themes || event.kind].filter(Boolean).join(" · ")));
+    stamp.append(element("strong", "", event.days ? "还有 " + event.days + " 天" : "今天"), element("small", "", event.date));
+    row.append(copy, stamp);
+    return row;
+  }));
+  eventMore.hidden = eventsShown.length <= 5;
+  eventMore.setAttribute("aria-expanded", String(expandedEvents));
+  eventMore.textContent = expandedEvents ? "收起" : "展开全部";
 }
 
-function renderRadarCategory() {
-  const active = radarCategories[byId("radar-category").value];
-  const links = (active?.keywords || []).map(word => radarAmazon(word, word));
-  byId("radar-categories").replaceChildren(...links);
-  if (active && !links.length) label("radar-categories", "此类目暂无公开关键词");
-}
-
-async function loadRadar() {
-  if (radarLoading) return;
-  radarLoading = true;
+async function loadOverview() {
+  const market = marketSelect.value;
+  overviewRequest?.abort();
+  const controller = new AbortController();
+  overviewRequest = controller;
   try {
-    const {feeds} = await api("/api/radar");
-    for (const name of ["discovery", "bestsellers", "categories"]) {
-      const entry = feeds[name] || {};
-      const date = entry.date || "等待首次同步";
-      label("radar-" + name + "-date", entry.error ? date + " · " + entry.error : date);
+    const data = await api("/api/events?" + new URLSearchParams({market}), {signal:controller.signal});
+    if (overviewRequest !== controller) return;
+    label("market-date", data.today + " · " + marketSelect.selectedOptions[0].textContent);
+    for (const key of ["today", "indexed", "failed"]) {
+      label(key === "today" ? "today-added" : "today-" + key, data.gallery[key].toLocaleString("zh-CN"));
     }
-    byId("radar-discovery").replaceChildren(...(feeds.discovery?.items || []).slice(0, 6).map(row => {
-      const li = element("li");
-      li.append(radarAmazon(row.query, row.name));
-      if (row.reason) li.append(element("p", "", row.reason));
-      return li;
-    }));
-    byId("radar-bestsellers").replaceChildren(...(feeds.bestsellers?.items || []).slice(0, 9).map(row => {
-      const li = element("li");
-      li.append(element("small", "", row.category), radarAmazon("", row.name, row.asin));
-      return li;
-    }));
-    const select = byId("radar-category");
-    const selected = radarCategories[select.value]?.category;
-    radarCategories = feeds.categories?.items || [];
-    select.replaceChildren(...radarCategories.map((row, index) => new Option(row.name || row.category, index)));
-    let preferred = radarCategories.findIndex(row => selected ? row.category === selected :
-      row.category === "Phone" && row.keywords.length);
-    if (preferred < 0) preferred = radarCategories.findIndex(row => row.keywords.length);
-    if (preferred >= 0) select.value = preferred;
-    select.disabled = !radarCategories.length;
-    renderRadarCategory();
+    label("today-index-status", data.gallery.running ? "扫描中 · 已检查 " + data.gallery.checked.toLocaleString("zh-CN") + " 项" :
+      data.gallery.finished_at ? "上次扫描 " + new Date(data.gallery.finished_at).toLocaleString("zh-CN") : "等待扫描");
+    label("event-status", data.updated ? "策划日历与 Nager.Date 公共假日" : "策划日历 · 公共假日待同步");
+    eventsShown = data.items;
+    renderEvents();
   } catch (error) {
-    label("radar-discovery-date", error.message);
+    if (error.name !== "AbortError") label("event-status", error.message);
   } finally {
-    radarLoading = false;
+    if (overviewRequest === controller) overviewRequest = null;
   }
 }
-byId("radar-category").onchange = renderRadarCategory;
+marketSelect.onchange = () => {
+  try { localStorage.setItem("nas-event-market", marketSelect.value); } catch {}
+  expandedEvents = false;
+  eventsShown = [];
+  renderEvents();
+  label("event-status", "正在读取活动与节日…");
+  loadOverview();
+};
+eventMore.onclick = () => { expandedEvents = !expandedEvents; renderEvents(); };
 
 function adminChange(path, method, payload) {
   return api(path, {method, headers:workspaceHeaders(), body:JSON.stringify(payload || {})});

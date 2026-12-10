@@ -333,6 +333,7 @@ class Library:
     def _launch_scan(self, manual):
         self.scan_issues.clear()
         self.progress.update(running=True, status='scanning', phase='prepare', checked=0, updated=0,
+                             discovered=0, to_process=None, processed=0,
                              pending=0, rate=None, started_at=datetime.now(timezone.utc).isoformat(),
                              removed=0, finished_at=None, message='', scan_failures=0)
         Thread(target=self._run_scan, args=(manual,), daemon=True, name='library-scan').start()
@@ -414,7 +415,6 @@ class Library:
     def _index(self, folder, manual):
         root = self._folder_path(folder)
         incomplete = False
-        started = monotonic()
         scanned_at = time_ns()
 
         def on_walk_error(error, path):
@@ -427,21 +427,40 @@ class Library:
             decoder = self.decoder
             pool = stack.enter_context(ThreadPoolExecutor(max_workers=SCAN_WORKERS, thread_name_prefix='scan-image'))
             db.execute('PRAGMA temp_store=FILE')
-            db.execute('CREATE TEMP TABLE scan_seen(path TEXT PRIMARY KEY) WITHOUT ROWID')
-
-            def inventory():
-                entries = self._scan_files(root, on_walk_error)
-                while batch := list(islice(entries, 128)):
-                    marks = ','.join('?' for _ in batch)
-                    paths = [entry[0] for entry in batch]
-                    previous = {r[0]: tuple(r)[1:] for r in db.execute(f"""
-                        SELECT path,mtime,ctime,size,error,added_at,id,
-                               EXISTS(SELECT 1 FROM regions WHERE regions.id=a.id)
-                        FROM asset_catalog a WHERE path IN ({marks})""", paths)}
-                    with db:
-                        db.executemany('INSERT OR IGNORE INTO scan_seen VALUES (?)', ((p,) for p in paths))
-                    for path, suffix, stamp in batch:
-                        yield path, suffix, stamp, previous.get(path)
+            db.execute("""CREATE TEMP TABLE scan_seen(
+                          path TEXT PRIMARY KEY,suffix TEXT,mtime INTEGER,ctime INTEGER,size INTEGER) WITHOUT ROWID""")
+            db.execute("""CREATE TEMP TABLE scan_previous(
+                          path TEXT PRIMARY KEY,mtime INTEGER,ctime INTEGER,size INTEGER,error TEXT,
+                          added_at INTEGER,id TEXT) WITHOUT ROWID""")
+            with self.lock:
+                self.progress.update(phase='discover', discovered=0, to_process=None, processed=0)
+            entries = self._scan_files(root, on_walk_error)
+            discovered = 0
+            while batch := list(islice(entries, 2048)):
+                with db:
+                    db.executemany('INSERT OR IGNORE INTO scan_seen VALUES (?,?,?,?,?)',
+                                   ((path, suffix, *stamp) for path, suffix, stamp in batch))
+                discovered += len(batch)
+                with self.lock:
+                    self.progress.update(discovered=discovered, checked=discovered)
+            with self.lock:
+                self.progress['phase'] = 'compare'
+            # Keep comparison I/O in a path-ordered temporary table. Reading
+            # the compact catalog once avoids random lookups for every source entry.
+            with db:
+                db.execute("""INSERT INTO scan_previous SELECT path,mtime,ctime,size,error,added_at,id
+                              FROM asset_catalog NOT INDEXED""")
+                db.execute("""CREATE TEMP TABLE scan_work AS
+                    SELECT s.path,s.suffix,s.mtime,s.ctime,s.size,p.added_at,p.mtime AS old_mtime,p.id,
+                           p.id IS NOT NULL AND p.added_at IS NULL AND p.mtime=s.mtime AND p.ctime=s.ctime
+                           AND p.size=s.size AND p.error IS NULL AS metadata_only
+                    FROM scan_seen s LEFT JOIN scan_previous p USING(path)
+                    WHERE p.id IS NULL OR p.mtime IS NOT s.mtime OR p.ctime IS NOT s.ctime
+                       OR p.size IS NOT s.size OR p.added_at IS NULL
+                       OR (? AND (p.error IS NOT NULL OR NOT EXISTS(SELECT 1 FROM regions WHERE id=p.id)))""",
+                           (manual,))
+                db.execute('DROP TABLE scan_previous')
+            work_total = db.execute('SELECT count(*) FROM scan_work').fetchone()[0]
 
             replaced = {}
             jobs = {}
@@ -449,7 +468,9 @@ class Library:
             details = []
             previews = []
             regions = []
-            checked = updated = flushed_at = 0
+            checked, updated, flushed_at = discovered, 0, 0
+            processed = 0
+            started = monotonic()
             last_write = monotonic()
 
             def flush():
@@ -479,9 +500,10 @@ class Library:
                         old_id = replaced.pop(path, None)
                         if old_id and old_id != identity:
                             (self.thumbnails / (old_id + '.png')).unlink(missing_ok=True)
-                rate = round(checked / max(monotonic() - started, 1), 1)
-                self._publish_counts(db, checked=checked, updated=updated, pending=len(jobs), rate=rate)
-                flushed_at = checked
+                rate = round(processed / max(monotonic() - started, 1), 1)
+                self._publish_counts(db, checked=checked, updated=updated, pending=len(jobs),
+                                     processed=processed, rate=rate)
+                flushed_at = processed
                 changes.clear()
                 details.clear()
                 previews.clear()
@@ -511,34 +533,34 @@ class Library:
                     updated += 1
 
             with self.lock:
-                self.progress['phase'] = 'index'
-            for path, suffix, stamp, old in inventory():
-                checked += 1
-                if (not old or old[:3] != stamp or (manual and old[3])
-                        or (old[3] is None and not old[6])):
-                    added_at = (old[4] or old[0]) if old else scanned_at
-                    if old and self.thumbnails:
-                        replaced[path] = old[5]
+                self.progress.update(phase='index', to_process=work_total)
+            for path, suffix, mtime, ctime, size, old_added, old_mtime, identity, metadata_only in db.execute(
+                    'SELECT * FROM scan_work'):
+                stamp = (mtime, ctime, size)
+                if not metadata_only:
+                    added_at = (old_added or old_mtime) if identity else scanned_at
+                    if identity and self.thumbnails:
+                        replaced[path] = identity
                     job = pool.submit(self._convert, folder, path, suffix[1:].upper(), stamp, added_at, decoder)
                     jobs[job] = path
                     if len(jobs) >= SCAN_WORKERS * 2:
                         consume_completed()
-                elif old[4] is None:
+                else:
                     dimensions = None, None
                     try:
-                        if old[3] is None:
-                            with self._open_file(str(Path(folder) / path)) as stream:
-                                dimensions = self._read_dimensions(stream, path)
+                        with self._open_file(str(Path(folder) / path)) as stream:
+                            dimensions = self._read_dimensions(stream, path)
                     except OSError as error:
                         on_walk_error(error, path)
                     else:
-                        details.append((*dimensions, old[0], old[5]))
+                        details.append((*dimensions, old_mtime, identity))
+                processed += 1
                 if len(changes) >= 32 or (details and len(details) >= BATCH) or monotonic() - last_write >= 2:
                     flush()
-                elif checked - flushed_at >= 1024:
+                elif processed - flushed_at >= 1024:
                     with self.lock:
-                        self.progress.update(checked=checked, pending=len(jobs))
-                    flushed_at = checked
+                        self.progress.update(processed=processed, pending=len(jobs))
+                    flushed_at = processed
             while jobs:
                 consume_completed()
                 if len(changes) >= 32 or monotonic() - last_write >= 2:
@@ -772,7 +794,7 @@ class Library:
                 raise LookupError('图库检索索引正在装载，请稍后再试')
         else:
             index, regions = self._current_search_index(need_regions=analysis is not None, throttle=interactive)
-        ranked = index.search(query, limit, include, recent)
+        ranked = index.search(query, limit, include, recent, original=analysis is not None and not crop)
         def payload(matches):
             items = []
             if matches:
@@ -809,7 +831,7 @@ class Library:
         packed, sketch = describe(query)
         if not packed:
             return ranked
-        candidates = {asset[1] for asset, _ in ranked[:12]}
+        candidates = {asset[1] for asset, _ in ranked[:20]}
         if regions is not None:
             candidates.update(regions.candidates(sketch, allowed=allowed))
         results = {asset[1]: (asset, score) for asset, score in ranked}
@@ -830,7 +852,7 @@ class Library:
                     metadata.update((row[1], tuple(row)) for row in db.execute(
                         f'SELECT path,id,format FROM assets WHERE id IN ({placeholders})', tuple(extra)))
                 fresh = [(*metadata[identity], data) for identity, data in db.execute(
-                    f'SELECT id,data FROM regions WHERE id IN ({marks}) AND length(data)>0', tuple(missing))
+                    f'SELECT id,data FROM regions WHERE id IN ({marks}) ORDER BY rowid', tuple(missing))
                          if identity in metadata]
             with self.region_features_lock:
                 for row in fresh:
@@ -839,10 +861,12 @@ class Library:
                     self.region_features.popitem(last=False)
             rows.extend(fresh)
         for path, identity, file_format, features in rows:
-            score = verifier.score(features)
+            score = verifier.score(features) if features else 0
             if score:
                 verified[identity] = score
                 if identity not in results or score > results[identity][1]:
                     results[identity] = ((path, identity, file_format), score)
+        # Strong geometric evidence takes precedence over lookalike layouts.
         return sorted(results.values(), key=lambda value: (
+            -(value[1] >= 99.5), -(verified.get(value[0][1], 0) >= 90),
             -value[1], -verified.get(value[0][1], 0), value[0][0]))[:limit]

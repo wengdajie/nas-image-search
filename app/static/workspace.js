@@ -52,7 +52,7 @@ function showInspirations() {
 }
 
 async function loadMarket() {
-  loadRadar();
+  loadOverview();
   const ticket = ++marketTicket;
   try {
     const data = await api("/api/market");
@@ -146,7 +146,6 @@ byId("sign-out").onclick = async () => {
   await api("/api/account/logout", {method:"POST", headers:workspaceHeaders()});
   location.replace("/");
 };
-label("market-date", new Intl.DateTimeFormat("zh-CN",{dateStyle:"full"}).format(new Date()));
 api("/api/account").then(account => {
   workspaceAccount = account;
   byId("catalog-open").hidden = account.role !== "admin";

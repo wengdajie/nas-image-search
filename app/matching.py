@@ -102,15 +102,15 @@ def _shortlist(distances, size):
 
 
 class SignatureBlock:
-    def __init__(self, rows):
-        self.assets = []
-        blocks = []
-        for row in rows:
-            self.assets.append((row['path'], row['id'], row['format']))
-            blocks.append(row['search_features'])
-        data = np.frombuffer(b''.join(blocks), dtype=SIGNATURE).reshape(-1, VIEW_COUNT)
+    def __init__(self, rows, *, metadata=None, data=None):
+        if metadata is None:
+            metadata = [(row['path'], row['id'], row['format']) for row in rows]
+            data = np.frombuffer(b''.join(row['search_features'] for row in rows), dtype=SIGNATURE).reshape(-1, VIEW_COUNT)
+        self.assets = metadata
         self.bits = np.ascontiguousarray(data['bits'].transpose(2, 1, 0))
-        self.colors = np.ascontiguousarray(data['colors'])
+        # Keep full spatial colors disk-backed on Linux. The coarse search
+        # uses the compact in-memory hashes and means for every image.
+        self.colors = data['colors'] if isinstance(data, np.memmap) else np.ascontiguousarray(data['colors'])
         self.ratios = np.ascontiguousarray(data['ratio'].T, dtype=np.int32)
         color_sum = self.colors.reshape(-1, VIEW_COUNT, 16, 3).sum(axis=2, dtype=np.uint16)
         self.means = np.ascontiguousarray((color_sum // 16).transpose(2, 1, 0), dtype=np.int16)
@@ -133,9 +133,9 @@ class SignatureBlock:
         visual += gap * np.float32(.12 / (3 * 255))
         visual += np.minimum(np.abs(self.ratios - query['ratio']) * np.float32(.05 / 300), .05)
         visual += _CROP_PENALTY[:, None]
-        return visual.min(axis=0)
+        return visual
 
-    def refine(self, indexes, queries, penalties):
+    def refine(self, indexes, queries, penalties, original):
         color = self.colors[indexes].astype(np.int16)
         ratio = self.ratios[:, indexes].T
         bits = self.bits[:, :, indexes].transpose(0, 2, 1)
@@ -146,6 +146,8 @@ class SignatureBlock:
             distance += color_gap * np.float32(.26 / 255)
             distance += np.minimum(np.abs(ratio - query['ratio']) * np.float32(.05 / 300), .05)
             distance += _CROP_PENALTY + penalty
+            if original:
+                distance[:, 2:] += .016
             np.minimum(best, distance.min(axis=1), out=best)
         return [(self.assets[i], float(score)) for i, score in zip(indexes, best)]
 
@@ -180,12 +182,17 @@ class SearchIndex:
                             digest = stream.read(32)
                             header = stream.readline(32 * 1024**2)
                             meta = json.loads(header)
+                            offset = stream.tell()
                             raw = stream.read(BLOCK_SIZE * VIEW_COUNT * SIGNATURE.itemsize + 1)
                             width = VIEW_COUNT * SIGNATURE.itemsize
                             if (len(meta) <= BLOCK_SIZE and len(raw) == len(meta) * width
                                     and hashlib.sha256(header + raw).digest() == digest):
-                                block = SignatureBlock(dict(path=p,id=i,format=f,search_features=raw[j*width:(j+1)*width])
-                                                       for j,(p,i,f) in enumerate(meta))
+                                shape = (len(meta), VIEW_COUNT)
+                                if meta and os.name != 'nt':
+                                    data = np.memmap(stream, dtype=SIGNATURE, mode='r', offset=offset, shape=shape)
+                                else:
+                                    data = np.frombuffer(raw, dtype=SIGNATURE).reshape(shape)
+                                block = SignatureBlock((), metadata=[tuple(row) for row in meta], data=data)
                 except (OSError, ValueError, TypeError):
                     pass
             if block is None:
@@ -203,8 +210,13 @@ class SearchIndex:
                             raw = b''.join(row['search_features'] for row in rows)
                             out.write(hashlib.sha256(header + raw).digest())
                             out.write(header)
+                            offset = out.tell()
                             out.write(raw)
                         os.replace(tmp, path)
+                        if block.assets and os.name != 'nt':
+                            data = np.memmap(path, dtype=SIGNATURE, mode='r', offset=offset,
+                                             shape=(len(block.assets), VIEW_COUNT))
+                            block.colors = data['colors']
                     except OSError:
                         cache_dir = None
                     finally:
@@ -223,7 +235,7 @@ class SearchIndex:
         if progress:
             progress(sum(len(b.assets) for b in self.blocks.values()))
 
-    def search(self, image, limit, include=None, recent=None):
+    def search(self, image, limit, include=None, recent=None, *, original=False):
         if (not self.blocks and not recent) or limit <= 0:
             return []
         queries, penalties = _query_views(image)
@@ -234,6 +246,7 @@ class SearchIndex:
                      (Image.Transpose.ROTATE_90, Image.Transpose.ROTATE_180, Image.Transpose.ROTATE_270)]
         rotated_hits = [[] for _ in rotations]
         candidates = [[] for _ in queries]
+        full_candidates = [[] for _ in queries]
         blocks = self.blocks.copy()
         first_recent = max(blocks, default=-1) + 1
         if recent:
@@ -267,22 +280,26 @@ class SearchIndex:
                     dist += np.abs(block.ratios[0, ids] - ratio) * np.float32(.05 / 300)
                     for i in _shortlist(dist, limit):
                         hits.append((block.assets[ids[i]], float(dist[i])))
-            for query, mean, pool in zip(queries, means, candidates):
-                scores = block.coarse(query, mean)
-                distances = scores[eligible] if eligible is not None else scores
-                top = _shortlist(distances, count)
-                indexes = eligible[top] if eligible is not None else top
-                pool.append((scores[indexes], key * BLOCK_SIZE + indexes))
+            for query, mean, pool, full_pool in zip(queries, means, candidates, full_candidates):
+                views = block.coarse(query, mean)
+                channels = [(views.min(axis=0), pool, count)]
+                if original:
+                    channels.append((views[:2].min(axis=0), full_pool, limit))
+                for scores, target, budget in channels:
+                    distances = scores[eligible] if eligible is not None else scores
+                    top = _shortlist(distances, budget)
+                    indexes = eligible[top] if eligible is not None else top
+                    target.append((scores[indexes], key * BLOCK_SIZE + indexes))
         selected = []
-        for pool in candidates:
+        for pool, budget in [(pool, count) for pool in candidates] + [(pool, limit) for pool in full_candidates]:
             if pool:
                 scores = np.concatenate([part[0] for part in pool])
                 indexes = np.concatenate([part[1] for part in pool])
-                selected.extend(indexes[_shortlist(scores, count)])
+                selected.extend(indexes[_shortlist(scores, budget)])
         ranked = []
         for key, group in groupby(np.unique(selected).astype(np.int64), key=lambda row: row // BLOCK_SIZE):
             local = np.fromiter(group, dtype=np.int64) % BLOCK_SIZE
-            ranked.extend(blocks[key].refine(local, queries, penalties))
+            ranked.extend(blocks[key].refine(local, queries, penalties, original))
         best = dict(ranked)
         for hits in rotated_hits:
             for asset, score in hits:

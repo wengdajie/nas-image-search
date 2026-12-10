@@ -316,7 +316,11 @@ function applyStatus(value) {
     partial: "扫描部分完成", failed: "扫描失败" };
   byId("index-state").dataset.state = value.status;
   label("index-state", labels[value.status]);
-  const scanText = {prepare:"正在准备索引", finalize:"正在整理索引与缩略图"};
+  const scanText = {prepare:"正在准备索引", finalize:"正在整理索引与缩略图",
+    discover:"发现 " + (value.discovered || 0).toLocaleString("zh-CN") + " 个支持的文件",
+    compare:"已发现 " + (value.discovered || 0).toLocaleString("zh-CN") + " 项，正在比对索引",
+    index: value.to_process == null ? "" : "处理 " + value.processed.toLocaleString("zh-CN") +
+      " / " + value.to_process.toLocaleString("zh-CN") + " 个待更新文件"};
   const statusText = value.running ? (scanText[value.phase] || "已检查 " + value.checked + " 项") +
     " · 已索引 " + value.indexed + " 项" + (value.phase === "index" && value.rate ? " · " + value.rate + " 项/秒" : "") :
     "已索引 " + value.indexed + " 个素材" +

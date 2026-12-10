@@ -5,7 +5,7 @@ import json
 import logging
 import re
 from contextlib import closing
-from datetime import datetime, timedelta
+from datetime import datetime
 from http.client import HTTPException
 from threading import Event, Lock, Thread
 from time import time
@@ -16,7 +16,7 @@ from urllib.request import Request, build_opener
 from flask import jsonify, request
 
 from .pinterest_public import NoRedirect
-from .radar import PORTAL, SHANGHAI
+from .events import SHANGHAI, gallery_today
 
 ENDPOINTS = {
     'dingtalk': r'https://oapi\.dingtalk\.com/robot/send\?access_token=[A-Za-z0-9_-]+',
@@ -72,11 +72,8 @@ def bind_notifications(app, library):
         limit = channel['item_limit']
         lines = [f'NAS 图库简报 · {current.date().isoformat()}']
         if 'gallery' in topics:
-            midnight = current.replace(hour=0, minute=0, second=0, microsecond=0)
             with closing(library.connect()) as db:
-                count = db.execute('''SELECT count(*) FROM asset_catalog WHERE error IS NULL
-                    AND COALESCE(added_at,mtime)>=? AND COALESCE(added_at,mtime)<?''',
-                                   (int(midnight.timestamp()) * 10**9, int((midnight + timedelta(days=1)).timestamp()) * 10**9)).fetchone()[0]
+                count = gallery_today(db, current)
             lines.append(f'今日入库图片 {count:,} 张')
         if 'pinterest' in topics:
             cfg = app.extensions['market_config']()
@@ -92,13 +89,8 @@ def bind_notifications(app, library):
                 lines.append('Pinterest 关注关键词 · ' + '、'.join(words))
             lines.append('https://trends.pinterest.com/')
         if 'radar' in topics:
-            discovery = app.extensions['radar_snapshot']().get('discovery', {})
-            names = [item['name'] for item in discovery.get('items', [])[:limit]]
-            if names:
-                lines.append('Product Radar · ' + discovery['date'] + ' · ' + '、'.join(names))
-            else:
-                lines.append('Product Radar 暂无趋势快照')
-            lines.append(PORTAL)
+            events = app.extensions['events_calendar']('GB')['items'][:limit]
+            lines.append('英国活动与节日 · ' + '、'.join(event['date'][5:] + ' ' + event['name'] for event in events))
         message = '\n'.join(lines).encode()
         return message.decode() if len(message) <= 1900 else message[:1897].decode(errors='ignore') + '…'
 

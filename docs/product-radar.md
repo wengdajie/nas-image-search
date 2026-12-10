@@ -15,19 +15,13 @@
 
 ## NAS 首页数据流
 
-| 首页区块 | 公开数据 |
-| --- | --- |
-| 每日选品 | `data/discovery/YYYY-MM-DD.json`，按北京时间查找最近一周内的最新快照 |
-| 榜单新进 | `data/bestseller_snapshots/trend_digest.json`，展示上游记录的新上榜商品和 Amazon UK 链接 |
-| 类目关键词 | `data/category_trends/UK/_index.json`，支持类目切换。手机配件类有公开关键词时优先展示，否则默认打开首个有词的类目 |
-
-后台约每小时同步这三类公开快照，GitHub Raw 请求异常时使用 GitHub Contents API 读取同一文件。SQLite 按来源记录数据日期、最近成功时间和刷新错误。首页从本地 API 读取缓存，来源故障时展示上次成功结果和状态。完整选品页面、资讯与补货跟进通过上游门户访问。参见 [GitHub Contents API](https://docs.github.com/en/rest/repos/contents#get-repository-content)。
+参照上游概览页的卡片布局，首页直接显示图库统计与活动节日倒计时。站点包括英国、美国、墨西哥、巴西、德国、法国、加拿大和日本。每个站点有自己的策划活动，公共假日由 [Nager.Date v4](https://github.com/nager/Nager.Date/blob/main/doc/examples/rest-api.md) 同步到 SQLite，首页从缓存读取。活动按所选站点的代表城市日期计算，图库统计按北京时间计算。外部数据源故障时依然提供本地策划节点。
 
 ## 管理设置
 
 - **Pinterest 趋势** 支持逐行维护关注词，并调整公开趋势的更新间隔。关注词会显示为 Pinterest 搜索入口，并可出现在每日推送中。
 - **用户管理** 支持创建与移除成员。移除后旧会话在下次访问时失效，用户名保留用于隔离该成员原有的 AI 任务与存档。
-- **消息推送** 支持钉钉已有群机器人 Webhook、企业微信及飞书自定义机器人。可从今日入库、Pinterest 趋势和选品雷达选择内容。每日按北京时间发送，服务恢复后可补发当天简报，测试消息可单独触发。历史保留 30 天。
+- **消息推送** 支持钉钉已有群机器人 Webhook、企业微信及飞书自定义机器人。可从今日入库、Pinterest 趋势与英国活动节日选择内容。每日按北京时间发送，服务恢复后可补发当天简报，测试消息可单独触发。历史保留 30 天。
 - **今日入库** 以当前目录图库首次入库的时间计算。正在扫描的文件会在成功索引后计入。
 
 平台配置参考 [钉钉群机器人](https://dingtalk.apifox.cn/doc-3550006)、[企业微信群机器人](https://cloud.tencent.com.cn/document/product/1759/128391)、[飞书自定义机器人](https://open.feishu.cn/document/client-docs/bot-v3/add-custom-bot?lang=zh-CN)。
