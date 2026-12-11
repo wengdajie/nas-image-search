@@ -188,7 +188,7 @@ with TemporaryDirectory() as temp:
         release = Event()
         def slow_verification(query, ranked, *args):
             release.wait(10)
-            return ranked
+            return [(asset, score, 'whole') for asset, score in ranked if score >= 94.5]
         with patch.object(app.extensions['library'], '_verify_regions', side_effect=slow_verification):
             try:
                 pending = image_search(progressive='1', preview='0')
@@ -508,3 +508,32 @@ partial = canvas.crop((145, 70, 480, 367)).rotate(11, Image.Resampling.BICUBIC,
 source, _ = describe(canvas)
 reference, _ = describe(partial)
 assert source and reference and Verifier(reference).score(source) >= 88
+
+with TemporaryDirectory() as temp:
+    root = Path(temp)
+    share = root / 'share'
+    share.mkdir()
+    canvas.save(share / 'true-artwork.png')
+    Image.new('RGB', canvas.size, 'tomato').save(share / 'same-color-distractor.png')
+    art_app = create_app(dict(LIBRARY_ROOT=share, DATA_DIR=root / 'data', START_SCANNER=False))
+    art_library = art_app.extensions['library']
+    art_library._run_scan(False)
+    index = art_library._current_search_index(need_regions=True)[0]
+    asset = next(asset for block in index.blocks.values() for asset in block.assets
+                 if asset[0] == 'same-color-distractor.png')
+    scene = Image.new('RGB', (615, 506), '#3a231e')
+    scene.paste(partial, (58, 35))
+    with patch.object(index, 'search', return_value=[(asset, 70.8)]):
+        result = art_library.search(scene, analysis=scene, interactive=True)
+        assert [item['name'] for item in result['items']] == ['true-artwork.png'], result
+        assert result['items'][0]['evidence'] == 'region'
+        missing = Image.new('RGB', (420, 300), 'gold')
+        assert art_library.search(missing, analysis=missing, interactive=True)['items'] == []
+    with closing(art_library.connect()) as db, db:
+        db.execute('DELETE FROM region_sketches')
+    art_library._backfill_region_sketches()
+    art_library._backfill_region_sketches()
+    with closing(art_library.connect()) as db:
+        assert db.execute('SELECT count(*) FROM region_sketches').fetchone()[0] == 1
+    assert art_library.region_backfill_done
+    art_library.region_index = None

@@ -47,25 +47,37 @@ class RegionIndex:
         self.file = TemporaryFile(dir=directory)
         rows = iter(rows)
         count = 0
+        frequency = np.zeros(_SKETCH_WORDS * 64, dtype=np.uint32)
         while batch := list(islice(rows, 1024)):
             page = np.empty(len(batch), dtype=self.record)
             for i, (identity, sketch) in enumerate(batch):
                 page['id'][i] = np.frombuffer(bytes.fromhex(identity), dtype='u1')
                 page['matrix'][i] = np.frombuffer(sketch, dtype='<u8')
             page['density'] = np.sqrt(np.bitwise_count(page['matrix']).sum(axis=1, dtype=np.uint16))
+            sample = np.ascontiguousarray(page['matrix'][::32])
+            frequency += np.unpackbits(sample.view('u1'), axis=1).sum(axis=0, dtype=np.uint32)
             self.file.write(page.tobytes())
             count += len(batch)
         self.file.flush()
         self.rows = np.memmap(self.file, dtype=self.record, mode='r', shape=(count,)) if count else ()
+        self.frequency = frequency
 
-    def candidates(self, sketch, limit=36, allowed=None):
+    def candidates(self, sketch, limit=50, allowed=None):
         if not sketch:
             return []
         query = np.frombuffer(sketch, dtype='<u8')
+        bits = np.unpackbits(np.frombuffer(sketch, dtype='u1')).astype(bool)
+        if not bits.any():
+            return []
+        infrequent = self.frequency <= np.median(self.frequency[bits])
+        selective = np.packbits(bits & infrequent).view('<u8')
         best = []
         for offset in range(0, len(self.rows), 2048):
             page = self.rows[offset:offset + 2048]
-            scores = np.bitwise_count(page['matrix'] & query).sum(axis=1, dtype=np.uint16) / page['density']
+            shared = page['matrix'] & query
+            hits = np.bitwise_count(shared).sum(axis=1, dtype=np.uint16)
+            rare = np.bitwise_count(shared & selective).sum(axis=1, dtype=np.uint16)
+            scores = (hits + 1.5 * rare) / np.maximum(page['density'], 1)
             eligible = (np.flatnonzero([key.tobytes().hex() in allowed for key in page['id']])
                         if allowed is not None else np.arange(len(page)))
             n = min(limit, len(eligible))
@@ -84,7 +96,8 @@ class Verifier:
     def score(self, packed):
         points, descriptors = _unpack(packed)
         pairs = self.matcher.knnMatch(self.query_bits, descriptors, k=2)
-        good = sorted((a for a, b in pairs if a.distance <= 68 and a.distance < .79 * b.distance),
+        good = sorted((pair[0] for pair in pairs if len(pair) == 2 and pair[0].distance <= 68
+                       and pair[0].distance < .79 * pair[1].distance),
                       key=lambda item: item.distance)
         unique = {}
         for match in good:
@@ -96,15 +109,27 @@ class Verifier:
         _, verified = cv2.estimateAffinePartial2D(first, second, method=cv2.RANSAC,
                                                    ransacReprojThreshold=.015, maxIters=600,
                                                    confidence=.985, refineIters=4)
+        score = self._support(first, second, verified, 9, .37)
+        if score >= 88 or len(unique) < 14:
+            return score
+        # Scene photos can introduce shear and projective distortion.
+        transform, perspective = cv2.findHomography(first, second, cv2.RANSAC, .013,
+                                                    maxIters=400, confidence=.985)
+        if transform is None or not np.isfinite(transform).all():
+            return score
+        return max(score, self._support(first, second, perspective, 12, .52))
+
+    @staticmethod
+    def _support(first, second, verified, minimum, fraction):
         if verified is None:
             return 0
         inliers = verified.ravel().astype(bool)
         count = int(inliers.sum())
-        if count < 9 or count < .37 * len(unique):
+        if count < minimum or count < fraction * len(first):
             return 0
         spread = np.ptp(first[inliers], axis=0)
         target_spread = np.ptp(second[inliers], axis=0)
         if min(spread) < .09 or min(target_spread) < .045:
             return 0
-        return round(79 + 12 * min(count / 65, 1) + 5 * count / len(unique)
+        return round(79 + 12 * min(count / 65, 1) + 5 * count / len(first)
                      + 3 * min(float(np.prod(spread)) / .4, 1), 1)

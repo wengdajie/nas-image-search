@@ -148,8 +148,9 @@ function makeCard(item, folder, first, downloadOnly) {
   if (item.width && item.height) meta.append(element("span", "dimension", item.width + " × " + item.height));
   if (item.score !== undefined) {
     if (first) card.classList.add("top-match");
-    const score = element("span", "score", item.score.toFixed(1) + "%");
-    score.setAttribute("aria-label", "相似度 " + score.textContent);
+    const score = element("span", "score", item.evidence === "region" ? "局部吻合" :
+      item.evidence === "whole" ? "整体吻合" : item.score.toFixed(1) + "%");
+    if (!item.evidence) score.setAttribute("aria-label", "相似度 " + score.textContent);
     figure.append(score);
   }
   const name = element("p", "file-name", item.name);
@@ -186,7 +187,8 @@ function render(payload, search) {
   const filtered = !search && Object.values(state.galleryFilters).some(Boolean);
   label("results-title", payload.mode === "original" ? "原稿候选" : search ? "相似素材" : filtered ? "筛选结果" : "全部素材");
   label("results-summary", search
-    ? payload.items.length + " 个结果 · " + "按相似度排序" + " · 匹配 " + payload.elapsed_ms + " ms"
+    ? payload.items.length + " 个结果 · " + (payload.mode === "original" ? "仅显示可信匹配" : "按相似度排序") +
+      " · 匹配 " + payload.elapsed_ms + " ms" + (payload.region_indexing ? " · 局部索引补建中" : "")
     : payload.total + (filtered ? " 个匹配素材" : " 个已索引素材"));
   byId("gallery-display").hidden = search;
   const grid = byId("grid");
@@ -201,9 +203,9 @@ function render(payload, search) {
   }
   append(0);
   byId("empty").hidden = payload.items.length !== 0;
-  label("empty-title", search || filtered
+  label("empty-title", payload.mode === "original" ? "未找到可信的原稿" : search || filtered
     ? "索引中没有符合条件的结果" : state.running ? "正在建立索引" : "图库暂无可用素材");
-  label("empty-description", search || filtered
+  label("empty-description", payload.mode === "original" ? "可以框选主体图案后重试，或切换「找相似素材」。" : search || filtered
     ? "可以调整筛选条件或更换搜索内容。" : state.running ? "缩略图生成后会逐步显示。" :
     "请确认 Docker 项目中设置的图库目录，或点击「扫描更新」。");
   byId("pager").hidden = search || payload.pages <= 1;

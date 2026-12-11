@@ -143,11 +143,21 @@ class SignatureBlock:
         for query, penalty in zip(queries, penalties):
             distance = self._shape(bits, query['bits'])
             color_gap = np.abs(color - query['colors']).mean(axis=2, dtype=np.float32)
+            ratio_gap = np.abs(ratio - query['ratio'])
             distance += color_gap * np.float32(.26 / 255)
-            distance += np.minimum(np.abs(ratio - query['ratio']) * np.float32(.05 / 300), .05)
+            distance += np.minimum(ratio_gap * np.float32(.05 / 300), .05)
             distance += _CROP_PENALTY + penalty
             if original:
                 distance[:, 2:] += .016
+            tiles = query['colors'].reshape(16, 3)
+            if np.ptp(tiles, axis=0).max() <= 52 and np.ptp(tiles.mean(axis=0)) >= 35:
+                # Resize halos can change the hashes of a mostly solid color
+                # block. Its color, shape ratio and uniformity still agree.
+                colors = color[:, :2].reshape(-1, 2, 16, 3)
+                solid = np.ptp(colors, axis=2).max(axis=2) <= 52
+                close = solid & (color_gap[:, :2] <= 12) & (ratio_gap[:, :2] <= 36)
+                solid_distance = .032 + color_gap[:, :2] * .0017 + ratio_gap[:, :2] * .00027
+                distance[:, :2] = np.minimum(distance[:, :2], np.where(close, solid_distance, np.inf))
             np.minimum(best, distance.min(axis=1), out=best)
         return [(self.assets[i], float(score)) for i, score in zip(indexes, best)]
 

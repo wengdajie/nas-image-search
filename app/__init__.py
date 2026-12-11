@@ -281,6 +281,8 @@ def create_app(config=None):
                 if need_preview:
                     result['preview'] = 'data:image/png;base64,'+b64encode(png_bytes(preview)).decode('ascii')
                 result['mode'] = mode
+                if mode == 'original':
+                    result['region_indexing'] = library.search_background and not library.region_complete
                 return result
 
             def with_context():

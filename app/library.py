@@ -27,6 +27,8 @@ from .matching import BLOCK_SIZE, SearchIndex, signatures
 
 LOG = logging.getLogger(__name__)
 BATCH = 64
+ORIGINAL_MIN_SCORE = 94.5
+LOCAL_MIN_SCORE = 85.0
 SCAN_WORKERS = max(1, min(2, int(os.environ.get('GALLERY_SCAN_WORKERS', '1'))))
 SEARCH_REFRESH_SECONDS = 30
 
@@ -54,6 +56,19 @@ CREATE TABLE IF NOT EXISTS regions (
     data BLOB NOT NULL,
     sketch BLOB NOT NULL
 );
+CREATE TABLE IF NOT EXISTS region_sketches (
+    row_number INTEGER PRIMARY KEY, identity TEXT NOT NULL, sketch BLOB NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS regions_lookup_insert AFTER INSERT ON regions WHEN length(NEW.sketch)=512 BEGIN
+    INSERT OR REPLACE INTO region_sketches VALUES (NEW.rowid,NEW.id,NEW.sketch);
+END;
+CREATE TRIGGER IF NOT EXISTS regions_lookup_delete AFTER DELETE ON regions BEGIN
+    DELETE FROM region_sketches WHERE row_number=OLD.rowid;
+END;
+CREATE TRIGGER IF NOT EXISTS regions_lookup_update AFTER UPDATE ON regions BEGIN
+    DELETE FROM region_sketches WHERE row_number=OLD.rowid;
+    INSERT OR REPLACE INTO region_sketches SELECT NEW.rowid,NEW.id,NEW.sketch WHERE length(NEW.sketch)=512;
+END;
 CREATE TABLE IF NOT EXISTS embeddings (
     id TEXT PRIMARY KEY REFERENCES assets(id) ON DELETE CASCADE,
     vector BLOB NOT NULL
@@ -211,11 +226,13 @@ class Library:
         self.search_refresh = Event()
         self.search_background = False
         self.search_index = None
-        self.region_requested = False
         self.region_features = OrderedDict()
         self.region_features_lock = Lock()
         self.region_index = None
         self.region_cached_revision = -1
+        self.region_loaded = 0
+        self.region_complete = False
+        self.region_backfill_done = False
         self.scan_pending = False
         self.scan_completed_at = 0.0
         self.scan_issues = []
@@ -299,6 +316,7 @@ class Library:
         self.search_background = True
         Thread(target=self._search_worker, daemon=True, name='search-cache').start()
         self.search_refresh.set()
+        Thread(target=self._region_worker, daemon=True, name='local-pattern-cache').start()
         self.scan()
         if self.interval > 0:
             Thread(target=self._periodic, daemon=True, name='library-schedule').start()
@@ -308,10 +326,53 @@ class Library:
             self.search_refresh.wait()
             self.search_refresh.clear()
             try:
-                self._current_search_index(throttle=True, need_regions=self.region_requested)
-                self.region_requested = False
+                self._current_search_index(throttle=True)
             except Exception:
                 LOG.exception('Failed to refresh the image search cache')
+
+    def _region_worker(self):
+        last_update = 0
+        published_revision = -1
+        while True:
+            try:
+                self._backfill_region_sketches()
+                now = monotonic()
+                refresh_after = 300 if self.region_complete else 90
+                finished = self.region_backfill_done and not self.region_complete
+                if (finished or self.region_index is None or now - last_update >= refresh_after) and (
+                        finished or published_revision != self.search_revision or not self.region_complete):
+                    revision = self.search_revision
+                    with closing(self.connect()) as db:
+                        rows = db.execute('SELECT identity,sketch FROM region_sketches ORDER BY row_number')
+                        self.region_index = RegionIndex(rows, self.db_path.parent)
+                    self.region_loaded = len(self.region_index.rows)
+                    self.region_complete = self.region_backfill_done
+                    published_revision = revision
+                    last_update = monotonic()
+            except Exception:
+                LOG.exception('Failed to update local image regions')
+                sleep(20)
+            sleep(20 if self.region_complete else .15)
+
+    def _backfill_region_sketches(self):
+        if self.region_backfill_done:
+            return
+        with closing(self.connect()) as db:
+            row = db.execute("SELECT value FROM settings WHERE name='region_backfill_v1'").fetchone()
+            marker = row[0] if row else '0'
+            if marker == 'complete':
+                self.region_backfill_done = True
+                return
+            # Read outside a write transaction, then commit only compact sketches.
+            # New writes and deletes are kept in sync by the regions triggers.
+            rows = db.execute('SELECT rowid,id,sketch FROM regions WHERE rowid>? ORDER BY rowid LIMIT 512',
+                              (int(marker),)).fetchall()
+            value = str(rows[-1][0]) if rows else 'complete'
+            with db:
+                db.executemany('INSERT OR IGNORE INTO region_sketches VALUES (?,?,?)',
+                               (tuple(row) for row in rows if len(row[2]) == 512))
+                db.execute("INSERT OR REPLACE INTO settings VALUES ('region_backfill_v1',?)", (value,))
+            self.region_backfill_done = not rows
 
     def _periodic(self):
         while True:
@@ -670,7 +731,9 @@ class Library:
 
     def status(self):
         with self.lock:
-            return dict(self.progress, search_ready=self.search_index is not None, search_loaded=self.search_loaded_count, folder=self.folder, folder_label=self.folder_label, interval=self.interval)
+            return dict(self.progress, search_ready=self.search_index is not None, search_loaded=self.search_loaded_count,
+                        region_loaded=self.region_loaded, region_complete=self.region_complete,
+                        folder=self.folder, folder_label=self.folder_label, interval=self.interval)
 
     def errors(self):
         with closing(self.connect()) as db:
@@ -787,10 +850,7 @@ class Library:
                 recent = self.recent_search.copy()
                 if self.search_revision == self.cached_revision:
                     stable_revision = self.cached_revision
-            regions = self.region_index if crop else None
-            if crop and self.region_cached_revision != self.cached_revision:
-                self.region_requested = True
-                self.search_refresh.set()
+            regions = self.region_index if analysis is not None else None
             if self.search_revision != self.cached_revision:
                 self.search_refresh.set()
             if index is None:
@@ -799,48 +859,41 @@ class Library:
             index, regions = self._current_search_index(need_regions=analysis is not None, throttle=interactive)
         ranked = index.search(query, limit, include, recent, original=analysis is not None and not crop)
         def payload(matches):
-            if not crop and stable_revision is not None and stable_revision == self.search_revision:
-                return dict(items=[dict(_asset(*asset), score=score) for asset, score in matches], folder=self.folder)
-            items = []
-            if matches:
+            if matches and (stable_revision is None or stable_revision != self.search_revision
+                            or any(evidence == 'region' for _, _, evidence in matches)):
                 marks = ','.join('?' for _ in matches)
                 with closing(self.connect()) as db:
                     live = dict(db.execute(f'SELECT path,id FROM asset_catalog WHERE path IN ({marks}) AND error IS NULL',
-                                           tuple(asset[0] for asset, _ in matches)))
-                items = [dict(_asset(*asset), score=score) for asset, score in matches if live.get(asset[0]) == asset[1]]
-            return dict(items=items, folder=self.folder)
+                                           tuple(asset[0] for asset, _, _ in matches)))
+                matches = [item for item in matches if live.get(item[0][0]) == item[0][1]]
+            return dict(items=[dict(_asset(*asset), score=score, evidence=evidence)
+                               for asset, score, evidence in matches], folder=self.folder)
 
-        if analysis is None or not ranked:
-            return payload(ranked)
-        if on_candidates and len(ranked) > 6:
-            head = payload(ranked[:6])
-            if head['items']:
-                on_candidates(head)
-            tail = payload(ranked[6:])
-            first = dict(tail, items=head['items'] + tail['items'])
-        else:
-            first = payload(ranked)
-        if on_candidates:
-            on_candidates(first)
+        if analysis is None:
+            return payload([(asset, score, None) for asset, score in ranked])
+        whole = [(asset, score, 'whole') for asset, score in ranked if score >= ORIGINAL_MIN_SCORE]
+        exact = [item for item in whole if item[1] >= 98.5]
+        if on_candidates and exact:
+            first = payload(exact[:6])
+            if first['items']:
+                on_candidates(first)
+        if exact and ranked[0][1] == 100:
+            regions = None
         allowed = ({a[1] for block in index.blocks.values() for a in block.assets if include(a)}
                    if include and regions is not None else None)
         refined = self._verify_regions(analysis, ranked, regions, limit, allowed)
-        return first if refined == ranked else payload(refined)
+        return payload(refined)
 
     def _verify_regions(self, query, ranked, regions, limit, allowed=None):
-        if not ranked:
-            return ranked
-        if ranked[0][1] == 100 or (regions is None and ranked[0][1] >= 98.5 and
-                                      (len(ranked) == 1 or ranked[0][1] - ranked[1][1] >= 2)):
-            return ranked
+        results = {asset[1]: (asset, score, 'whole') for asset, score in ranked if score >= ORIGINAL_MIN_SCORE}
+        if ranked and ranked[0][1] == 100:
+            return list(results.values())[:limit]
         packed, sketch = describe(query)
         if not packed:
-            return ranked
-        candidates = {asset[1] for asset, _ in ranked[:20]}
+            return list(results.values())[:limit]
+        candidates = {asset[1] for asset, _ in ranked[:24]}
         if regions is not None:
             candidates.update(regions.candidates(sketch, allowed=allowed))
-        results = {asset[1]: (asset, score) for asset, score in ranked}
-        verified = {}
         verifier = Verifier(packed)
         with self.region_features_lock:
             rows = [self.region_features[key] for key in candidates if key in self.region_features]
@@ -867,11 +920,7 @@ class Library:
             rows.extend(fresh)
         for path, identity, file_format, features in rows:
             score = verifier.score(features) if features else 0
-            if score:
-                verified[identity] = score
-                if identity not in results or score > results[identity][1]:
-                    results[identity] = ((path, identity, file_format), score)
-        # Strong geometric evidence takes precedence over lookalike layouts.
+            if score >= LOCAL_MIN_SCORE and (identity not in results or results[identity][1] < 98.5):
+                results[identity] = ((path, identity, file_format), score, 'region')
         return sorted(results.values(), key=lambda value: (
-            -(value[1] >= 99.5), -(verified.get(value[0][1], 0) >= 90),
-            -value[1], -verified.get(value[0][1], 0), value[0][0]))[:limit]
+            -(value[1] >= 98.5 and value[2] == 'whole'), -(value[2] == 'region'), -value[1], value[0][0]))[:limit]
