@@ -261,7 +261,8 @@ def create_app(config=None):
                 except Exception as exc:
                     return error(render_error_message(exc), 422)
                 preview = analysis
-                if crop:
+                focus = crop and crop != [0, 0, 1, 1]
+                if focus:
                     width, height = analysis.size
                     analysis = analysis.crop(tuple(round(edge * size)
                                                    for edge, size in zip(crop, (width, height) * 2)))
@@ -275,7 +276,7 @@ def create_app(config=None):
                     while library.search_index is None and perf_counter()-started < 90:
                         sleep(.25)
                 result = library.search(image, limit, include=include,
-                                         analysis=analysis if mode == 'original' else None, crop=bool(crop),
+                                         analysis=analysis if mode == 'original' else None, crop=bool(focus),
                                          interactive=True, on_candidates=report if progressive else None)
                 result['elapsed_ms'] = max(1, round((perf_counter() - started)*1000))
                 if need_preview:
