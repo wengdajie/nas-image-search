@@ -189,7 +189,9 @@ with TemporaryDirectory() as temp:
         def slow_verification(query, ranked, *args):
             release.wait(10)
             return [(asset, score, 'whole') for asset, score in ranked if score >= 94.5]
-        with patch.object(app.extensions['library'], '_verify_regions', side_effect=slow_verification):
+        asset = (item['path'], item['thumbnail'].rsplit('/', 1)[-1], item['format'])
+        with patch.object(lib.search_index, 'search', return_value=[(asset, 100.0)]), \
+             patch.object(lib, '_verify_regions', side_effect=slow_verification):
             try:
                 pending = image_search(progressive='1', preview='0')
                 assert pending.status_code == 202
