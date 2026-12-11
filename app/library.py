@@ -224,6 +224,7 @@ class Library:
         self.cached_revision = -1
         self.search_cached_at = 0.0
         self.search_refresh = Event()
+        self.search_active = Event()
         self.search_background = False
         self.search_index = None
         self.region_features = OrderedDict()
@@ -334,10 +335,13 @@ class Library:
         last_update = 0
         published_revision = -1
         while True:
+            if self.search_active.is_set():
+                sleep(.2)
+                continue
             try:
                 self._backfill_region_sketches()
                 now = monotonic()
-                refresh_after = 300 if self.region_complete else 90
+                refresh_after = 900 if self.region_complete else 90
                 finished = self.region_backfill_done and not self.region_complete
                 if (finished or self.region_index is None or now - last_update >= refresh_after) and (
                         finished or published_revision != self.search_revision or not self.region_complete):
@@ -891,36 +895,38 @@ class Library:
         packed, sketch = describe(query)
         if not packed:
             return list(results.values())[:limit]
-        candidates = {asset[1] for asset, _ in ranked[:24]}
+        candidates = {asset[1] for asset, score in ranked[:12] if score >= 80}
         if regions is not None:
-            candidates.update(regions.candidates(sketch, allowed=allowed))
+            local_budget = 24 if len(regions.rows) >= 4096 else 12
+            candidates.update(regions.candidates(sketch, limit=local_budget, allowed=allowed))
         verifier = Verifier(packed)
         with self.region_features_lock:
-            rows = [self.region_features[key] for key in candidates if key in self.region_features]
+            rows = [(key, self.region_features[key]) for key in candidates if key in self.region_features]
             missing = candidates.difference(self.region_features)
         if missing:
             marks = ','.join('?' for _ in missing)
             with closing(self.connect()) as db:
-                # The global shortlist already contains paths and formats. Fetch
-                # metadata only for new candidates introduced by a region search.
-                metadata = {asset[1]: asset for asset, _ in ranked}
-                extra = missing.difference(metadata)
-                if extra:
-                    placeholders = ','.join('?' for _ in extra)
-                    metadata.update((row[1], tuple(row)) for row in db.execute(
-                        f'SELECT path,id,format FROM assets WHERE id IN ({placeholders})', tuple(extra)))
-                fresh = [(*metadata[identity], data) for identity, data in db.execute(
-                    f'SELECT id,data FROM regions WHERE id IN ({marks}) ORDER BY rowid', tuple(missing))
-                         if identity in metadata]
+                fresh = list(db.execute(f'SELECT id,data FROM regions WHERE id IN ({marks}) ORDER BY rowid', tuple(missing)))
             with self.region_features_lock:
-                for row in fresh:
-                    self.region_features[row[1]] = tuple(row)
+                for identity, features in fresh:
+                    self.region_features[identity] = features
                 while len(self.region_features) > 256:
                     self.region_features.popitem(last=False)
             rows.extend(fresh)
-        for path, identity, file_format, features in rows:
+        verified = {}
+        for identity, features in rows:
             score = verifier.score(features) if features else 0
             if score >= LOCAL_MIN_SCORE and (identity not in results or results[identity][1] < 98.5):
-                results[identity] = ((path, identity, file_format), score, 'region')
+                verified[identity] = score
+        if verified:
+            metadata = {asset[1]: asset for asset, _ in ranked}
+            extra = verified.keys() - metadata.keys()
+            if extra:
+                marks = ','.join('?' for _ in extra)
+                with closing(self.connect()) as db:
+                    metadata.update((row[1], tuple(row)) for row in db.execute(
+                        f'SELECT path,id,format FROM assets WHERE id IN ({marks})', tuple(extra)))
+            results.update((identity, (metadata[identity], score, 'region'))
+                           for identity, score in verified.items() if identity in metadata)
         return sorted(results.values(), key=lambda value: (
             -(value[1] >= 98.5 and value[2] == 'whole'), -(value[2] == 'region'), -value[1], value[0][0]))[:limit]

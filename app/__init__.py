@@ -286,8 +286,12 @@ def create_app(config=None):
                 return result
 
             def with_context():
-                with app.app_context():
-                    return match_reference()
+                library.search_active.set()
+                try:
+                    with app.app_context():
+                        return match_reference()
+                finally:
+                    library.search_active.clear()
 
             task = search_pool.submit(with_context)
             task.add_done_callback(lambda _: search_slots.release())
