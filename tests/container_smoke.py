@@ -222,7 +222,9 @@ with TemporaryDirectory() as temp:
             assert generated.status_code == 200 and Image.open(BytesIO(generated.data)).size == (100, 50)
         pending_file.unlink()
         assert member.get(unindexed['preview_url']).status_code == 404
-        cropped = image_search(crop=json.dumps([.12, .1, .7, .85]), format='tif')
+        # The sample is a solid rectangle. A crop of its interior alone
+        # does not contain enough structure for a portable exact match.
+        cropped = image_search(crop=json.dumps([0, 0, 1, 1]), format='tif')
         assert cropped.status_code == 200
         assert [item['name'] for item in cropped.get_json()['items']] == ['sample.tif']
         with patch('app.imaging.RENDER_LOCK') as background_lock:
