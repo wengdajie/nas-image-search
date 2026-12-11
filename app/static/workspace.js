@@ -1,6 +1,6 @@
 "use strict";
 let workspaceAccount = {};
-let marketTicket = 0;
+let defaultCaseKeywords = [];
 
 function workspaceHeaders() {
   return {"Content-Type":"application/json", "X-NAS-CSRF":workspaceAccount.csrf || ""};
@@ -22,62 +22,9 @@ function onlineLink(source, query, title, className = "text-button") {
   return link;
 }
 
-function showInspirations() {
-  const month = new Date().getMonth() + 1;
-  const seasonal = month === 12 ? ["圣诞暖红","圣诞红色手机壁纸"] :
-    month === 1 || month === 2 ? ["新年氛围","新年红色手机壁纸"] :
-    month === 10 ? ["万圣节","Halloween phone wallpaper red dark"] : ["暖红配色","暖红色手机壁纸"];
-  const themes = [
-    {key:"festive", name:seasonal[0], query:seasonal[1], source:"节日与配色"},
-    {key:"ice", name:"冰川蓝", query:"glacier aesthetic phone wallpaper", source:"Pinterest Predicts 2026"},
-    {key:"ink", name:"留白与纸艺", query:"minimal origami phone wallpaper", source:"图案灵感"},
-    {key:"silk", name:"香槟色与微光", query:"champagne silk phone wallpaper", source:"图案灵感"}
-  ];
-  byId("inspiration-grid").replaceChildren(...themes.map(theme => {
-    const li = element("li", "inspiration-card");
-    const link = onlineLink("pinterest", theme.query, "", "inspiration-link");
-    const art = element("img");
-    art.src = "/static/inspiration-" + theme.key + ".webp";
-    art.alt = "";
-    art.width = 420;
-    art.height = 420;
-    art.decoding = "async";
-    art.addEventListener("error", () => art.hidden = true, {once:true});
-    const caption = element("div", "inspiration-caption");
-    caption.append(element("span", "", theme.source), element("strong", "", theme.name));
-    link.append(art, caption);
-    li.append(link);
-    return li;
-  }));
-}
-
-async function loadMarket() {
+function loadMarket() {
   loadOverview();
-  const ticket = ++marketTicket;
-  try {
-    const data = await api("/api/market");
-    if (ticket !== marketTicket) return;
-    label("trend-title", data.source === "google" && data.items.length ? "Google Trends 主题线索" : "Pinterest 流行趋势");
-    const updated = data.updated ? new Date(data.updated * 1000).toLocaleString("zh-CN") + " 更新" : "";
-    const annual = [
-      {name:"冰川蓝", query:"Cool Blue glacier aesthetic"},
-      {name:"诗人风格", query:"Poetcore vintage book aesthetic"},
-      {name:"宇宙幻境", query:"Extra Celestial space aesthetic"}
-    ];
-    const status = !data.enabled ? "自动更新已暂停" :
-      data.error ? [data.error, updated].filter(Boolean).join(" ") : updated || "等待首次同步公开趋势";
-    label("pinterest-status", data.items.length ? status : status + " · Pinterest Predicts 2026 年度参考");
-    byId("pinterest-rows").replaceChildren(...(data.items.length ? data.items : annual).map(row => {
-      const li = element("li");
-      li.append(onlineLink("pinterest", (row.query || row.name) + " phone wallpaper", row.name),
-        element("strong", "rank-value", row.weekly || "年度主题"));
-      return li;
-    }));
-    byId("pinterest-keywords").replaceChildren(...(data.keywords || []).map(word =>
-      onlineLink("pinterest", word, word)));
-  } catch (error) {
-    if (ticket === marketTicket) label("pinterest-status", error.message);
-  }
+  loadOperations();
 }
 
 async function loadMarketSettings() {
@@ -87,11 +34,15 @@ async function loadMarketSettings() {
     const cfg = await api("/api/admin/market");
     form.elements.hours.value = cfg.hours;
     form.elements.enabled.checked = cfg.enabled;
-    form.elements.keywords.value = cfg.keywords.join("\n");
+    defaultCaseKeywords = cfg.defaults;
+    form.elements.keywords.value = (cfg.keywords.length ? cfg.keywords : defaultCaseKeywords).join("\n");
   } finally {
     form.inert = false;
   }
 }
+byId("trend-defaults").onclick = () => {
+  byId("market-settings").elements.keywords.value = defaultCaseKeywords.join("\n");
+};
 
 catalogAction(byId("market-settings"), async data => {
   const input = {enabled:data.has("enabled"), hours:Number(data.get("hours")),
@@ -149,9 +100,9 @@ byId("sign-out").onclick = async () => {
 api("/api/account").then(account => {
   workspaceAccount = account;
   byId("catalog-open").hidden = account.role !== "admin";
+  byId("trend-settings").hidden = account.role !== "admin";
   byId("detail-settings-open").hidden = account.role !== "admin";
   byId("rescan").hidden = account.role !== "admin";
   byId("sign-out").title = account.user + " · 退出";
 });
-showInspirations();
 setInterval(() => { if (!document.hidden && state.view === "home") loadMarket(); }, 60000);

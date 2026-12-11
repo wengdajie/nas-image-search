@@ -2,28 +2,39 @@
 
 const marketSelect = byId("event-market");
 const eventMore = byId("event-more");
+const eventYear = byId("event-year");
+const eventMonth = byId("event-month");
+const eventKind = byId("event-kind");
 let overviewRequest = null;
+let operationsRequest = null;
+let operationsData = null;
 let eventsShown = [];
 let expandedEvents = false;
+for (let month = 1; month <= 12; month++) eventMonth.add(new Option(month + " 月", String(month).padStart(2,"0")));
 try {
   const saved = localStorage.getItem("nas-event-market");
   if ([...marketSelect.options].some(option => option.value === saved)) marketSelect.value = saved;
 } catch {}
 
 function renderEvents() {
-  byId("event-list").replaceChildren(...eventsShown.slice(0, expandedEvents ? 50 : 5).map(event => {
+  const matching = expandedEvents ? eventsShown.filter(event =>
+    (!eventMonth.value || event.date.slice(5,7) === eventMonth.value) &&
+    (!eventKind.value || event.kind === eventKind.value)) : eventsShown.slice(0,5);
+  byId("event-list").replaceChildren(...matching.map(event => {
     const row = element("li", "event-row");
     const copy = element("div", "event-copy");
     const stamp = element("div", "event-stamp");
-    copy.append(element("strong", "", event.name),
-      element("small", "", [event.local, event.themes || event.kind].filter(Boolean).join(" · ")));
-    stamp.append(element("strong", "", event.days ? "还有 " + event.days + " 天" : "今天"), element("small", "", event.date));
+    copy.append(element("strong", "", (event.emoji || "📅") + " " + event.name),
+      element("small", "", [event.local, event.kind, event.regions?.join("、"), event.themes].filter(Boolean).join(" · ")));
+    stamp.append(element("strong", "", event.days < 0 ? "已过" : event.days ? "还有 " + event.days + " 天" : "今天"),
+      element("small", "", event.date));
     row.append(copy, stamp);
     return row;
   }));
-  eventMore.hidden = eventsShown.length <= 5;
+  if (!matching.length) byId("event-list").append(element("li", "feedback", "此时间段没有符合条件的活动。"));
   eventMore.setAttribute("aria-expanded", String(expandedEvents));
-  eventMore.textContent = expandedEvents ? "收起" : "展开全部";
+  eventMore.textContent = expandedEvents ? "返回近期" : "查看全年";
+  byId("event-filters").hidden = !expandedEvents;
 }
 
 async function loadOverview() {
@@ -32,7 +43,9 @@ async function loadOverview() {
   const controller = new AbortController();
   overviewRequest = controller;
   try {
-    const data = await api("/api/events?" + new URLSearchParams({market}), {signal:controller.signal});
+    const params = new URLSearchParams({market});
+    if (expandedEvents && eventYear.value) params.set("year",eventYear.value);
+    const data = await api("/api/events?" + params, {signal:controller.signal});
     if (overviewRequest !== controller) return;
     label("market-date", data.today + " · " + marketSelect.selectedOptions[0].textContent);
     for (const key of ["today", "indexed", "failed"]) {
@@ -42,6 +55,13 @@ async function loadOverview() {
       data.gallery.finished_at ? "上次扫描 " + new Date(data.gallery.finished_at).toLocaleString("zh-CN") : "等待扫描");
     label("event-status", data.updated ? "策划日历与 Nager.Date 公共假日" :
       data.has_holidays ? "策划日历与 Nager.Date 离线快照" : "策划日历 · 公共假日待同步");
+    const selectedYear = eventYear.value;
+    eventYear.replaceChildren(...data.years.map(year => new Option(year + " 年", year)));
+    eventMore.disabled = false;
+    if (data.years.includes(Number(selectedYear))) eventYear.value = selectedYear;
+    const kind = eventKind.value;
+    eventKind.replaceChildren(new Option("全部",""), ...[...new Set(data.items.map(event => event.kind))].map(value => new Option(value,value)));
+    if ([...eventKind.options].some(option => option.value === kind)) eventKind.value = kind;
     eventsShown = data.items;
     renderEvents();
   } catch (error) {
@@ -53,12 +73,81 @@ async function loadOverview() {
 marketSelect.onchange = () => {
   try { localStorage.setItem("nas-event-market", marketSelect.value); } catch {}
   expandedEvents = false;
+  eventMonth.value = "";
   eventsShown = [];
   renderEvents();
   label("event-status", "正在读取活动与节日…");
-  loadOverview();
+  loadMarket();
 };
-eventMore.onclick = () => { expandedEvents = !expandedEvents; renderEvents(); };
+eventMore.onclick = () => { expandedEvents = !expandedEvents; loadOverview(); };
+eventYear.onchange = loadOverview;
+eventMonth.onchange = eventKind.onchange = renderEvents;
+
+function operationRow(title, details, url) {
+  const row = element("li");
+  const name = url ? element("a", "ops-item-title", title) : element("strong", "", title);
+  if (url) {
+    name.href = url;
+    name.target = "_blank";
+    name.rel = "noopener noreferrer";
+  }
+  row.append(name);
+  if (details) row.append(element("small", "", details));
+  return row;
+}
+
+const operationsDates = new Intl.DateTimeFormat("zh-CN", {month:"numeric", day:"numeric", hour:"2-digit", minute:"2-digit"});
+function dateText(stamp) {
+  return operationsDates.format(stamp * 1000);
+}
+
+function renderCrossborder(data) {
+  const all = byId("news-scope").value === "all";
+  const rows = all ? data.news_all : data.news;
+  label("crossborder-status", rows.length ? (all ? "所有站点 · 过去 24 小时" : "当前站点及跨站通用资讯") :
+    data.news_updated ? "此范围过去 24 小时暂无资讯。" : "等待首次同步跨境情报。");
+  byId("crossborder-rows").replaceChildren(...rows.map(row => operationRow(row.title,
+    [row.source, dateText(row.time) + (row.published ? " 发布" : " 首次收录"), row.note].filter(Boolean).join(" · "), row.url)));
+}
+byId("news-scope").onchange = () => { if (operationsData) renderCrossborder(operationsData); };
+
+async function loadOperations() {
+  operationsRequest?.abort();
+  const controller = new AbortController();
+  operationsRequest = controller;
+  const market = marketSelect.value;
+  try {
+    const data = await api("/api/operations?" + new URLSearchParams({market}), {signal:controller.signal});
+    if (operationsRequest !== controller) return;
+    operationsData = data;
+    renderCrossborder(data);
+    const launchRow = row => operationRow(row.title, [row.date, row.kind, row.note].join(" · "), row.url);
+    byId("phone-upcoming").replaceChildren(...data.phone_upcoming.map(launchRow));
+    if (!data.phone_upcoming.length) byId("phone-upcoming").append(element("li","feedback","暂无已确认的后续日程。"));
+    byId("phone-latest").replaceChildren(...data.phone_history.slice(0,1).map(row =>
+      launchRow({...row, kind: "最近发布"})));
+    byId("phone-history").replaceChildren(...data.phone_history.slice(1).map(launchRow), ...data.phone_news.map(row =>
+      operationRow(row.title, [row.source, dateText(row.time), "官方公告"].join(" · "), row.url)));
+    byId("pinterest-keywords").replaceChildren(...data.keywords.map(word => onlineLink("pinterest",
+      word + (word.toLowerCase().includes(data.regional_query.toLowerCase()) ? "" : " " + data.regional_query), word)));
+    const pinSource = data.pin_source === "google" ? "Google Trends" : "Pinterest Trends";
+    label("pinterest-status", data.trends.length || data.pins.length ? "近 7 天类目新闻与公开趋势信号" :
+      "暂无匹配的近期信号。可用关注关键词查看该站点的手机壳素材。");
+    byId("pinterest-rows").replaceChildren(...data.pins.map(row => operationRow(row.name,
+      [pinSource, row.weekly].filter(Boolean).join(" · "), onlineUrl("pinterest",row.name + " " + data.regional_query))),
+    ...data.trends.map(row => operationRow(row.title, [row.source,dateText(row.time)].join(" · "),row.url)));
+  } catch (error) {
+    if (error.name !== "AbortError") {
+      label("crossborder-status",error.message);
+      label("pinterest-status",error.message);
+    }
+  }
+}
+
+byId("trend-settings").onclick = () => {
+  byId("catalog-open").click();
+  selectSettings("trends");
+};
 
 function adminChange(path, method, payload) {
   return api(path, {method, headers:workspaceHeaders(), body:JSON.stringify(payload || {})});

@@ -9,7 +9,7 @@ import json
 from os import name as os_name
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from time import monotonic, sleep
+from time import monotonic, sleep, time
 from zipfile import ZipFile
 from threading import Event
 from unittest.mock import patch
@@ -350,7 +350,7 @@ with TemporaryDirectory() as temp:
         with patch('app.markets.fetch_feed', return_value=items) as fetch:
             cfg = dict(hours=24, enabled=True, keywords=['手机壁纸', '蓝色配色'])
             result = client.post('/api/admin/market', json=cfg, headers={'X-NAS-CSRF':credentials['csrf']})
-            assert result.json == cfg
+            assert all(result.json[key] == value for key, value in cfg.items())
             reconfigured.extensions['market_tick']()
             reconfigured.extensions['market_tick']()
             assert fetch.call_count == 1
@@ -384,7 +384,25 @@ with TemporaryDirectory() as temp:
             assert any(item['name'] == '六月节' for item in br['items'])
             assert any(item['name'] == '美国独立日' for item in us['items'])
             assert not any(item['name'] == '六月节' for item in us['items'])
+            annual = client.get('/api/events?market=MX&year=2026').json
+            assert any(item['days'] < 0 and item.get('emoji') for item in annual['items'])
+            assert any('HOT SALE' in item['name'] for item in annual['items'])
+            assert client.get('/api/events?market=MX&year=2030').status_code == 400
         assert client.get('/api/events?market=XX').status_code == 400
+        now = int(time())
+        story = dict(time=now-60, sites=['us'], title='美国站费用变动', url='https://example.com/news',
+                     source='Test', published=True, note='', category='fee')
+        expired = dict(story, time=now-86401, title='过期情报')
+        trend = dict(time=now-90, title='手机壁纸 phone case benchmark',
+                     url='https://example.com/cases', source='Test')
+        with patch('app.operations.crossborder', return_value=[story, expired]), \
+             patch('app.operations.case_news', return_value=[trend]), patch('app.operations.rss', return_value=[]):
+            reconfigured.extensions['operations_refresh']()
+        overview = client.get('/api/operations?market=US').json
+        assert overview['news'] == [story] and overview['trends'] == [trend]
+        assert overview['keywords'] == cfg['keywords']
+        assert any(row['source'] == 'Apple' for row in overview['phone_history'])
+        assert client.get('/api/operations?market=BR').json['news'] == []
         settings = dict(name='设计组', platform='feishu', daily='00:00', enabled=True,
                         topics=['gallery', 'pinterest', 'radar'], item_limit=6, secret='secret')
         hook_path = '/api/admin/webhooks'

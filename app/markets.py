@@ -13,6 +13,7 @@ from .pinterest_public import NoRedirect, TRENDS_URL, fetch_feed
 
 MIRROR_URL = 'https://raw.githubusercontent.com/wengdajie/nas-image-search/pinterest-data/latest.json'
 PUBLIC_FAILURES = (HTTPException, OSError, ValueError)
+CASE_KEYWORDS = ('磁吸手机壳', 'MagSafe case', '透明防摔壳', '折叠屏铰链保护', '带支架手机壳', '相机镜头保护', '定制印花手机壳')
 
 
 def mirror_feed():
@@ -119,7 +120,8 @@ def bind_markets(app, library):
                               WHERE id=1''', (hours, enabled, json.dumps(words, ensure_ascii=False)))
             wake.set()
         cfg = config()
-        return jsonify(hours=cfg['hours'], enabled=bool(cfg['enabled']), keywords=json.loads(cfg['keywords']))
+        return jsonify(hours=cfg['hours'], enabled=bool(cfg['enabled']), keywords=json.loads(cfg['keywords']),
+                       defaults=CASE_KEYWORDS)
 
     @app.post('/api/admin/market/refresh')
     def refresh_market():

@@ -15,7 +15,11 @@
 
 ## NAS 首页数据流
 
-参照上游概览页的卡片布局，首页直接显示图库统计与活动节日倒计时。站点包括英国、美国、墨西哥、巴西、德国、法国、加拿大和日本。每个站点有自己的策划活动，公共假日由 [Nager.Date v4](https://github.com/nager/Nager.Date/blob/main/doc/examples/rest-api.md) 同步到 SQLite，首页从缓存读取。活动按所选站点的代表城市日期计算，图库统计按北京时间计算。外部数据源故障时可使用 2026 年 12 月 10 日获取的 2026–2027 年离线公共假日快照。
+首页直接显示图库统计与站点活动倒计时，支持按年份、月份和类型查看活动。站点包括英国、美国、墨西哥、巴西、德国、法国、加拿大和日本。公共假日、地方假日和纪念日由 Nager.Date v4 同步到 SQLite，并使用 2026–2027 年快照支持离线显示。各站点的策划活动另含当地文化节点与已公布日期的大促。活动使用站点代表城市的日期，图库统计使用北京时间。参考 [Nager.Date v4](https://github.com/nager/Nager.Date/blob/main/doc/examples/rest-api.md)、[HOT SALE México](https://amvo.org.mx/hot-sale)、[El Buen Fin](https://www.elbuenfin.org/preguntas-frecuentes) 和 [慕尼黑啤酒节](https://www.oktoberfest.de/en/information/oktoberfest-opening-times/opening-hours-munich-oktoberfest)。
+
+- **24h 跨境情报**在站内展示公开资讯标题、来源及发布时间。来源缺少发布时间时显示首次收录时间。可以在当前站点与所有站点间切换。数据读取 [KJ News Radar 发布快照](https://github.com/Baodan168/kj-news-radar/blob/main/data/latest-24h.json)。
+- **手机新品发布**收录已公告的发布会和有确切日期的行业展会，并缓存 Apple、Samsung、Google 的公开公告。公告的时间是原文发布时间。参考 [华为发布会](https://consumer.huawei.com/en/press/events/2026/huawei-innovative-product-launch-december-10/)、[Apple Events](https://www.apple.com/apple-events/)、[CES](https://www.ces.tech/press-releases/cta-announces-expanded-official-ces-2027-media-days-schedule) 和 [MWC](https://www.mwcbarcelona.com/about/location-venue)。
+- **手机壳趋势**收集所选站点的手机壳类目新闻，并按关注词优先展示相关标题和公开趋势。管理设置可增删关键词，词条提供当地语言的搜索入口。来源提供的趋势指标原样标注。
 
 ## 管理设置
 

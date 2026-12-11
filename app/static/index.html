@@ -37,14 +37,14 @@
   <main class="frame">
     <section id="home-workspace" aria-labelledby="home-title">
       <header class="overview-heading">
-        <div><h1 id="home-title">今日概览</h1><p id="market-date" class="feedback"></p></div>
+        <div><h1 id="home-title">跨境运营概览</h1><p id="market-date" class="feedback"></p></div>
         <label>站点<select id="event-market">
           <option value="GB">英国</option><option value="US">美国</option><option value="MX">墨西哥</option>
           <option value="BR">巴西</option><option value="DE">德国</option><option value="FR">法国</option>
           <option value="CA">加拿大</option><option value="JP">日本</option>
         </select></label>
       </header>
-      <div class="overview-grid">
+      <div class="overview-grid ops-overview">
         <section class="trend-panel" aria-labelledby="today-library">
           <div class="section-top"><h2 id="today-library">图库动态</h2><button type="button" class="text-button" id="home-search">以图搜图</button></div>
           <dl class="overview-metrics">
@@ -56,24 +56,43 @@
           <button type="button" class="text-button" id="home-online">在线以图搜图</button>
         </section>
         <section class="trend-panel overview-events" aria-labelledby="calendar-heading">
-          <div class="section-top"><h2 id="calendar-heading">活动与节日</h2><button type="button" id="event-more" class="text-button" hidden>展开全部</button></div>
+          <div class="section-top"><h2 id="calendar-heading">🗓️ 活动与节日</h2><button type="button" id="event-more" class="text-button" disabled>查看全年</button></div>
+          <div id="event-filters" class="ops-controls" hidden>
+            <label>年份<select id="event-year"></select></label>
+            <label>月份<select id="event-month"><option value="">全部</option></select></label>
+            <label>类型<select id="event-kind"><option value="">全部</option></select></label>
+          </div>
           <p id="event-status" class="feedback" role="status"></p>
           <ul id="event-list" class="radar-items"></ul>
         </section>
       </div>
-      <div class="inspiration-layout">
-        <section aria-labelledby="inspiration-title">
-          <div class="section-top"><h2 id="inspiration-title">壁纸灵感</h2></div>
-          <ul id="inspiration-grid" class="inspiration-grid"></ul>
+      <div class="overview-grid ops-feeds">
+        <section class="trend-panel" aria-labelledby="launch-heading">
+          <div class="section-top"><h2 id="launch-heading">📱 手机新品发布</h2></div>
+          <p class="feedback">关注已公布的发布和展会日期，按机型核对开孔、磁吸和折叠结构。</p>
+          <ul id="phone-upcoming" class="radar-items"></ul>
+          <ul id="phone-latest" class="radar-items"></ul>
+          <details><summary>近期发布与品牌动态</summary><ul id="phone-history" class="radar-items"></ul></details>
         </section>
-        <section class="trend-panel" aria-labelledby="trend-title">
-          <div class="section-top"><h2 id="trend-title">Pinterest 流行趋势</h2></div>
-          <p id="pinterest-status" class="feedback" role="status"></p>
-          <ul id="pinterest-rows" class="trend-list"></ul>
-          <div id="pinterest-keywords" class="radar-links"></div>
-          <a class="text-button" href="https://trends.pinterest.com/" target="_blank" rel="noopener noreferrer">查看 Pinterest Trends ↗</a>
+        <section class="trend-panel" aria-labelledby="news-heading">
+          <div class="section-top">
+            <h2 id="news-heading">📡 24h · 跨境情报雷达</h2>
+            <a class="text-button" href="https://github.com/Baodan168/product-radar" target="_blank" rel="noopener noreferrer">Product Radar ↗</a>
+          </div>
+          <p id="crossborder-status" class="feedback" role="status"></p>
+          <label class="ops-news-scope">范围<select id="news-scope"><option value="market">当前站点与通用资讯</option><option value="all">所有站点</option></select></label>
+          <ul id="crossborder-rows" class="radar-items ops-scroll"></ul>
         </section>
       </div>
+      <section class="trend-panel ops-trends" aria-labelledby="trend-title">
+        <div class="section-top">
+          <h2 id="trend-title">📈 趋势发现 · 手机壳</h2>
+          <button id="trend-settings" type="button" class="text-button" hidden>管理关键词</button>
+        </div>
+        <p id="pinterest-status" class="feedback" role="status"></p>
+        <div id="pinterest-keywords" class="radar-links"></div>
+        <ul id="pinterest-rows" class="radar-items ops-trend-grid"></ul>
+      </section>
     </section>
     <section id="details-workspace" hidden aria-labelledby="detail-title">
       <header class="module-heading">
@@ -325,7 +344,7 @@
           <button type="button" data-setting="sizes" aria-pressed="true">尺寸分类</button>
           <button type="button" data-setting="mockups" aria-pressed="false">样机模板</button>
           <button type="button" data-setting="ai" aria-pressed="false">AI 接口与存档</button>
-          <button type="button" data-setting="trends" aria-pressed="false">Pinterest 趋势</button>
+          <button type="button" data-setting="trends" aria-pressed="false">趋势关键词</button>
           <button type="button" data-setting="webhooks" aria-pressed="false">消息推送</button>
           <button type="button" data-setting="users" aria-pressed="false">用户管理</button>
         </nav>
@@ -347,11 +366,12 @@
             </form>
           </section>
           <section class="catalog-section" data-settings-panel="trends" hidden>
-            <h2>Pinterest 趋势</h2>
+            <h2>手机壳趋势关键词</h2>
             <form id="market-settings" class="catalog-entry" inert>
               <label class="trend-switch"><input type="checkbox" name="enabled">定时获取公开趋势</label>
               <label>间隔（小时）<input name="hours" type="number" value="24" min="1" max="168" required></label>
-              <label class="radar-wide">关注关键词（每行一个，最多 30 个）<textarea name="keywords" rows="5" placeholder="手机壁纸&#10;圣诞配色"></textarea></label>
+              <label class="radar-wide">关注关键词（每行一个，最多 30 个）<textarea name="keywords" rows="8" placeholder="磁吸手机壳&#10;折叠屏铰链保护"></textarea></label>
+              <button id="trend-defaults" type="button" class="button secondary">填入手机壳默认关键词</button>
               <button type="submit" class="button primary">保存</button>
               <button id="market-refresh" type="button" class="button secondary">立即更新</button>
             </form>
