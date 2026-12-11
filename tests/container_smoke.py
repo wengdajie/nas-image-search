@@ -222,11 +222,11 @@ with TemporaryDirectory() as temp:
             assert generated.status_code == 200 and Image.open(BytesIO(generated.data)).size == (100, 50)
         pending_file.unlink()
         assert member.get(unindexed['preview_url']).status_code == 404
-        # The sample is a solid rectangle. A crop of its interior alone
-        # does not contain enough structure for a portable exact match.
-        cropped = image_search(crop=json.dumps([0, 0, 1, 1]), format='tif')
+        # A nearly solid crop should still work as a visual similarity query.
+        # Original retrieval with local evidence is exercised below.
+        cropped = image_search(crop=json.dumps([.12, .1, .7, .85]), mode='similar', format='tif')
         assert cropped.status_code == 200
-        assert [item['name'] for item in cropped.get_json()['items']] == ['sample.tif']
+        assert [item['name'] for item in cropped.json['items']] == ['sample.tif'], cropped.json
         with patch('app.imaging.RENDER_LOCK') as background_lock:
             background_lock.__enter__.side_effect = AssertionError('small PNG should use the reference lock')
             assert image_search().status_code == 200
@@ -525,9 +525,15 @@ with TemporaryDirectory() as temp:
     share.mkdir()
     canvas.save(share / 'true-artwork.png')
     Image.new('RGB', canvas.size, 'tomato').save(share / 'same-color-distractor.png')
-    art_app = create_app(dict(LIBRARY_ROOT=share, DATA_DIR=root / 'data', START_SCANNER=False))
+    thumbnail_dir = root / 'thumbnails'
+    thumbnail_dir.mkdir()
+    other_cache = thumbnail_dir / ('a'*64 + '.png')
+    canvas.save(other_cache)
+    art_app = create_app(dict(LIBRARY_ROOT=share, DATA_DIR=root / 'data',
+                              THUMBNAIL_DIR=thumbnail_dir, START_SCANNER=False))
     art_library = art_app.extensions['library']
     art_library._run_scan(False)
+    assert other_cache.is_file()
     index = art_library._current_search_index(need_regions=True)[0]
     asset = next(asset for block in index.blocks.values() for asset in block.assets
                  if asset[0] == 'same-color-distractor.png')

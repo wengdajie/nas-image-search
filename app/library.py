@@ -669,10 +669,7 @@ class Library:
                     identity, ext = os.path.splitext(entry.name)
                     if ext != '.png' or not entry.is_file(follow_symlinks=False):
                         continue
-                    if identity in missing:
-                        missing.remove(identity)
-                    elif len(identity) == 64 and all(c in '0123456789abcdef' for c in identity):
-                        Path(entry.path).unlink(missing_ok=True)
+                    missing.discard(identity)
             while missing:
                 identities = [missing.pop() for _ in range(min(BATCH, len(missing)))]
                 marks = ','.join('?' for _ in identities)
