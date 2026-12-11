@@ -19,7 +19,7 @@
 
 - **24h 跨境情报**在站内展示公开资讯标题、来源及发布时间。来源缺少发布时间时显示首次收录时间。可以在当前站点与所有站点间切换。数据读取 [KJ News Radar 发布快照](https://github.com/Baodan168/kj-news-radar/blob/main/data/latest-24h.json)。
 - **手机新品发布**收录已公告的发布会和有确切日期的行业展会，并缓存 Apple、Samsung、Google 的公开公告。公告的时间是原文发布时间。参考 [华为发布会](https://consumer.huawei.com/en/press/events/2026/huawei-innovative-product-launch-december-10/)、[Apple Events](https://www.apple.com/apple-events/)、[CES](https://www.ces.tech/press-releases/cta-announces-expanded-official-ces-2027-media-days-schedule) 和 [MWC](https://www.mwcbarcelona.com/about/location-venue)。
-- **手机壳趋势**收集所选站点的手机壳类目新闻，并按关注词优先展示相关标题和公开趋势。管理设置可增删关键词，词条提供当地语言的搜索入口。来源提供的趋势指标原样标注。
+- **手机壳趋势**收集所选站点的手机壳类目新闻，并按关注词优先展示相关标题和公开趋势。管理设置可增删关键词，词条提供当地语言的搜索入口。来源提供的趋势指标原样标注。GitHub Actions 每三小时更新公开的类目新闻快照，NAS 后台读取镜像并保留上次成功数据，首页只显示最近七天的记录。
 
 ## 管理设置
 

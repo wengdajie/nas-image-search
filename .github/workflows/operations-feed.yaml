@@ -1,0 +1,79 @@
+name: Refresh phone case news
+
+on:
+  schedule:
+    - cron: '37 */3 * * *'
+  push:
+    branches: [main]
+    paths: ['.github/workflows/operations-feed.yaml', 'app/phone_case_feed.py']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: operations-public-feed
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - name: Publish phone case news snapshot
+        env:
+          GH_API_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python -X utf8 app/phone_case_feed.py > phone-cases.json
+          python - <<'PY'
+          import base64
+          import json
+          import os
+          from pathlib import Path
+          from urllib.error import HTTPError
+          from urllib.request import Request, urlopen
+
+          branch = 'operations-data'
+          filename = 'phone-cases.json'
+          packet = json.loads(Path(filename).read_bytes())
+          seed = json.loads(Path('app/phone_case_seed.json').read_bytes())
+          if 0 <= packet['updated'] - seed['updated'] <= 7*86400:
+              for market, rows in seed['markets'].items():
+                  if rows and not packet['markets'].get(market):
+                      packet['markets'][market] = rows
+          if not any(packet['markets'].values()):
+              print('::warning::No phone case news received; previous snapshot retained')
+              raise SystemExit(0)
+          base = os.environ['GITHUB_API_URL'] + '/repos/' + os.environ['GITHUB_REPOSITORY']
+          headers = {'Authorization':'Bearer ' + os.environ['GH_API_TOKEN'],
+                     'Accept':'application/vnd.github+json','Content-Type':'application/json'}
+
+          def api(path, method='GET', document=None):
+              request = Request(base+path, method=method, headers=headers,
+                                data=None if document is None else json.dumps(document).encode())
+              with urlopen(request, timeout=20) as response:
+                  return json.load(response)
+
+          try:
+              api('/git/ref/heads/' + branch)
+          except HTTPError as error:
+              if error.code != 404:
+                  raise
+              api('/git/refs', 'POST', {'ref':'refs/heads/' + branch,'sha':os.environ['GITHUB_SHA']})
+          path = '/contents/' + filename
+          payload = dict(message='Refresh phone case news', branch=branch)
+          try:
+              old = api(path+'?ref='+branch)
+          except HTTPError as error:
+              if error.code != 404:
+                  raise
+          else:
+              payload['sha'] = old['sha']
+              previous = json.loads(base64.b64decode(old['content']))
+              if 0 <= packet['updated'] - int(previous['updated']) <= 7*86400:
+                  packet['markets'] = dict(previous['markets'], **packet['markets'])
+          payload['content'] = base64.b64encode(json.dumps(packet,ensure_ascii=False).encode()).decode()
+          api(path, 'PUT', payload)
+          print(f'Published {sum(map(len,packet["markets"].values()))} phone case news items')
+          PY

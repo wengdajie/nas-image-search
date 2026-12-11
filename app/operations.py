@@ -4,22 +4,21 @@ import logging
 import re
 from contextlib import closing
 from datetime import datetime, timezone
-from email.utils import parsedate_to_datetime
-from http.client import HTTPException
+from pathlib import Path
 from threading import Thread
 from time import sleep, time
-from urllib.parse import urlencode, urlsplit
-from urllib.request import Request, build_opener
-from xml.etree import ElementTree
 
 from flask import jsonify, request
 
 from .events import MARKETS
 from .markets import CASE_KEYWORDS
-from .pinterest_public import NoRedirect
+from .phone_case_feed import (CASE_SIGNAL, FEED_ERRORS, LOCALES, case_news, fetch, plain,
+                              public_url, rss, timestamp)
 
 RADAR_PAGES = 'https://baodan168.github.io/kj-news-radar/data/latest-24h.json'
 RADAR_CONTENTS = 'https://api.github.com/repos/Baodan168/kj-news-radar/contents/data/latest-24h.json'
+CASE_MIRROR = 'https://raw.githubusercontent.com/wengdajie/nas-image-search/operations-data/phone-cases.json'
+CASE_CONTENTS = 'https://api.github.com/repos/wengdajie/nas-image-search/contents/phone-cases.json?ref=operations-data'
 PHONE_FEEDS = {
     'Apple': 'https://www.apple.com/newsroom/rss-feed.rss',
     'Samsung': 'https://news.samsung.com/global/feed',
@@ -27,13 +26,6 @@ PHONE_FEEDS = {
 }
 MARKET_TAGS = {'GB': ('uk', 'gb'), 'US': ('us',), 'MX': ('mx', 'latam'), 'BR': ('br', 'latam'),
                'DE': ('de', 'eu'), 'FR': ('fr', 'eu'), 'CA': ('ca',), 'JP': ('jp',)}
-LOCALES = {'GB': ('en-GB', 'en', 'phone case'), 'US': ('en-US', 'en', 'phone case'),
-           'MX': ('es-419', 'es-419', 'funda celular'), 'BR': ('pt-BR', 'pt-419', 'capa celular'),
-           'DE': ('de', 'de', 'Handyhülle'), 'FR': ('fr', 'fr', 'coque téléphone'),
-           'CA': ('en-CA', 'en', 'phone case'), 'JP': ('ja', 'ja', 'スマホケース')}
-CASE_SIGNAL = re.compile(r'phone cases?|pixel cases?|iphone cases?|galaxy cases?|magsafe case|手机壳|手机保护壳|'
-                         r'funda[s]?.{0,20}(celular|iphone|móvil)|capa[s]?.{0,20}(celular|iphone)|'
-                         r'handyhüll|coque[s]?.{0,20}(iphone|téléphone)|スマホケース', re.I)
 RELEASE_SIGNAL = re.compile(r'launch|introduc|unveil|announc|unpacked|arriv|pre.order|available|first look', re.I)
 MODEL_SIGNAL = re.compile(r'\biPhone\b|\bPixel (?:[0-9]|Fold)|\bGalaxy (?:Unpacked|[SZAMF][0-9]|Z (?:Fold|Flip))', re.I)
 PHONE_EVENTS = (
@@ -54,45 +46,6 @@ PHONE_EVENTS = (
     ('2027-03-01', 'MWC', 'MWC Barcelona 2027 · 3 月 1–4 日', '行业活动', '关注手机新品与移动配件',
      'https://www.mwcbarcelona.com/about/location-venue'),
 )
-FEED_ERRORS = (HTTPException, OSError, ValueError, TypeError, KeyError, AttributeError, ElementTree.ParseError)
-
-
-def timestamp(value):
-    if not isinstance(value, str):
-        return None
-    try:
-        stamp = datetime.fromisoformat(value)
-    except ValueError:
-        try:
-            stamp = parsedate_to_datetime(value)
-        except (TypeError, ValueError):
-            return None
-    return int(stamp.timestamp()) if stamp.tzinfo is not None else None
-
-
-def public_url(value):
-    if not isinstance(value, str):
-        return ''
-    try:
-        parts = urlsplit(value)
-        return value if parts.scheme == 'https' and parts.hostname and parts.username is None else ''
-    except ValueError:
-        return ''
-
-
-def plain(value, limit=200):
-    return ' '.join(value.split())[:limit] if isinstance(value, str) else ''
-
-
-def fetch(url, accept, limit=900_000):
-    resource = Request(url, headers={'User-Agent': 'NAS-Gallery/1.0', 'Accept': accept})
-    with build_opener(NoRedirect()).open(resource, timeout=8) as response:
-        raw = response.read(limit + 1)
-    if len(raw) > limit:
-        raise ValueError('Response exceeded limit')
-    return raw
-
-
 def crossborder():
     try:
         raw = fetch(RADAR_PAGES, 'application/json')
@@ -112,37 +65,57 @@ def crossborder():
     return rows
 
 
-def rss(url, source):
-    root = ElementTree.fromstring(fetch(url, 'application/rss+xml, application/atom+xml, application/xml'))
-    rows = []
-    for entry in [*root.findall('./channel/item'), *root.findall('{*}entry')][:50]:
-        title = plain(entry.findtext('{*}title'))
-        node = entry.find('{*}link')
-        link = public_url(node.get('href') or node.text) if node is not None else ''
-        when = timestamp(entry.findtext('{*}pubDate') or entry.findtext('{*}published') or entry.findtext('{*}updated'))
-        label = plain(entry.findtext('{*}source'), 72) or source
-        if title and link and when:
-            rows.append(dict(title=title, url=link, time=when, source=label))
-    return rows
+def normalize_cases(snapshot):
+    updated = snapshot.get('updated')
+    if type(updated) is not int or not 0 <= time() - updated <= 7*86400:
+        raise ValueError('No recent phone case feed')
+    return updated,{
+        market:[dict(title=plain(row['title']), url=public_url(row['url']), time=row['time'], source=plain(row['source'], 72))
+                for row in entries[:15] if type(row.get('time')) is int and public_url(row.get('url'))
+                and CASE_SIGNAL.search(plain(row.get('title'))) and plain(row.get('source'))]
+        for market,entries in snapshot['markets'].items() if market in MARKETS
+    }
 
 
-def case_news(market):
-    locale, edition, phrase = LOCALES[market]
-    params = urlencode(dict(q=phrase + ' when:7d', hl=locale, gl=market, ceid=f'{market}:{edition}'))
-    return [row for row in rss('https://news.google.com/rss/search?' + params, 'Google 新闻')
-            if CASE_SIGNAL.search(row['title'])][:15]
+def mirror_cases():
+    try:
+        payload = fetch(CASE_MIRROR, 'application/json', 128_000)
+    except FEED_ERRORS:
+        payload = fetch(CASE_CONTENTS, 'application/vnd.github.raw+json', 128_000)
+    return normalize_cases(json.loads(payload))[1]
 
 
 def bind_operations(app, library):
     with closing(library.connect()) as db, db:
         db.execute('''CREATE TABLE IF NOT EXISTS operations_feeds (
                      id TEXT PRIMARY KEY,items TEXT NOT NULL,updated INTEGER,attempted INTEGER NOT NULL)''')
+        try:
+            updated, seed = normalize_cases(json.loads(Path(__file__).with_name('phone_case_seed.json').read_text(encoding='utf-8')))
+        except FEED_ERRORS:
+            pass
+        else:
+            for market,items in seed.items():
+                if items:
+                    db.execute("""INSERT INTO operations_feeds VALUES (?,?,?,0)
+                                  ON CONFLICT(id) DO UPDATE SET items=excluded.items,updated=excluded.updated
+                                  WHERE operations_feeds.updated IS NULL""",
+                               ('case:' + market, json.dumps(items, ensure_ascii=False), updated))
 
     def refresh():
+        mirrored = None
+        def regional(market):
+            nonlocal mirrored
+            if mirrored is None:
+                try:
+                    mirrored = mirror_cases()
+                except FEED_ERRORS:
+                    mirrored = {}
+            return mirrored.get(market) or case_news(market)
+
         jobs = [('crossborder', crossborder), *[(f'phone:{brand}', lambda b=brand, u=url: [
             row for row in rss(u, b) if MODEL_SIGNAL.search(row['title']) and RELEASE_SIGNAL.search(row['title'])
         ]) for brand,url in PHONE_FEEDS.items()],
-                *[(f'case:{market}', lambda m=market: case_news(m)) for market in MARKETS]]
+                *[(f'case:{market}', lambda m=market: regional(m)) for market in MARKETS]]
         for key, job in jobs:
             now = int(time())
             with closing(library.connect()) as db:

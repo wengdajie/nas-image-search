@@ -396,7 +396,8 @@ with TemporaryDirectory() as temp:
         trend = dict(time=now-90, title='手机壁纸 phone case benchmark',
                      url='https://example.com/cases', source='Test')
         with patch('app.operations.crossborder', return_value=[story, expired]), \
-             patch('app.operations.case_news', return_value=[trend]), patch('app.operations.rss', return_value=[]):
+             patch('app.operations.case_news', return_value=[trend]), patch('app.operations.rss', return_value=[]), \
+             patch('app.operations.mirror_cases', return_value={}):
             reconfigured.extensions['operations_refresh']()
         overview = client.get('/api/operations?market=US').json
         assert overview['news'] == [story] and overview['trends'] == [trend]
