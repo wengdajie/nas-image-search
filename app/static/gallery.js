@@ -407,10 +407,6 @@ async function search(file, crop = null) {
     }
   }
   label("reference-name", file.name || "剪贴板图片");
-  if (!state.connected) {
-    feedback("search-feedback", "正在连接图库，请稍后重试", true);
-    return;
-  }
   if (file.size >= 32 * 1024 ** 2) {
     feedback("search-feedback", "参考图上传上限为 32 MB", true);
     return;
@@ -440,9 +436,12 @@ async function search(file, crop = null) {
   if (state.referenceUrl) form.set("preview", "0");
   if (crop) form.set("crop", JSON.stringify(crop));
   try {
-    while (state.searchReady === false) {
+    while (!state.connected || state.searchReady === false) {
+      if (!state.connected) feedback("search-feedback", "正在连接图库…");
       const info = await api("/api/status", {signal:controller.signal});
-      state.searchReady = info.search_ready;
+      if (controller.signal.aborted || revision !== state.revision) return;
+      applyStatus(info);
+      if (controller.signal.aborted || revision !== state.revision) return;
       if (info.search_ready !== false) break;
       feedback("search-feedback", "正在装载检索索引 · " + info.search_loaded + " / " + info.indexed);
       await new Promise(resolve => setTimeout(resolve, 1200));

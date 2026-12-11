@@ -192,8 +192,14 @@ with TemporaryDirectory() as temp:
         with patch.object(app.extensions['library'], '_verify_regions', side_effect=slow_verification):
             try:
                 pending = image_search(progressive='1', preview='0')
-                assert pending.status_code == 202 and pending.json['partial']['items']
+                assert pending.status_code == 202
                 route = '/api/search/jobs/' + pending.json['ticket']
+                for _ in range(100):
+                    if pending.json.get('partial'):
+                        break
+                    sleep(.025)
+                    pending = client.get(route)
+                assert (pending.json.get('partial') or {}).get('items')
                 assert member.get(route).status_code == 404
                 assert client.get(route).status_code == 202
             finally:
