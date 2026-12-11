@@ -264,7 +264,8 @@ with TemporaryDirectory() as temp:
         category_id = str(added.get_json()['id'])
         filtered = client.get(f'/api/gallery?format=tif&category={category_id}').get_json()
         assert filtered['total'] == 1 and filtered['items'][0]['width'] == 200
-        assert image_search(category=category_id, format='tif').get_json()['items'][0]['name'] == 'sample.tif'
+        sized_search = image_search(mode='similar', category=category_id, format='tif').json
+        assert [item['name'] for item in sized_search['items']] == ['sample.tif'], sized_search
 
         with closing(app.extensions['library'].connect()) as db, db:
             previous_dimensions = tuple(db.execute(
