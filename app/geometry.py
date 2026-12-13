@@ -131,5 +131,10 @@ class Verifier:
         target_spread = np.ptp(second[inliers], axis=0)
         if min(spread) < .09 or min(target_spread) < .045:
             return 0
+        # Matches along a logo edge or a row of repeating motifs cannot
+        # constrain a two-dimensional image transform.
+        if (cv2.contourArea(cv2.convexHull(first[inliers])) < .003
+                or cv2.contourArea(cv2.convexHull(second[inliers])) < .001):
+            return 0
         return round(79 + 12 * min(count / 65, 1) + 5 * count / len(first)
                      + 3 * min(float(np.prod(spread)) / .4, 1), 1)

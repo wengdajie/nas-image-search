@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+from sys import intern
 from tempfile import NamedTemporaryFile
 from itertools import groupby, islice
 
@@ -101,19 +102,41 @@ def _shortlist(distances, size):
     return np.argpartition(distances, size - 1)[:size]
 
 
+class BlockAssets:
+    def __init__(self, metadata):
+        self.paths = [row[0] for row in metadata]
+        self.formats = [intern(row[2]) for row in metadata]
+        try:
+            self.identities = memoryview(bytes.fromhex(''.join(row[1] for row in metadata)))
+            if any(len(row[1]) != 64 for row in metadata) or len(self.identities) != 32 * len(metadata):
+                raise ValueError
+        except ValueError:
+            self.identities = [row[1] for row in metadata]
+
+    def __len__(self):
+        return len(self.paths)
+
+    def __iter__(self):
+        return (self[i] for i in range(len(self)))
+
+    def __getitem__(self, index):
+        identity = (self.identities[32 * index:32 * (index + 1)].hex()
+                    if isinstance(self.identities, memoryview) else self.identities[index])
+        return self.paths[index], identity, self.formats[index]
+
+
 class SignatureBlock:
     def __init__(self, rows, *, metadata=None, data=None):
         if metadata is None:
             metadata = [(row['path'], row['id'], row['format']) for row in rows]
             data = np.frombuffer(b''.join(row['search_features'] for row in rows), dtype=SIGNATURE).reshape(-1, VIEW_COUNT)
-        self.assets = metadata
-        self.bits = np.ascontiguousarray(data['bits'].transpose(2, 1, 0))
-        # Keep full spatial colors disk-backed on Linux. The coarse search
-        # uses the compact in-memory hashes and means for every image.
-        self.colors = data['colors'] if isinstance(data, np.memmap) else np.ascontiguousarray(data['colors'])
-        self.ratios = np.ascontiguousarray(data['ratio'].T, dtype=np.int32)
+        self.assets = BlockAssets(metadata)
+        self.bits = data['bits'].transpose(2, 1, 0)
+        self.anchor_bits = np.ascontiguousarray(self.bits[0, 0])
+        self.colors = data['colors']
+        self.ratios = np.ascontiguousarray(data['ratio'].T)
         color_sum = self.colors.reshape(-1, VIEW_COUNT, 16, 3).sum(axis=2, dtype=np.uint16)
-        self.means = np.ascontiguousarray((color_sum // 16).transpose(2, 1, 0), dtype=np.int16)
+        self.means = np.ascontiguousarray((color_sum // 16).transpose(2, 1, 0), dtype=np.uint8)
 
     @staticmethod
     def _shape(bits, query):
@@ -131,13 +154,13 @@ class SignatureBlock:
         gap += np.abs(self.means[1] - mean[1])
         gap += np.abs(self.means[2] - mean[2])
         visual += gap * np.float32(.12 / (3 * 255))
-        visual += np.minimum(np.abs(self.ratios - query['ratio']) * np.float32(.05 / 300), .05)
+        visual += np.minimum(np.abs(self.ratios.astype(np.int32) - query['ratio']) * np.float32(.05 / 300), .05)
         visual += _CROP_PENALTY[:, None]
         return visual
 
     def refine(self, indexes, queries, penalties, original):
         color = self.colors[indexes].astype(np.int16)
-        ratio = self.ratios[:, indexes].T
+        ratio = self.ratios[:, indexes].T.astype(np.int32)
         bits = self.bits[:, :, indexes].transpose(0, 2, 1)
         best = np.full(len(indexes), np.inf, dtype=np.float32)
         for query, penalty in zip(queries, penalties):
@@ -202,7 +225,7 @@ class SearchIndex:
                                     data = np.memmap(stream, dtype=SIGNATURE, mode='r', offset=offset, shape=shape)
                                 else:
                                     data = np.frombuffer(raw, dtype=SIGNATURE).reshape(shape)
-                                block = SignatureBlock((), metadata=[tuple(row) for row in meta], data=data)
+                                block = SignatureBlock((), metadata=meta, data=data)
                 except (OSError, ValueError, TypeError):
                     pass
             if block is None:
@@ -216,7 +239,8 @@ class SearchIndex:
                         with NamedTemporaryFile(dir=cache_dir, delete=False) as out:
                             tmp = out.name
                             out.write(version)
-                            header = json.dumps(block.assets, ensure_ascii=False).encode() + b'\n'
+                            metadata = list(block.assets)
+                            header = json.dumps(metadata, ensure_ascii=False).encode() + b'\n'
                             raw = b''.join(row['search_features'] for row in rows)
                             out.write(hashlib.sha256(header + raw).digest())
                             out.write(header)
@@ -226,7 +250,7 @@ class SearchIndex:
                         if block.assets and os.name != 'nt':
                             data = np.memmap(path, dtype=SIGNATURE, mode='r', offset=offset,
                                              shape=(len(block.assets), VIEW_COUNT))
-                            block.colors = data['colors']
+                            block = SignatureBlock((), metadata=metadata, data=data)
                     except OSError:
                         cache_dir = None
                     finally:
@@ -249,14 +273,6 @@ class SearchIndex:
         if (not self.blocks and not recent) or limit <= 0:
             return []
         queries, penalties = _query_views(image)
-        count = max(limit * 4, 160)
-        means = [q['colors'].reshape(16,3).mean(axis=0).astype(np.int16) for q in queries]
-        canvas = _search_canvas(image)
-        rotations = [_describe(canvas.transpose(op)) for op in
-                     (Image.Transpose.ROTATE_90, Image.Transpose.ROTATE_180, Image.Transpose.ROTATE_270)]
-        rotated_hits = [[] for _ in rotations]
-        candidates = [[] for _ in queries]
-        full_candidates = [[] for _ in queries]
         blocks = self.blocks.copy()
         first_recent = max(blocks, default=-1) + 1
         if recent:
@@ -265,10 +281,36 @@ class SearchIndex:
             while batch := list(islice(rows, BLOCK_SIZE)):
                 blocks[key] = SignatureBlock(batch)
                 key += 1
+        if original:
+            bits, colors, ratio = queries[0]
+            if int(bits[0]).bit_count() >= 10 and np.ptp(colors.reshape(16, 3), axis=0).max() >= 30:
+                exact = []
+                for key, block in blocks.items():
+                    shadowed = recent if key < first_recent else None
+                    for i in np.flatnonzero(block.anchor_bits == bits[0]):
+                        if (block.ratios[0, i] == ratio and np.array_equal(block.bits[:, 0, i], bits)
+                                and np.array_equal(block.colors[i, 0], colors)):
+                            asset = block.assets[i]
+                            if (not shadowed or asset[0] not in shadowed) and (not include or include(asset)):
+                                exact.append(asset)
+                if exact:
+                    return [(asset, 100.) for asset in sorted(exact)[:limit]]
+        count = max(limit * 4, 160)
+        means = [q['colors'].reshape(16,3).mean(axis=0).astype(np.int16) for q in queries]
+        canvas = _search_canvas(image)
+        rotations = [_describe(canvas.transpose(op)) for op in
+                     (Image.Transpose.ROTATE_90, Image.Transpose.ROTATE_180, Image.Transpose.ROTATE_270)]
+        rotated_hits = [[] for _ in rotations]
+        candidates = [[] for _ in queries]
+        full_candidates = [[] for _ in queries]
         for key, block in blocks.items():
             shadowed = recent if key < first_recent else None
-            eligible = (np.flatnonzero([(not include or include(a)) and (not shadowed or a[0] not in shadowed)
-                                        for a in block.assets]) if include or shadowed else None)
+            eligible = None
+            if include:
+                eligible = np.flatnonzero([(not shadowed or a[0] not in shadowed) and include(a)
+                                          for a in block.assets])
+            elif shadowed:
+                eligible = np.flatnonzero([p not in shadowed for p in block.assets.paths])
             if eligible is not None and not eligible.size:
                 continue
             # Compare full-frame hashes first. Only plausible rotated originals
@@ -276,8 +318,8 @@ class SearchIndex:
             for (bits, colors, ratio), hits in zip(rotations, rotated_hits):
                 if int(bits[0]).bit_count() < 10:
                     continue
-                mask = (np.bitwise_count(block.bits[0, 0] ^ bits[0]) <= 8)
-                mask &= np.abs(block.ratios[0] - ratio) < 75
+                mask = (np.bitwise_count(block.anchor_bits ^ bits[0]) <= 8)
+                mask &= np.abs(block.ratios[0].astype(np.int32) - ratio) < 75
                 if eligible is not None:
                     allowed = np.zeros(len(mask), dtype=bool)
                     allowed[eligible] = True
@@ -287,7 +329,7 @@ class SearchIndex:
                     dist = block._shape(block.bits[:, 0, ids], bits)
                     gap = np.abs(block.colors[ids,0].astype(np.int16) - colors).mean(axis=1)
                     dist += gap * np.float32(.26 / 255) + .008
-                    dist += np.abs(block.ratios[0, ids] - ratio) * np.float32(.05 / 300)
+                    dist += np.abs(block.ratios[0, ids].astype(np.int32) - ratio) * np.float32(.05 / 300)
                     for i in _shortlist(dist, limit):
                         hits.append((block.assets[ids[i]], float(dist[i])))
             for query, mean, pool, full_pool in zip(queries, means, candidates, full_candidates):

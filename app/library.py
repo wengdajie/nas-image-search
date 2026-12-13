@@ -318,7 +318,7 @@ class Library:
         Thread(target=self._search_worker, daemon=True, name='search-cache').start()
         self.search_refresh.set()
         Thread(target=self._region_worker, daemon=True, name='local-pattern-cache').start()
-        self.scan()
+        Thread(target=self._initial_scan, daemon=True, name='library-initial-scan').start()
         if self.interval > 0:
             Thread(target=self._periodic, daemon=True, name='library-schedule').start()
 
@@ -331,11 +331,18 @@ class Library:
             except Exception:
                 LOG.exception('Failed to refresh the image search cache')
 
+    def _initial_scan(self):
+        # Stagger cache warmup and image decoding on memory-limited NAS hosts.
+        deadline = monotonic() + 120
+        while self.region_index is None and monotonic() < deadline:
+            sleep(.5)
+        self.scan()
+
     def _region_worker(self):
         last_update = 0
         published_revision = -1
         while True:
-            if self.search_active.is_set():
+            if self.search_index is None or self.search_active.is_set():
                 sleep(.2)
                 continue
             try:
@@ -663,15 +670,18 @@ class Library:
 
     def _sync_thumbnail_files(self):
         with closing(self.connect()) as db:
-            missing = {row[0] for row in db.execute('SELECT id FROM thumbnails')}
+            missing = {bytes.fromhex(row[0]) for row in db.execute('SELECT id FROM thumbnails')}
             with os.scandir(self.thumbnails) as entries:
                 for entry in entries:
                     identity, ext = os.path.splitext(entry.name)
-                    if ext != '.png' or not entry.is_file(follow_symlinks=False):
+                    if ext != '.png' or len(identity) != 64 or not entry.is_file(follow_symlinks=False):
                         continue
-                    missing.discard(identity)
+                    try:
+                        missing.discard(bytes.fromhex(identity))
+                    except ValueError:
+                        continue
             while missing:
-                identities = [missing.pop() for _ in range(min(BATCH, len(missing)))]
+                identities = [missing.pop().hex() for _ in range(min(BATCH, len(missing)))]
                 marks = ','.join('?' for _ in identities)
                 for identity, image in db.execute(f'SELECT id,image FROM thumbnails WHERE id IN ({marks})', identities):
                     self._save_thumbnail(identity, image)
