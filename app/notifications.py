@@ -111,14 +111,19 @@ def bind_notifications(app, library):
                                   SELECT id,?,?,?,? FROM webhook_channels WHERE id=? AND enabled=1 AND daily<=?""",
                                (day, message, now, now, channel['id'], clock))
             with closing(library.connect()) as db, db:
-                db.execute("DELETE FROM webhook_deliveries WHERE created<?", (now - 30*86400,))
-                job = db.execute('''SELECT d.id AS delivery,d.message,d.attempts,c.* FROM webhook_deliveries d
+                expired = now - 30*86400
+                if db.execute("SELECT 1 FROM webhook_deliveries WHERE created<? LIMIT 1", (expired,)).fetchone():
+                    db.execute("DELETE FROM webhook_deliveries WHERE created<?", (expired,))
+                job = db.execute('''SELECT d.id AS delivery,d.created,d.message,d.attempts,c.* FROM webhook_deliveries d
                     JOIN webhook_channels c ON c.id=d.channel WHERE d.state='waiting' AND d.due<=?
                     AND (c.enabled=1 OR d.day IS NULL) ORDER BY d.due,d.id LIMIT 1''', (now,)).fetchone()
                 if not job:
                     return False
-                claimed = db.execute("UPDATE webhook_deliveries SET state='sending',attempts=attempts+1 WHERE id=? AND state='waiting'",
-                                     (job['delivery'],)).rowcount
+                claimed = db.execute("""UPDATE webhook_deliveries SET state='sending',attempts=attempts+1
+                    WHERE id=? AND channel=? AND created=? AND state='waiting' AND due<=?
+                    AND EXISTS (SELECT 1 FROM webhook_channels c WHERE c.id=webhook_deliveries.channel
+                                AND c.url=? AND c.secret=? AND (webhook_deliveries.day IS NULL OR c.enabled=1))""",
+                                     (job['delivery'], job['id'], job['created'], now, job['url'], job['secret'])).rowcount
                 if not claimed:
                     return False
             retry = False
@@ -145,7 +150,7 @@ def bind_notifications(app, library):
                     wake.wait(2)
                     continue
             except Exception:
-                logging.getLogger(__name__).error('Webhook scheduler failed')
+                logging.getLogger(__name__).exception('Webhook scheduler failed')
             wake.wait(30)
 
     app.extensions['webhook_tick'] = tick

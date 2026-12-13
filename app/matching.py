@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+from array import array
 from sys import intern
 from tempfile import NamedTemporaryFile
 from itertools import groupby, islice
@@ -104,7 +105,18 @@ def _shortlist(distances, size):
 
 class BlockAssets:
     def __init__(self, metadata):
-        self.paths = [row[0] for row in metadata]
+        # Chinese paths often repeat a long directory name. Keep one byte
+        # buffer per block and materialize strings only for returned assets.
+        self.directories = {}
+        self.parents = array('H')
+        self.names = bytearray()
+        self.offsets = array('I', [0])
+        for path, _, _ in metadata:
+            parent, _, name = path.rpartition('/')
+            self.parents.append(self.directories.setdefault(parent, len(self.directories)))
+            self.names.extend(name.encode('utf-8'))
+            self.offsets.append(len(self.names))
+        self.prefixes = [name + '/' if name else '' for name in self.directories]
         self.formats = [intern(row[2]) for row in metadata]
         try:
             self.identities = memoryview(bytes.fromhex(''.join(row[1] for row in metadata)))
@@ -114,7 +126,12 @@ class BlockAssets:
             self.identities = [row[1] for row in metadata]
 
     def __len__(self):
-        return len(self.paths)
+        return len(self.formats)
+
+    def path(self, index):
+        start = self.offsets[index]
+        end = self.offsets[index + 1]
+        return self.prefixes[self.parents[index]] + self.names[start:end].decode('utf-8')
 
     def __iter__(self):
         return (self[i] for i in range(len(self)))
@@ -122,7 +139,7 @@ class BlockAssets:
     def __getitem__(self, index):
         identity = (self.identities[32 * index:32 * (index + 1)].hex()
                     if isinstance(self.identities, memoryview) else self.identities[index])
-        return self.paths[index], identity, self.formats[index]
+        return self.path(index), identity, self.formats[index]
 
 
 class SignatureBlock:
@@ -316,6 +333,7 @@ class SearchIndex:
         queries, penalties = _query_views(image)
         blocks = self.blocks.copy()
         first_recent = max(blocks, default=-1) + 1
+        changed_dirs = {path.rpartition('/')[0] for path in recent} if recent else set()
         if recent:
             rows = (r for r in recent.values() if r['search_features'] is not None)
             key = first_recent
@@ -334,6 +352,9 @@ class SearchIndex:
                             asset = block.assets[i]
                             if (not shadowed or asset[0] not in shadowed) and (not include or include(asset)):
                                 exact.append(asset)
+                    if len(exact) > limit * 2:
+                        exact.sort()
+                        del exact[limit:]
                 if exact:
                     return [(asset, 100.) for asset in sorted(exact)[:limit]]
         count = max(limit * 8, 256)
@@ -349,27 +370,32 @@ class SearchIndex:
         near = []
         for key, block in blocks.items():
             shadowed = recent if key < first_recent else None
+            if shadowed and changed_dirs.isdisjoint(block.assets.directories):
+                shadowed = None
             eligible = None
             if cutoff is not None:
                 block_near = []
                 eligible = block.possible_originals(queries, penalties, cutoff, original, block_near)
                 for score, i in block_near:
-                    if ((not shadowed or block.assets.paths[i] not in shadowed)
+                    if ((not shadowed or block.assets.path(i) not in shadowed)
                             and (not include or include(block.assets[i]))):
                         near.append((score, key * BLOCK_SIZE + i))
                 remaining = eligible if not (include or shadowed) else [
-                    i for i in eligible if (not shadowed or block.assets.paths[i] not in shadowed)
+                    i for i in eligible if (not shadowed or block.assets.path(i) not in shadowed)
                     and (not include or include(block.assets[i]))]
                 if len(remaining):
                     ranked.extend((asset, score) for asset, score in
                                   block.refine(np.asarray(remaining), queries, penalties, original)
                                   if score <= cutoff)
+                    if len(ranked) > limit * 4:
+                        ranked.sort(key=lambda pair: (pair[1], pair[0][0]))
+                        del ranked[limit:]
                 eligible = None
             elif include:
                 eligible = np.flatnonzero([(not shadowed or a[0] not in shadowed) and include(a)
                                           for a in block.assets])
             elif shadowed:
-                eligible = np.flatnonzero([p not in shadowed for p in block.assets.paths])
+                eligible = np.flatnonzero([block.assets.path(i) not in shadowed for i in range(len(block.assets))])
             if eligible is not None and not eligible.size:
                 continue
             # Compare full-frame hashes first. Only plausible rotated originals
@@ -385,7 +411,7 @@ class SearchIndex:
                     mask &= allowed
                 ids = np.flatnonzero(mask)
                 if cutoff is not None and (include or shadowed):
-                    ids = np.array([i for i in ids if (not shadowed or block.assets.paths[i] not in shadowed)
+                    ids = np.array([i for i in ids if (not shadowed or block.assets.path(i) not in shadowed)
                                     and (not include or include(block.assets[i]))], dtype=np.intp)
                 if len(ids):
                     dist = block._shape(block.bits[:, 0, ids], bits)
@@ -395,6 +421,9 @@ class SearchIndex:
                     for i in _shortlist(dist, limit):
                         if cutoff is None or dist[i] <= cutoff:
                             hits.append((block.assets[ids[i]], float(dist[i])))
+                    if len(hits) > limit * 4:
+                        hits.sort(key=lambda pair: (pair[1], pair[0][0]))
+                        del hits[limit:]
             if cutoff is not None:
                 continue
             for query, mean, pool, full_pool in zip(queries, means, candidates, full_candidates):

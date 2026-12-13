@@ -430,7 +430,10 @@ with TemporaryDirectory() as temp:
         with patch('app.notifications.send_message', return_value='') as deliver:
             tick = reconfigured.extensions['webhook_tick']
             tick()
-            tick()
+            with closing(reconfigured.extensions['library'].connect()) as writer:
+                writer.execute('BEGIN IMMEDIATE')
+                assert tick() is False  # No write lock required for an idle poll.
+                writer.rollback()
             assert deliver.call_count == 1
             message = deliver.call_args.args[1]
             assert all(term in message for term in ('今日入库图片', '手机壁纸', '英国活动与节日'))
@@ -536,6 +539,15 @@ with TemporaryDirectory() as temp:
     art_app = create_app(dict(LIBRARY_ROOT=share, DATA_DIR=root / 'data',
                               THUMBNAIL_DIR=thumbnail_dir, START_SCANNER=False))
     art_library = art_app.extensions['library']
+    with closing(art_library.connect()) as blocker, closing(art_library.connect()) as writer:
+        writer.execute('PRAGMA busy_timeout=1')
+        blocker.execute('BEGIN IMMEDIATE')
+        with patch('app.library.sleep', side_effect=lambda _: blocker.rollback()) as pause:
+            art_library._commit_scan_batch(writer, [], [], [], [])
+        assert pause.call_count == 1 and not writer.in_transaction
+        writer.execute('CREATE TEMP TABLE scan_work AS SELECT 0 AS entry')
+        writer.executemany('INSERT INTO scan_work VALUES (?)', ((n,) for n in range(1, 601)))
+        assert list(art_library._scan_work(writer)) == [(n,) for n in range(601)]
     art_library._run_scan(False)
     assert other_cache.is_file()
     index = art_library._current_search_index(need_regions=True)[0]
@@ -543,11 +555,15 @@ with TemporaryDirectory() as temp:
                  if asset[0] == 'same-color-distractor.png')
     scene = Image.new('RGB', (615, 506), '#3a231e')
     scene.paste(partial, (58, 35))
-    result = art_library.search(scene, analysis=scene, interactive=True)
-    assert result['items'][0]['name'] == 'true-artwork.png' and result['items'][0]['evidence'] == 'region'
-    _, sketch = describe(scene)
+    preliminary = []
     regional = art_library.region_index
+    _, sketch = describe(scene)
     locations = regional.candidates(sketch, 12)
+    distractors = {str(i): -i for i in range(1, 9)}
+    with patch.object(regional, 'candidates', return_value={**locations, **distractors}):
+        result = art_library.search(scene, analysis=scene, interactive=True, on_candidates=preliminary.append)
+    assert preliminary[-1]['items'] == result['items']
+    assert result['items'][0]['name'] == 'true-artwork.png' and result['items'][0]['evidence'] == 'region'
     assert len(locations) == 1 and regional.candidates(sketch, 12, allowed=set()) == {}
     assert locations == regional.candidates(sketch, 12)
     del regional

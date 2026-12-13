@@ -452,6 +452,9 @@ class Library:
         except (PermissionError, FileNotFoundError, NotADirectoryError) as error:
             self._scan_issue(error, '.')
             state = dict(status='failed', message=self.scan_issues[0]['error'])
+        except sqlite3.Error:
+            LOG.exception('Database error during scan for %r', self.folder)
+            state = dict(status='failed', message='索引数据库读写失败，已保留已提交的进度，请检查容器日志和磁盘空间')
         except Exception:
             LOG.exception('Library scan failed for %r', self.folder)
             state = dict(status='failed', message='扫描失败，请检查共享目录的挂载和读取权限')
@@ -511,6 +514,36 @@ class Library:
             except (OSError, ValueError) as error:
                 on_error(error, folder)
 
+    @staticmethod
+    def _scan_work(db):
+        # Finish each SELECT before decoding or writing. A cursor open across
+        # batches can pin an obsolete WAL snapshot when other services commit.
+        last = 0
+        while rows := db.execute(
+                'SELECT rowid,* FROM scan_work WHERE rowid>? ORDER BY rowid LIMIT 256', (last,)).fetchall():
+            last = rows[-1][0]
+            for row in rows:
+                yield row[1:]
+
+    @staticmethod
+    def _commit_scan_batch(db, changes, details, previews, regions):
+        # Acquire the writer before performing any updates. All four tables
+        # advance together even when another task briefly holds the writer.
+        for attempt in range(4):
+            try:
+                with db:
+                    db.execute('BEGIN IMMEDIATE')
+                    db.executemany(UPSERT, changes)
+                    db.executemany('UPDATE assets SET width=?, height=?, added_at=? WHERE id=?', details)
+                    db.executemany('INSERT INTO thumbnails VALUES (?, ?)', previews)
+                    db.executemany('INSERT INTO regions VALUES (?, ?, ?)', regions)
+                return
+            except sqlite3.OperationalError as error:
+                code = getattr(error, 'sqlite_errorcode', 0) & 255
+                if code not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) or attempt == 3:
+                    raise
+                sleep(.25 * 2**attempt)
+
     def _index(self, folder, manual):
         root = self._folder_path(folder)
         incomplete = False
@@ -565,6 +598,7 @@ class Library:
                            (manual,))
                 db.execute('DROP TABLE scan_previous')
             work_total = db.execute('SELECT count(*) FROM scan_work').fetchone()[0]
+            writer = stack.enter_context(closing(self.connect()))
 
             replaced = {}
             jobs = {}
@@ -583,11 +617,7 @@ class Library:
                     for identity, image in previews:
                         self._save_thumbnail(identity, image)
                 if changes or details:
-                    with db:
-                        db.executemany(UPSERT, changes)
-                        db.executemany('UPDATE assets SET width=?, height=?, added_at=? WHERE id=?', details)
-                        db.executemany('INSERT INTO thumbnails VALUES (?, ?)', previews)
-                        db.executemany('INSERT INTO regions VALUES (?, ?, ?)', regions)
+                    self._commit_scan_batch(writer, changes, details, previews, regions)
                 if changes:
                     with self.delta_lock:
                         self.search_revision += 1
@@ -605,7 +635,7 @@ class Library:
                         if old_id and old_id != identity:
                             (self.thumbnails / (old_id + '.png')).unlink(missing_ok=True)
                 rate = round(processed / max(monotonic() - started, 1), 1)
-                self._publish_counts(db, checked=checked, updated=updated, pending=len(jobs),
+                self._publish_counts(writer, checked=checked, updated=updated, pending=len(jobs),
                                      processed=processed, rate=rate)
                 flushed_at = processed
                 changes.clear()
@@ -638,8 +668,7 @@ class Library:
 
             with self.lock:
                 self.progress.update(phase='index', to_process=work_total)
-            for path, suffix, mtime, ctime, size, old_added, old_mtime, identity, metadata_only in db.execute(
-                    'SELECT * FROM scan_work'):
+            for path, suffix, mtime, ctime, size, old_added, old_mtime, identity, metadata_only in self._scan_work(db):
                 self._wait_for_search()
                 stamp = (mtime, ctime, size)
                 if not metadata_only:
@@ -753,24 +782,28 @@ class Library:
     def _convert(self, folder, path, file_format, stamp, added_at, decoder=None):
         identity = repr((folder, path, stamp)).encode()
         row = (path, hashlib.sha256(identity).hexdigest(), file_format, *stamp)
-        with self._open_file(str(Path(folder) / path)) as stream:
-            if _stamp(os.fstat(stream.fileno())) != stamp:
-                return None
-            dimensions = self._read_dimensions(stream, path)
-            try:
+        dimensions = None, None
+        try:
+            if decoder:
+                # Even metadata probes can allocate large buffers. Keep all
+                # scan decoding inside the capped process with one file open.
+                dimensions, blobs = decoder.convert(self.source, Path(folder) / path, stamp)
+            else:
                 from .scan_worker import render
-                large = not all(dimensions) or dimensions[0] * dimensions[1] > 2_000_000
-                if decoder and (large or file_format in ('PSD', 'PSB', 'TIF', 'TIFF', 'AI')):
-                    features, preview, packed, sketch = decoder.convert(self.source, Path(folder) / path, stamp, dimensions)
-                else:
-                    features, preview, packed, sketch = render(stream, path, dimensions)
-                rendered = (features, preview, (packed, sketch), None)
-            except Exception as error:
-                LOG.debug('Cannot render %r: %s', path, error)
-                rendered = (None, None, (b'', b''), render_error_message(error))
-            if _stamp(os.fstat(stream.fileno())) != stamp:
-                return None
-        descriptor, preview, region, error = rendered
+                with self._open_file(str(Path(folder) / path)) as stream:
+                    if _stamp(os.fstat(stream.fileno())) != stamp:
+                        return None
+                    dimensions = self._read_dimensions(stream, path)
+                    blobs = render(stream, path, dimensions)
+                    if _stamp(os.fstat(stream.fileno())) != stamp:
+                        return None
+            descriptor, preview, packed, sketch = blobs
+            region, error = (packed, sketch), None
+        except Exception as exc:
+            if isinstance(exc, OSError) and exc.errno:
+                raise
+            LOG.debug('Cannot render %r: %s', path, exc)
+            descriptor, preview, region, error = None, None, (b'', b''), render_error_message(exc)
         return (*row, descriptor, error, *dimensions, added_at), preview, region
 
     def status(self):
@@ -933,29 +966,33 @@ class Library:
             return payload([(asset, score, None) for asset, score in ranked])
         whole = [(asset, score, 'whole') for asset, score in ranked if score >= ORIGINAL_MIN_SCORE]
         exact = [item for item in whole if item[1] >= 98.5]
-        if on_candidates and exact:
-            first = payload(exact[:6])
+        def publish(matches):
+            first = payload(matches[:6])
             if first['items']:
                 on_candidates(first)
+
+        if on_candidates and whole:
+            publish(whole)
         if exact:
             regions = None
         allowed = ({a[1] for block in index.blocks.values() for a in block.assets if include(a)}
                    if include and regions is not None else None)
         local_timing = {}
-        refined = self._verify_regions(analysis, ranked, regions, limit, allowed, local_timing)
+        refined = self._verify_regions(analysis, ranked, regions, limit, allowed, local_timing,
+                                       publish if on_candidates else None)
         result = payload(refined)
         result['timing_ms'] = dict(shortlist=shortlist_ms,
                                    local=round((monotonic() - started) * 1000) - shortlist_ms, **local_timing)
         return result
 
-    def _verify_regions(self, query, ranked, regions, limit, allowed=None, timing=None):
+    def _verify_regions(self, query, ranked, regions, limit, allowed=None, timing=None, publish=None):
         results = {asset[1]: (asset, score, 'whole') for asset, score in ranked if score >= ORIGINAL_MIN_SCORE}
         if ranked and ranked[0][1] >= 98.5:
             return list(results.values())[:limit]
         packed, sketch = describe(query)
         if not packed:
             return list(results.values())[:limit]
-        candidates = {asset[1] for asset, score in ranked[:12] if score >= 80}
+        candidates = [asset[1] for asset, score in ranked[:12] if score >= 80]
         locations = {}
         alternate = None
         if regions is not None:
@@ -968,13 +1005,46 @@ class Library:
                 if other:
                     alternate = Verifier(other)
             locations = regions.candidates(sketch, limit=local_budget, allowed=allowed, secondary=secondary)
-            candidates.update(locations)
+            # Include both ORB scales in the first small batch, before the
+            # slower random reads needed for the rest of the shortlist.
+            local = list(locations)
+            split = local_budget - local_budget // 3
+            candidates = list(dict.fromkeys(local[:3] + local[split:split+1] + candidates + local))
             if timing is not None:
                 timing['regions'] = round((monotonic() - started) * 1000)
         verifier = Verifier(packed)
+        metadata = {asset[1]: asset for asset, _ in ranked}
+        batches = [candidates[:6], candidates[6:]] if publish and len(candidates) > 6 else [candidates]
+        def ordered():
+            return sorted(results.values(), key=lambda value: (
+                -(value[1] >= 98.5 and value[2] == 'whole'), -(value[2] == 'region'), -value[1], value[0][0]))[:limit]
+
+        for index, batch in enumerate(batches):
+            verified = {}
+            for identity, features in self._region_rows(batch, locations, timing):
+                score = verifier.score(features) if features else 0
+                if features and alternate and score < LOCAL_MIN_SCORE:
+                    score = alternate.score(features)
+                if score >= LOCAL_MIN_SCORE and (identity not in results or results[identity][1] < 98.5):
+                    verified[identity] = score
+            extra = verified.keys() - metadata.keys()
+            if extra:
+                marks = ','.join('?' for _ in extra)
+                with closing(self.connect()) as db:
+                    metadata.update((row[1], tuple(row)) for row in db.execute(
+                        f'SELECT path,id,format FROM assets WHERE id IN ({marks})', tuple(extra)))
+            results.update((identity, (metadata[identity], score, 'region'))
+                           for identity, score in verified.items() if identity in metadata)
+            if verified and publish and index + 1 < len(batches):
+                publish(ordered())
+        return ordered()
+
+    def _region_rows(self, candidates, locations, timing):
         with self.region_features_lock:
             rows = [(key, self.region_features[key]) for key in candidates if key in self.region_features]
-            missing = candidates.difference(self.region_features)
+            for key, _ in rows:
+                self.region_features.move_to_end(key)
+            missing = set(candidates).difference(self.region_features)
         if missing:
             started = monotonic()
             with closing(self.connect()) as db:
@@ -986,26 +1056,8 @@ class Library:
                     self.region_features.popitem(last=False)
             rows.extend(fresh)
             if timing is not None:
-                timing['region_reads'] = round((monotonic() - started) * 1000)
-        verified = {}
-        for identity, features in rows:
-            score = verifier.score(features) if features else 0
-            if features and alternate and score < LOCAL_MIN_SCORE:
-                score = alternate.score(features)
-            if score >= LOCAL_MIN_SCORE and (identity not in results or results[identity][1] < 98.5):
-                verified[identity] = score
-        if verified:
-            metadata = {asset[1]: asset for asset, _ in ranked}
-            extra = verified.keys() - metadata.keys()
-            if extra:
-                marks = ','.join('?' for _ in extra)
-                with closing(self.connect()) as db:
-                    metadata.update((row[1], tuple(row)) for row in db.execute(
-                        f'SELECT path,id,format FROM assets WHERE id IN ({marks})', tuple(extra)))
-            results.update((identity, (metadata[identity], score, 'region'))
-                           for identity, score in verified.items() if identity in metadata)
-        return sorted(results.values(), key=lambda value: (
-            -(value[1] >= 98.5 and value[2] == 'whole'), -(value[2] == 'region'), -value[1], value[0][0]))[:limit]
+                timing['region_reads'] = timing.get('region_reads', 0) + round((monotonic() - started) * 1000)
+        return rows
 
     @staticmethod
     def _load_region_features(db, missing, locations):

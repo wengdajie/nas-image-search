@@ -47,7 +47,7 @@ class ScanDecoder:
             self.process.stdout.close()
             self.process = None
 
-    def convert(self, root, relative, stamp, dimensions, *, preview_only=False):
+    def convert(self, root, relative, stamp, *, preview_only=False):
         with self.lock:
             if self.process is None or self.completed >= 128:
                 self.close()
@@ -56,7 +56,7 @@ class ScanDecoder:
                     stdout=subprocess.PIPE, text=True, encoding='utf-8')
                 self.completed = 0
             try:
-                message = json.dumps([str(root), str(relative), stamp, dimensions, preview_only])
+                message = json.dumps([str(root), str(relative), stamp, preview_only])
                 self.process.stdin.write(message + '\n')
                 self.process.stdin.flush()
                 if not select.select([self.process.stdout], [], [], 120)[0]:
@@ -74,12 +74,13 @@ class ScanDecoder:
                 raise OSError(answer['errno'], answer['error'])
             if 'error' in answer:
                 raise ImageRenderError(answer['error'])
-            return tuple(base64.b64decode(blob) for blob in answer['images'])
+            blobs = tuple(base64.b64decode(blob) for blob in answer['images'])
+            return blobs if preview_only else (tuple(answer['dimensions']), blobs)
 
 
 def main():
     import resource
-    from .library import _stamp, open_scoped_file, render_error_message
+    from .library import Library, _stamp, open_scoped_file, render_error_message
 
     # Reserve only the configured amount above the already imported runtime.
     # Unlike a container OOM, an allocation failure here affects one scan item.
@@ -93,12 +94,15 @@ def main():
         pass
     for message in sys.stdin:
         try:
-            root, relative, stamp, dimensions, preview_only = json.loads(message)
+            root, relative, stamp, preview_only = json.loads(message)
             with open_scoped_file(Path(root), relative) as stream:
                 if _stamp(os.fstat(stream.fileno())) != tuple(stamp):
                     raise FileNotFoundError(2, '文件已变更')
+                dimensions = None if preview_only else Library._read_dimensions(stream, relative)
                 blobs = (png_bytes(thumbnail(stream, relative)),) if preview_only else render(stream, relative, dimensions)
-                answer = {'images': [base64.b64encode(b).decode('ascii') for b in blobs]}
+                if _stamp(os.fstat(stream.fileno())) != tuple(stamp):
+                    raise FileNotFoundError(2, '文件已变更')
+                answer = {'images': [base64.b64encode(b).decode('ascii') for b in blobs], 'dimensions': dimensions}
         except OSError as exc:
             if exc.errno:
                 answer = {'errno': exc.errno, 'error': '无法读取文件'}

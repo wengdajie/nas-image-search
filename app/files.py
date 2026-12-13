@@ -339,7 +339,7 @@ def bind_files(app, library):
                 image = preview_cache.get(key)
                 if image is None:
                     if library.decoder:
-                        image, = library.decoder.convert(library.source, relative, stamp, None, preview_only=True)
+                        image, = library.decoder.convert(library.source, relative, stamp, preview_only=True)
                     else:
                         image = png_bytes(thumbnail(stream, path))
                     if _stamp(os.fstat(stream.fileno())) != stamp:
