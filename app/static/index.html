@@ -37,27 +37,87 @@
   <main class="frame">
     <section id="home-workspace" aria-labelledby="home-title">
       <header class="overview-heading">
-        <div><h1 id="home-title">跨境运营概览</h1><p id="market-date" class="feedback"></p></div>
-        <label>站点<select id="event-market">
+        <div><h1 id="home-title">TikTok Shop <span>手机壳运营台</span></h1><p id="market-date" class="feedback"></p></div>
+        <div class="ops-actions"><label>站点<select id="event-market">
           <option value="GB">英国</option><option value="US">美国</option><option value="MX">墨西哥</option>
           <option value="BR">巴西</option><option value="DE">德国</option><option value="FR">法国</option>
           <option value="CA">加拿大</option><option value="JP">日本</option>
         </select></label>
+          <button type="button" class="button primary" id="export-brief" disabled>导出站点简报</button>
+        </div>
       </header>
-      <div class="overview-grid ops-overview">
-        <section class="trend-panel" aria-labelledby="today-library">
-          <div class="section-top"><h2 id="today-library">图库动态</h2><button type="button" class="text-button" id="home-search">以图搜图</button></div>
-          <dl class="overview-metrics">
-            <div><dt>今日入库</dt><dd id="today-added">—</dd></div>
-            <div><dt>已入库</dt><dd id="today-indexed">—</dd></div>
-            <div><dt>扫描失败</dt><dd id="today-failed">—</dd></div>
-          </dl>
-          <p id="today-index-status" class="feedback" role="status"></p>
-          <div class="section-top">
-            <button type="button" class="text-button" id="home-online">在线以图搜图</button>
-            <button type="button" class="button secondary" id="export-brief" disabled>导出站点简报</button>
-          </div>
+      <section class="ops-library trend-panel" aria-labelledby="today-library">
+        <div><h2 id="today-library">图库动态</h2><p id="today-index-status" class="feedback" role="status"></p></div>
+        <dl class="overview-metrics">
+          <div><dt>今日入库</dt><dd id="today-added">—</dd></div>
+          <div><dt>已入库</dt><dd id="today-indexed">—</dd></div>
+          <div><dt>扫描失败</dt><dd id="today-failed">—</dd></div>
+        </dl>
+        <div class="ops-actions"><button type="button" class="button secondary" id="home-search">以图搜图</button>
+          <button type="button" class="text-button" id="home-online">在线搜图 ↗</button></div>
+      </section>
+      <div class="ops-board">
+        <div class="ops-stack">
+          <section class="trend-panel shop-panel" aria-labelledby="news-heading">
+            <div class="section-top">
+              <h2 id="news-heading">24h · 跨境情报雷达</h2>
+              <a class="text-button" href="https://github.com/Baodan168/product-radar" target="_blank" rel="noopener noreferrer">Product Radar ↗</a>
+            </div>
+            <div class="ops-filter">
+              <label class="ops-news-scope">频道<select id="news-scope">
+                <option value="shop">TikTok Shop</option><option value="market">本站与通用资讯</option><option value="all">全部跨境资讯</option>
+              </select></label>
+              <p id="crossborder-status" class="feedback" role="status"></p>
+            </div>
+            <ul id="crossborder-rows" class="radar-items" aria-live="polite"></ul>
+            <div id="shop-pages" hidden>
+              <button type="button" id="shop-prev" aria-label="上一页情报">←</button>
+              <span id="shop-page"></span>
+              <button type="button" id="shop-next" aria-label="下一页情报">→</button>
+            </div>
+            <div class="shop-reference"><span>官方解读</span><a id="shop-guide" target="_blank" rel="noopener noreferrer"></a></div>
+          </section>
+        <section class="trend-panel" aria-labelledby="launch-heading">
+          <div class="section-top"><h2 id="launch-heading">📱 手机新品发布</h2></div>
+          <p class="feedback">关注已公布的发布和展会日期，按机型核对开孔、磁吸和折叠结构。</p>
+          <ul id="phone-upcoming" class="radar-items"></ul>
+          <ul id="phone-latest" class="radar-items"></ul>
+          <details><summary>近期发布与品牌动态</summary><ul id="phone-history" class="radar-items"></ul></details>
         </section>
+        </div>
+        <div class="ops-stack">
+          <section class="shoot-card" aria-labelledby="shoot-title">
+            <svg class="shoot-art" viewBox="0 0 180 170" aria-hidden="true">
+              <defs>
+                <pattern id="case-stars" width="36" height="38" patternUnits="userSpaceOnUse">
+                  <path d="M10 1Q11 12 20 13Q11 14 10 25Q9 14 0 13Q9 12 10 1" fill="#2a503e"/>
+                  <circle cx="26" cy="31" r="2" fill="#fdfae6"/>
+                </pattern>
+                <pattern id="case-wave" width="48" height="35" patternUnits="userSpaceOnUse">
+                  <path d="M-1 18Q11 0 24 18T49 18" stroke="#ffd9b4" stroke-width="10" fill="none"/>
+                </pattern>
+                <g id="case-camera" stroke="#edf4cc" stroke-width="1.4">
+                  <rect width="33" height="34" rx="9" fill="#425949"/>
+                  <circle cx="10" cy="10" r="6"/><circle cx="10" cy="24" r="6"/><circle cx="23" cy="17" r="6"/>
+                </g>
+              </defs>
+              <g transform="translate(15 35) rotate(-13)">
+                <rect width="74" height="144" rx="16" fill="#cf7058"/><rect width="74" height="144" rx="16" fill="url(#case-wave)"/>
+                <use href="#case-camera" x="5" y="5"/>
+              </g>
+              <g transform="translate(94 8) rotate(15)">
+                <rect width="76" height="150" rx="16" fill="#cddd91" stroke="#274534" stroke-width="4"/>
+                <rect width="76" height="150" rx="16" fill="url(#case-stars)"/><use href="#case-camera" x="5" y="5"/>
+              </g>
+            </svg>
+            <div class="section-top"><h2 id="shoot-title">今日拍摄建议</h2><button class="text-button" type="button" id="next-shoot">换个主题 ↻</button></div>
+            <strong id="shoot-name"></strong>
+            <p id="shoot-script"></p>
+            <div class="ops-actions"><a id="shoot-search" rel="noopener noreferrer" target="_blank">找同类视频 ↗</a>
+              <button class="text-button" id="copy-shoot" type="button">复制脚本</button>
+              <a href="https://ads.tiktok.com/creative/creativeCenter/trends/hashtag" target="_blank" rel="noopener noreferrer">热门话题 ↗</a></div>
+            <textarea id="shoot-text" readonly aria-label="拍摄脚本" hidden></textarea>
+          </section>
         <section class="trend-panel overview-events" aria-labelledby="calendar-heading">
           <div class="section-top"><h2 id="calendar-heading">🗓️ 活动与节日</h2><button type="button" id="event-more" class="text-button" disabled>查看全年</button></div>
           <div id="event-filters" class="ops-controls" hidden>
@@ -68,24 +128,7 @@
           <p id="event-status" class="feedback" role="status"></p>
           <ul id="event-list" class="radar-items"></ul>
         </section>
-      </div>
-      <div class="overview-grid ops-feeds">
-        <section class="trend-panel" aria-labelledby="launch-heading">
-          <div class="section-top"><h2 id="launch-heading">📱 手机新品发布</h2></div>
-          <p class="feedback">关注已公布的发布和展会日期，按机型核对开孔、磁吸和折叠结构。</p>
-          <ul id="phone-upcoming" class="radar-items"></ul>
-          <ul id="phone-latest" class="radar-items"></ul>
-          <details><summary>近期发布与品牌动态</summary><ul id="phone-history" class="radar-items"></ul></details>
-        </section>
-        <section class="trend-panel" aria-labelledby="news-heading">
-          <div class="section-top">
-            <h2 id="news-heading">📡 24h · 跨境情报雷达</h2>
-            <a class="text-button" href="https://github.com/Baodan168/product-radar" target="_blank" rel="noopener noreferrer">Product Radar ↗</a>
-          </div>
-          <p id="crossborder-status" class="feedback" role="status"></p>
-          <label class="ops-news-scope">范围<select id="news-scope"><option value="market">当前站点与通用资讯</option><option value="all">所有站点</option></select></label>
-          <ul id="crossborder-rows" class="radar-items ops-scroll"></ul>
-        </section>
+        </div>
       </div>
       <section class="trend-panel ops-trends" aria-labelledby="trend-title">
         <div class="section-top">
@@ -93,6 +136,9 @@
           <button id="trend-settings" type="button" class="text-button" hidden>管理关键词</button>
         </div>
         <p id="pinterest-status" class="feedback" role="status"></p>
+        <label class="ops-news-scope">关键词搜索
+          <select id="keyword-target"><option value="tiktok">TikTok 视频</option><option value="pinterest">Pinterest 图片</option></select>
+        </label>
         <div id="pinterest-keywords" class="radar-links"></div>
         <ul id="pinterest-rows" class="radar-items ops-trend-grid"></ul>
       </section>

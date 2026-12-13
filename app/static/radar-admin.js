@@ -9,6 +9,7 @@ let overviewRequest = null;
 let operationsRequest = null;
 let operationsData = null;
 let dailyOverview = null;
+let newsPage = 0;
 const briefButton = byId("export-brief");
 
 function updateBriefButton() {
@@ -28,6 +29,9 @@ briefButton.onclick = () => {
     lines.push("", "## " + title, "", ...(safeRows.length ? safeRows : ["暂无符合条件的条目"]));
   }
   const story = row => [row.title, row.source, dateText(row.time), row.url].filter(Boolean).join(" · ");
+  section("TikTok Shop · 近 7 天", data.shop.map(row => (row.fresh ? "24h · " : "") + story(row)));
+  section("官方解读", [data.shop_guide.title + " " + data.shop_guide.url]);
+  section("手机壳短视频脚本", [byId("shoot-text").value, byId("shoot-search").href]);
   section("未来 30 天活动与节日", items.filter(item => item.days >= 0 && item.days <= 30)
     .map(item => [item.date, item.name, item.local, item.themes].filter(Boolean).join(" · ")));
   section("手机发布与展会", data.phone_upcoming.map(item => [item.date, item.title, item.note, item.url].join(" · ")));
@@ -52,13 +56,14 @@ try {
 function renderEvents() {
   const matching = expandedEvents ? eventsShown.filter(event =>
     (!eventMonth.value || event.date.slice(5,7) === eventMonth.value) &&
-    (!eventKind.value || event.kind === eventKind.value)) : eventsShown.slice(0,5);
+    (!eventKind.value || event.kind === eventKind.value || event.holiday === eventKind.value)) : eventsShown.slice(0,7);
+  byId("event-list").classList.toggle("annual", expandedEvents);
   byId("event-list").replaceChildren(...matching.map(event => {
     const row = element("li", "event-row");
     const copy = element("div", "event-copy");
     const stamp = element("div", "event-stamp");
     copy.append(element("strong", "", (event.emoji || "📅") + " " + event.name),
-      element("small", "", [event.local, event.kind, event.regions?.join("、"), event.themes].filter(Boolean).join(" · ")));
+      element("small", "", [event.local, event.holiday || event.kind, event.regions?.join("、"), event.themes].filter(Boolean).join(" · ")));
     stamp.append(element("strong", "", event.days < 0 ? "已过" : event.days ? "还有 " + event.days + " 天" : "今天"),
       element("small", "", event.date));
     row.append(copy, stamp);
@@ -82,6 +87,7 @@ async function loadOverview() {
     if (overviewRequest !== controller) return;
     if (!params.has("year")) {
       dailyOverview = data;
+      renderShoot();
       updateBriefButton();
     }
     label("market-date", data.today + " · " + marketSelect.selectedOptions[0].textContent);
@@ -97,7 +103,8 @@ async function loadOverview() {
     eventMore.disabled = false;
     if (data.years.includes(Number(selectedYear))) eventYear.value = selectedYear;
     const kind = eventKind.value;
-    eventKind.replaceChildren(new Option("全部",""), ...[...new Set(data.items.map(event => event.kind))].map(value => new Option(value,value)));
+    const kinds = data.items.flatMap(event => [event.kind, event.holiday]).filter(Boolean);
+    eventKind.replaceChildren(new Option("全部",""), ...[...new Set(kinds)].map(value => new Option(value,value)));
     if ([...eventKind.options].some(option => option.value === kind)) eventKind.value = kind;
     eventsShown = data.items;
     renderEvents();
@@ -110,6 +117,13 @@ async function loadOverview() {
 marketSelect.onchange = () => {
   dailyOverview = null;
   operationsData = null;
+  shootIndex = 0;
+  newsPage = 0;
+  byId("shop-pages").hidden = true;
+  byId("shoot-text").hidden = true;
+  renderShoot();
+  byId("shop-guide").removeAttribute("href");
+  label("shop-guide", "读取官方资料…");
   updateBriefButton();
   for (const id of ["crossborder-rows", "phone-upcoming", "phone-latest", "phone-history",
                     "pinterest-keywords", "pinterest-rows"]) byId(id).replaceChildren();
@@ -150,17 +164,129 @@ function feedStatus(description, updated, retrying) {
     .filter(Boolean).join(" · ");
 }
 
-function renderCrossborder(data) {
-  const all = byId("news-scope").value === "all";
-  const rows = all ? data.news_all : data.news;
-  const description = rows.length ? (all ? "所有站点 · 过去 24 小时" : "当前站点及跨站通用资讯") :
-    !data.news_all.length && data.latest_news ? "最近一条情报 " + dateText(data.latest_news) + "，已超过 24 小时" :
-    data.news_updated ? "此范围过去 24 小时暂无资讯" : "等待首次同步跨境情报";
-  label("crossborder-status", feedStatus(description, data.news_updated, data.news_retrying));
-  byId("crossborder-rows").replaceChildren(...rows.map(row => operationRow(row.title,
-    [row.source, dateText(row.time) + (row.published ? " 发布" : " 首次收录"), row.note].filter(Boolean).join(" · "), row.url)));
+const localHooks = {
+  MX: "¿Cuál elegirías?", BR: "Qual você escolheria?", DE: "Welche Hülle passt zu dir?",
+  FR: "Tu préfères laquelle ?", JP: "どっちのケースが好き？"
+};
+let shootIndex = 0;
+function renderShoot() {
+  const market = marketSelect.value;
+  const events = (dailyOverview?.items || []).filter(item => item.themes && item.days <= 45).slice(0, 4);
+  const themes = [...events, {name:"透明壳叠色", themes:"原机色、透明印花", local:"clear"},
+    {name:"磁吸支架", themes:"支架开合、横竖屏切换", local:"MagSafe"}];
+  const shot = themes[shootIndex % themes.length];
+  const hook = localHooks[market] || "Which case would you pick?";
+  const query = [operationsData?.regional_query || "phone case", shot.local].join(" ");
+  const title = shot.name + " · " + shot.themes;
+  const script = shot.local === "MagSafe" ? "先拍支架一秒展开，再横竖切换展示追剧和视频通话，最后并排展示两款配色。" :
+    shot.local === "clear" ? "用同一款透明印花壳套上两台不同颜色的手机。贴近镜头展示叠色，再左右分屏让观众投票。" :
+    "前 3 秒用「" + shot.themes.split("、")[0] + "」做遮镜转场，切到手机壳同款印花。最后并排展示两种配色，让观众选 A 或 B。";
+  label("shoot-name", title);
+  label("shoot-script", script + "  “" + hook + "”");
+  byId("shoot-search").href = "https://www.tiktok.com/search?q=" + encodeURIComponent(query);
+  byId("shoot-text").value = [title, script, hook, query].join("\n");
 }
-byId("news-scope").onchange = () => { if (operationsData) renderCrossborder(operationsData); };
+byId("next-shoot").onclick = () => {
+  shootIndex++;
+  byId("shoot-text").hidden = true;
+  renderShoot();
+};
+byId("copy-shoot").onclick = async () => {
+  const field = byId("shoot-text");
+  try {
+    if (navigator.clipboard) await navigator.clipboard.writeText(field.value);
+    else {
+      field.hidden = false;
+      field.select();
+      if (!document.execCommand("copy")) throw new Error();
+    }
+    field.hidden = true;
+    label("copy-shoot", "已复制 ✓");
+  } catch {
+    field.hidden = false;
+    field.select();
+    label("copy-shoot", "请手动复制");
+  }
+  setTimeout(() => label("copy-shoot", "复制脚本"), 2000);
+};
+renderShoot();
+
+const marketSignals = {MX:/méxico|mexico|mexican|buen fin/i, BR:/brasil|brazil/i, DE:/deutsch|german/i,
+  JP:/日本|japan/i, FR:/france|français/i, GB:/british|britain|\buk\b|united kingdom/i,
+  CA:/canada|canadian|québec/i, US:/\bu\.?s\b|united states|american/i};
+function shopTopic(title) {
+  if (/phone case|magsafe|handyhülle|funda.{0,18}celular|capa.{0,18}celular|coque.{0,18}iphone|スマホケース/i.test(title)) return "手机壳";
+  if (/polic(y|ies)|fee[s]?\b|commission|tarifa|regelung|regra|comisión|規約/i.test(title)) return "平台规则";
+  if (/livestream|\blive\b|ライブ|直播/i.test(title)) return "直播";
+  if (/creator|affiliate|creador|influenc|criador|créateur|クリエイター/i.test(title)) return "达人合作";
+  if (/black friday|navidad|buen fin|christmas|holiday|cyber|クリスマス|sale\b/i.test(title)) return "节日营销";
+  if (/seller|vend|merchant|händler|boutique|出店/i.test(title)) return "商家运营";
+  return "平台动态";
+}
+function renderCrossborder(data) {
+  const channel = byId("news-scope").value;
+  const shop = channel === "shop";
+  const all = byId("news-scope").value === "all";
+  const priority = row => 8 * Number(row.fresh) + 2 * Number(marketSignals[data.market].test(row.title))
+    + (shopTopic(row.title) === "手机壳" ? 4 : Number(shopTopic(row.title) !== "平台动态"));
+  const rows = shop ? data.shop.slice().sort((a,b) => priority(b) - priority(a)) : all ? data.news_all : data.news;
+  const pages = Math.ceil(rows.length / 4);
+  newsPage = Math.max(0, Math.min(newsPage, pages - 1));
+  byId("shop-pages").hidden = pages <= 1;
+  label("shop-page", (newsPage + 1) + " / " + pages);
+  byId("shop-prev").disabled = !newsPage;
+  byId("shop-next").disabled = newsPage + 1 >= pages;
+  const description = shop ? "Google 新闻 · 24h 内 " + rows.filter(row => row.fresh).length + " 条" :
+    rows.length ? "近 24h · " + rows.length + " 条" : "近 24h 暂无新消息";
+  label("crossborder-status", feedStatus(description, shop ? data.shop_updated : data.news_updated,
+    shop ? data.shop_retrying : data.news_retrying));
+  const list = byId("crossborder-rows");
+  const items = [];
+  let older = false;
+  for (const row of rows.slice(newsPage * 4, newsPage * 4 + 4)) {
+    if (shop && !row.fresh && !older) {
+      items.push(element("li", "older-news", "此前动态 · 近 7 天"));
+      older = true;
+    }
+    const suffix = " - " + row.source;
+    const title = row.title.endsWith(suffix) ? row.title.slice(0, -suffix.length) : row.title;
+    const item = operationRow(title, [shop ? shopTopic(title) : "", row.source, dateText(row.time) + (shop || row.published ? " 发布" : " 首次收录"),
+      row.note].filter(Boolean).join(" · "), row.url);
+    if (row.fresh) item.className = "fresh-news";
+    items.push(item);
+  }
+  if (!items.length) {
+    items.push(element("li","feedback",shop ? "本站暂未收录近 7 天的消息，可先查看官方解读。" :
+      "当前范围暂无更新，可切换到 TikTok Shop 查看近 7 天动态。"));
+    if (shop) items.push(operationRow("查看本站 TikTok Shop 公开报道", "Google 新闻 · 近 7 天",
+      "https://news.google.com/search?q=%22TikTok%20Shop%22%20when%3A7d&gl=" + data.market));
+    else if (data.shop.length) {
+      items.push(element("li","older-news","补充阅读 · TikTok Shop 近 7 天"));
+      for (const row of data.shop.slice(0,3)) items.push(operationRow(row.title, row.source + " · " + dateText(row.time), row.url));
+    }
+  }
+  list.replaceChildren(...items);
+  label("shop-guide", data.shop_guide.title + " ↗");
+  byId("shop-guide").href = data.shop_guide.url;
+}
+byId("shop-prev").onclick = () => { newsPage--; renderCrossborder(operationsData); };
+byId("shop-next").onclick = () => { newsPage++; renderCrossborder(operationsData); };
+byId("news-scope").onchange = () => {
+  newsPage = 0;
+  if (operationsData) renderCrossborder(operationsData);
+};
+
+function renderKeywords(data) {
+  const video = byId("keyword-target").value === "tiktok";
+  const words = [...new Set([data.regional_query, ...data.keywords])];
+  byId("pinterest-keywords").replaceChildren(...words.map(word => {
+    const query = word.toLowerCase().includes(data.regional_query.toLowerCase()) ? word : word + " " + data.regional_query;
+    const link = onlineLink("pinterest", query, word);
+    if (video) link.href = "https://www.tiktok.com/search?q=" + encodeURIComponent(query);
+    return link;
+  }));
+}
+byId("keyword-target").onchange = () => { if (operationsData) renderKeywords(operationsData); };
 
 async function loadOperations() {
   operationsRequest?.abort();
@@ -171,6 +297,7 @@ async function loadOperations() {
     const data = await api("/api/operations?" + new URLSearchParams({market}), {signal:controller.signal});
     if (operationsRequest !== controller) return;
     operationsData = data;
+    renderShoot();
     updateBriefButton();
     renderCrossborder(data);
     const launchRow = row => operationRow(row.title, [row.date, row.kind, row.note].join(" · "), row.url);
@@ -180,8 +307,7 @@ async function loadOperations() {
       launchRow({...row, kind: "最近发布"})));
     byId("phone-history").replaceChildren(...data.phone_history.slice(1).map(launchRow), ...data.phone_news.map(row =>
       operationRow(row.title, [row.source, dateText(row.time), "官方公告"].join(" · "), row.url)));
-    byId("pinterest-keywords").replaceChildren(...data.keywords.map(word => onlineLink("pinterest",
-      word + (word.toLowerCase().includes(data.regional_query.toLowerCase()) ? "" : " " + data.regional_query), word)));
+    renderKeywords(data);
     const pinSource = data.pin_source === "google" ? "Google Trends" : "Pinterest Trends";
     const trendDescription = data.trends.length || data.pins.length ? "近 7 天类目新闻与公开趋势信号" :
       "暂无匹配的近期信号。可用关注关键词查看该站点的手机壳素材。";
@@ -192,6 +318,7 @@ async function loadOperations() {
   } catch (error) {
     if (error.name !== "AbortError") {
       label("crossborder-status",error.message);
+      if (!operationsData) label("shop-guide","站点资料加载失败，稍后自动重试");
       label("pinterest-status",error.message);
     }
   }
