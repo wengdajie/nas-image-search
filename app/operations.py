@@ -3,7 +3,6 @@ import json
 import logging
 import re
 from contextlib import closing
-from datetime import datetime, timezone
 from pathlib import Path
 from threading import Thread
 from time import sleep, time
@@ -11,7 +10,7 @@ from urllib.parse import parse_qsl, urlsplit
 
 from flask import jsonify, request
 
-from .events import MARKETS
+from .events import MARKETS, local_day
 from .markets import CASE_KEYWORDS
 from .phone_case_feed import (CASE_SIGNAL, FEED_ERRORS, LOCALES, case_news, fetch, plain,
                               public_url, rss, timestamp)
@@ -169,6 +168,7 @@ def bind_operations(app, library):
                 ('case:' + market,))}
         news, news_updated, news_attempted = data.get('crossborder', ([], None, 0))
         now = int(time())
+        latest_news = max((row['time'] for row in news if row['time'] <= now), default=None)
         news = [row for row in news if now - 86400 <= row['time'] <= now]
         tagged = [row for row in news if set(row['sites']) & set(MARKET_TAGS[market])]
         general = [row for row in news if not row['sites'] or 'global' in row['sites']]
@@ -184,11 +184,12 @@ def bind_operations(app, library):
         announcements = [row for key, (items, _, _) in data.items() if key.startswith('phone:') for row in items
                          if now - 60*86400 <= row['time'] <= now]
         upcoming, past = [], []
-        today = datetime.now(timezone.utc).date().isoformat()
+        today = local_day(market).isoformat()
         for event_date, brand, title, kind, note, url in PHONE_EVENTS:
             row = dict(date=event_date, title=title, source=brand, kind=kind, note=note, url=url)
             (upcoming if event_date >= today else past).append(row)
-        return jsonify(news=recent[:16], news_all=list(unique_stories(sorted(news, key=lambda row: -row['time'])))[:30],
+        return jsonify(market=market, today=today, latest_news=latest_news, news=recent[:16],
+                       news_all=list(unique_stories(sorted(news, key=lambda row: -row['time'])))[:30],
                        news_updated=news_updated, news_retrying=news_attempted > (news_updated or 0),
                        trends=cases[:12], trends_updated=cases_updated,
                        trends_retrying=cases_attempted > (cases_updated or 0),

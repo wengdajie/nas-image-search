@@ -354,7 +354,7 @@ class Library:
                         finished or published_revision != self.search_revision or not self.region_complete):
                     revision = self.search_revision
                     with closing(self.connect()) as db:
-                        rows = db.execute('SELECT identity,sketch FROM region_sketches ORDER BY row_number')
+                        rows = db.execute('SELECT row_number,identity,sketch FROM region_sketches ORDER BY row_number')
                         self.region_index = RegionIndex(rows, self.db_path.parent)
                     self.region_loaded = len(self.region_index.rows)
                     self.region_complete = self.region_backfill_done
@@ -824,6 +824,14 @@ class Library:
             else:
                 total = (db.execute(f'SELECT COUNT(*) FROM {source} WHERE {where}', parameters).fetchone()[0]
                          if parameters else db.execute('SELECT indexed FROM asset_counts WHERE id=1').fetchone()[0])
+                if formats and category is None and folder == '.' and added_from is None and added_until is None:
+                    # Keep both scans on the narrow indexes. Fetch full metadata
+                    # only for the displayed page, including JPG/JPEG unions.
+                    order_index = 'gallery_name' if order == 'name' else 'gallery_chronology'
+                    source += f' INDEXED BY {order_index}'
+                    where = f'''a.error IS NULL AND a.rowid IN (
+                        SELECT rowid FROM asset_catalog INDEXED BY gallery_format
+                        WHERE error IS NULL AND {format_condition})'''
             rows = db.execute(f'''SELECT a.path, a.id, a.format, a.width, a.height, COALESCE(added_at,mtime) FROM {source} WHERE {where}
                                   ORDER BY {sort}, path LIMIT ? OFFSET ?''',
                               (*parameters, size, (page - 1) * size))
@@ -863,7 +871,7 @@ class Library:
                 self.search_cached_at = monotonic()
             if need_regions and self.region_cached_revision != self.cached_revision:
                 with closing(self.connect()) as db:
-                    regions = db.execute('SELECT id, sketch FROM regions WHERE length(sketch) > 0')
+                    regions = db.execute('SELECT rowid,id,sketch FROM regions WHERE length(sketch)=512')
                     self.region_index = RegionIndex(regions, self.db_path.parent)
                 self.region_cached_revision = self.cached_revision
             return self.search_index, self.region_index
@@ -909,7 +917,7 @@ class Library:
             first = payload(exact[:6])
             if first['items']:
                 on_candidates(first)
-        if exact and ranked[0][1] == 100:
+        if exact:
             regions = None
         allowed = ({a[1] for block in index.blocks.values() for a in block.assets if include(a)}
                    if include and regions is not None else None)
@@ -922,16 +930,18 @@ class Library:
 
     def _verify_regions(self, query, ranked, regions, limit, allowed=None, timing=None):
         results = {asset[1]: (asset, score, 'whole') for asset, score in ranked if score >= ORIGINAL_MIN_SCORE}
-        if ranked and ranked[0][1] == 100:
+        if ranked and ranked[0][1] >= 98.5:
             return list(results.values())[:limit]
         packed, sketch = describe(query)
         if not packed:
             return list(results.values())[:limit]
         candidates = {asset[1] for asset, score in ranked[:12] if score >= 80}
+        locations = {}
         if regions is not None:
             started = monotonic()
             local_budget = 24 if len(regions.rows) >= 4096 else 12
-            candidates.update(regions.candidates(sketch, limit=local_budget, allowed=allowed))
+            locations = regions.candidates(sketch, limit=local_budget, allowed=allowed)
+            candidates.update(locations)
             if timing is not None:
                 timing['regions'] = round((monotonic() - started) * 1000)
         verifier = Verifier(packed)
@@ -940,9 +950,8 @@ class Library:
             missing = candidates.difference(self.region_features)
         if missing:
             started = monotonic()
-            marks = ','.join('?' for _ in missing)
             with closing(self.connect()) as db:
-                fresh = list(db.execute(f'SELECT id,data FROM regions WHERE id IN ({marks}) ORDER BY rowid', tuple(missing)))
+                fresh = self._load_region_features(db, missing, locations)
             with self.region_features_lock:
                 for identity, features in fresh:
                     self.region_features[identity] = features
@@ -968,3 +977,20 @@ class Library:
                            for identity, score in verified.items() if identity in metadata)
         return sorted(results.values(), key=lambda value: (
             -(value[1] >= 98.5 and value[2] == 'whole'), -(value[2] == 'region'), -value[1], value[0][0]))[:limit]
+
+    @staticmethod
+    def _load_region_features(db, missing, locations):
+        # Use physical row order for disk seeks. A scan can replace a row while
+        # a snapshot is live, so verify its identity before using the bytes.
+        numbers = sorted(locations[key] for key in missing if key in locations)
+        fresh = []
+        if numbers:
+            marks = ','.join('?' for _ in numbers)
+            sql = f'SELECT rowid,id,data FROM regions WHERE rowid IN ({marks}) ORDER BY rowid'
+            fresh = [(identity, data) for number, identity, data in db.execute(sql, numbers)
+                     if locations.get(identity) == number and identity in missing]
+        remaining = missing.difference(identity for identity, _ in fresh)
+        if remaining:
+            marks = ','.join('?' for _ in remaining)
+            fresh.extend(db.execute(f'SELECT id,data FROM regions WHERE id IN ({marks})', tuple(remaining)))
+        return fresh

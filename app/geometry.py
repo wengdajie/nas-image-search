@@ -1,8 +1,9 @@
 """Shortlist detailed image regions and verify a shared geometric transform."""
 
+from collections import OrderedDict
 from tempfile import TemporaryFile
 from itertools import islice
-from threading import local
+from threading import Lock, local
 
 import cv2
 import numpy as np
@@ -41,16 +42,20 @@ def _unpack(packed):
 
 class RegionIndex:
     # Sketch pages live in the OS file cache and can be reclaimed under pressure.
-    record = np.dtype([('id', 'u1', 32), ('matrix', '<u8', _SKETCH_WORDS), ('density', '<f4')])
+    record = np.dtype([('id', 'u1', 32), ('row_number', '<i8'),
+                       ('matrix', '<u8', _SKETCH_WORDS), ('density', '<f4')])
 
     def __init__(self, rows, directory):
         self.file = TemporaryFile(dir=directory)
+        self._recent = OrderedDict()
+        self._lock = Lock()
         rows = iter(rows)
         count = 0
         frequency = np.zeros(_SKETCH_WORDS * 64, dtype=np.uint32)
         while batch := list(islice(rows, 1024)):
             page = np.empty(len(batch), dtype=self.record)
-            for i, (identity, sketch) in enumerate(batch):
+            for i, (row_number, identity, sketch) in enumerate(batch):
+                page['row_number'][i] = row_number
                 page['id'][i] = np.frombuffer(bytes.fromhex(identity), dtype='u1')
                 page['matrix'][i] = np.frombuffer(sketch, dtype='<u8')
             page['density'] = np.sqrt(np.bitwise_count(page['matrix']).sum(axis=1, dtype=np.uint16))
@@ -63,12 +68,20 @@ class RegionIndex:
         self.frequency = frequency
 
     def candidates(self, sketch, limit=50, allowed=None):
-        if not sketch:
-            return []
+        if not sketch or limit <= 0:
+            return {}
+        # Each immutable snapshot owns its own cache. Filtered searches
+        # have a different eligibility set and must never use this shortcut.
+        key = (sketch, limit)
+        if allowed is None:
+            with self._lock:
+                if key in self._recent:
+                    self._recent.move_to_end(key)
+                    return self._recent[key].copy()
         query = np.frombuffer(sketch, dtype='<u8')
         bits = np.unpackbits(np.frombuffer(sketch, dtype='u1')).astype(bool)
         if not bits.any():
-            return []
+            return {}
         infrequent = self.frequency <= np.median(self.frequency[bits])
         selective = np.packbits(bits & infrequent).view('<u8')
         best = []
@@ -83,9 +96,16 @@ class RegionIndex:
             n = min(limit, len(eligible))
             if n:
                 top = eligible[np.argpartition(scores[eligible], -n)[-n:]]
-                best.extend((float(scores[i]), page['id'][i].tobytes().hex()) for i in top)
+                best.extend((float(scores[i]), page['id'][i].tobytes().hex(), int(page['row_number'][i]))
+                            for i in top)
         best.sort(reverse=True)
-        return [key for _, key in best[:limit]]
+        result = {identity: row for _, identity, row in best[:limit]}
+        if allowed is None:
+            with self._lock:
+                self._recent[key] = result.copy()
+                if len(self._recent) > 32:
+                    self._recent.popitem(last=False)
+        return result
 
 
 class Verifier:

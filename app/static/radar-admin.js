@@ -8,6 +8,39 @@ const eventKind = byId("event-kind");
 let overviewRequest = null;
 let operationsRequest = null;
 let operationsData = null;
+let dailyOverview = null;
+const briefButton = byId("export-brief");
+
+function updateBriefButton() {
+  briefButton.disabled = !dailyOverview || !operationsData ||
+    dailyOverview.market !== marketSelect.value || operationsData.market !== marketSelect.value ||
+    dailyOverview.today !== operationsData.today;
+}
+
+briefButton.onclick = () => {
+  if (briefButton.disabled) return;
+  const {today, gallery, items, market} = dailyOverview;
+  const data = operationsData;
+  const lines = ["# " + marketSelect.selectedOptions[0].textContent + " · 手机壳运营简报 · " + today,
+    "", "今日入库 " + gallery.today + " 张（北京时间），已入库 " + gallery.indexed + " 张，扫描失败 " + gallery.failed + " 张。"];
+  function section(title, rows) {
+    const safeRows = rows.map(row => "- " + row.replace(/[\r\n]+/g, " ").replace(/[\\\[\]<>!*_`]/g, "\\$&"));
+    lines.push("", "## " + title, "", ...(safeRows.length ? safeRows : ["暂无符合条件的条目"]));
+  }
+  const story = row => [row.title, row.source, dateText(row.time), row.url].filter(Boolean).join(" · ");
+  section("未来 30 天活动与节日", items.filter(item => item.days >= 0 && item.days <= 30)
+    .map(item => [item.date, item.name, item.local, item.themes].filter(Boolean).join(" · ")));
+  section("手机发布与展会", data.phone_upcoming.map(item => [item.date, item.title, item.note, item.url].join(" · ")));
+  section("24 小时跨境情报", data.news.map(story));
+  section("手机壳类目动态", data.trends.map(story));
+  section("趋势关键词", data.pins.map(item => [item.name, item.weekly].filter(Boolean).join(" · ")));
+  section("关注关键词", data.keywords);
+  const link = document.createElement("a");
+  link.download = "手机壳运营简报-" + market + "-" + today + ".md";
+  link.href = URL.createObjectURL(new Blob([lines.join("\n")], {type:"text/markdown;charset=utf-8"}));
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+};
 let eventsShown = [];
 let expandedEvents = false;
 for (let month = 1; month <= 12; month++) eventMonth.add(new Option(month + " 月", String(month).padStart(2,"0")));
@@ -47,6 +80,10 @@ async function loadOverview() {
     if (expandedEvents && eventYear.value) params.set("year",eventYear.value);
     const data = await api("/api/events?" + params, {signal:controller.signal});
     if (overviewRequest !== controller) return;
+    if (!params.has("year")) {
+      dailyOverview = data;
+      updateBriefButton();
+    }
     label("market-date", data.today + " · " + marketSelect.selectedOptions[0].textContent);
     for (const key of ["today", "indexed", "failed"]) {
       label(key === "today" ? "today-added" : "today-" + key, data.gallery[key].toLocaleString("zh-CN"));
@@ -71,6 +108,13 @@ async function loadOverview() {
   }
 }
 marketSelect.onchange = () => {
+  dailyOverview = null;
+  operationsData = null;
+  updateBriefButton();
+  for (const id of ["crossborder-rows", "phone-upcoming", "phone-latest", "phone-history",
+                    "pinterest-keywords", "pinterest-rows"]) byId(id).replaceChildren();
+  label("crossborder-status", "正在加载站点情报…");
+  label("pinterest-status", "正在加载类目趋势…");
   try { localStorage.setItem("nas-event-market", marketSelect.value); } catch {}
   expandedEvents = false;
   eventMonth.value = "";
@@ -110,6 +154,7 @@ function renderCrossborder(data) {
   const all = byId("news-scope").value === "all";
   const rows = all ? data.news_all : data.news;
   const description = rows.length ? (all ? "所有站点 · 过去 24 小时" : "当前站点及跨站通用资讯") :
+    !data.news_all.length && data.latest_news ? "最近一条情报 " + dateText(data.latest_news) + "，已超过 24 小时" :
     data.news_updated ? "此范围过去 24 小时暂无资讯" : "等待首次同步跨境情报";
   label("crossborder-status", feedStatus(description, data.news_updated, data.news_retrying));
   byId("crossborder-rows").replaceChildren(...rows.map(row => operationRow(row.title,
@@ -126,6 +171,7 @@ async function loadOperations() {
     const data = await api("/api/operations?" + new URLSearchParams({market}), {signal:controller.signal});
     if (operationsRequest !== controller) return;
     operationsData = data;
+    updateBriefButton();
     renderCrossborder(data);
     const launchRow = row => operationRow(row.title, [row.date, row.kind, row.note].join(" · "), row.url);
     byId("phone-upcoming").replaceChildren(...data.phone_upcoming.map(launchRow));

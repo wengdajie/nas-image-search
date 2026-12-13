@@ -149,7 +149,9 @@ class SignatureBlock:
         return distance
 
     def coarse(self, query, mean):
-        visual = self._shape(self.bits, query['bits'])
+        # The gradients live on disk. Read them only after a global shortlist
+        # has been assembled from the resident pHashes and color means.
+        visual = np.bitwise_count(self.phashes ^ query['bits'][0]).astype(np.float32) * (.74 / 63)
         gap = np.abs(self.means[0] - mean[0])
         gap += np.abs(self.means[1] - mean[1])
         gap += np.abs(self.means[2] - mean[2])
@@ -172,6 +174,11 @@ class SignatureBlock:
             distance += _CROP_PENALTY + penalty
             if original:
                 distance[:, 2:] += .016
+                # A tightly matching indexed crop is strong evidence even
+                # though the query does not contain the original borders.
+                if int(query['bits'][0]).bit_count() >= 20 and np.ptp(query['colors'].reshape(16, 3), axis=0).max() >= 55:
+                    close = (color_gap[:, 2:] <= 10) & (ratio_gap[:, 2:] <= 24)
+                    distance[:, 2:] -= close * (_CROP_PENALTY[2:] + .016 - .009)
             if _mostly_solid(query):
                 # Resize halos can change the hashes of a mostly solid color
                 # block. Its color, shape ratio and uniformity still agree.
@@ -183,17 +190,29 @@ class SignatureBlock:
             np.minimum(best, distance.min(axis=1), out=best)
         return [(self.assets[i], float(score)) for i, score in zip(indexes, best)]
 
-    def possible_originals(self, queries, penalties, cutoff, original):
+    def possible_originals(self, queries, penalties, cutoff, original, near):
         possible = np.zeros(len(self.assets), dtype=bool)
         for query, penalty in zip(queries, penalties):
             # A perceptual-hash distance alone can exceed the entire score
             # budget. Compare gradients and spatial colors only for survivors.
             view_cost = _CROP_PENALTY.copy()
             if original:
-                view_cost[2:] += .016
+                view_cost[2:] = .009
             max_bits = np.floor((cutoff - view_cost - penalty) * (63 / .44))
             mismatches = np.bitwise_count(self.phashes ^ query['bits'][0])
             possible |= (mismatches <= max_bits[:, None]).any(axis=0)
+            if not penalty and int(query['bits'][0]).bit_count() >= 20:
+                # Keep a separate route into geometry verification for
+                # compressed screenshots just outside the strict cutoff.
+                views, indexes = np.nonzero(mismatches <= 12)
+                if indexes.size:
+                    mean = query['colors'].reshape(16, 3).mean(axis=0)
+                    delta = np.abs(self.means[:, views, indexes] - mean[:, None]).mean(axis=0)
+                    aspect = np.abs(self.ratios[views, indexes].astype(np.int32) - query['ratio'])
+                    scores = mismatches[views, indexes] + delta / 6 + aspect / 40
+                    for j in _shortlist(scores, 8):
+                        if scores[j] <= 15:
+                            near.append((float(scores[j]), int(indexes[j])))
             if _mostly_solid(query):
                 mean = query['colors'].reshape(16, 3).mean(axis=0).astype(np.int16)
                 gap = np.abs(self.means[:, :2] - mean[:, None, None]).sum(axis=0)
@@ -317,7 +336,7 @@ class SearchIndex:
                                 exact.append(asset)
                 if exact:
                     return [(asset, 100.) for asset in sorted(exact)[:limit]]
-        count = max(limit * 4, 160)
+        count = max(limit * 8, 256)
         means = [q['colors'].reshape(16,3).mean(axis=0).astype(np.int16) for q in queries]
         canvas = _search_canvas(image)
         rotations = [_describe(canvas.transpose(op)) for op in
@@ -327,11 +346,17 @@ class SearchIndex:
         full_candidates = [[] for _ in queries]
         cutoff = (100 - minimum + .051) / 100 if minimum is not None else None
         ranked = []
+        near = []
         for key, block in blocks.items():
             shadowed = recent if key < first_recent else None
             eligible = None
             if cutoff is not None:
-                eligible = block.possible_originals(queries, penalties, cutoff, original)
+                block_near = []
+                eligible = block.possible_originals(queries, penalties, cutoff, original, block_near)
+                for score, i in block_near:
+                    if ((not shadowed or block.assets.paths[i] not in shadowed)
+                            and (not include or include(block.assets[i]))):
+                        near.append((score, key * BLOCK_SIZE + i))
                 remaining = eligible if not (include or shadowed) else [
                     i for i in eligible if (not shadowed or block.assets.paths[i] not in shadowed)
                     and (not include or include(block.assets[i]))]
@@ -383,6 +408,8 @@ class SearchIndex:
                     indexes = eligible[top] if eligible is not None else top
                     target.append((scores[indexes], key * BLOCK_SIZE + indexes))
         selected = []
+        if near:
+            selected = list(dict.fromkeys(index for _, index in sorted(near)))[:12]
         for pool, budget in [(pool, count) for pool in candidates] + [(pool, limit) for pool in full_candidates]:
             if pool:
                 scores = np.concatenate([part[0] for part in pool])

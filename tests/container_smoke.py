@@ -414,6 +414,7 @@ with TemporaryDirectory() as temp:
         overview = client.get('/api/operations?market=US').json
         assert overview['news'] == overview['news_all'] == [story] and overview['trends'] == [trend]
         assert overview['news_updated'] and not overview['news_retrying']
+        assert overview['market'] == 'US' and overview['latest_news'] == story['time']
         assert overview['keywords'] == cfg['keywords']
         assert any(row['source'] == 'Apple' for row in overview['phone_history'])
         assert client.get('/api/operations?market=BR').json['news'] == [duplicate]
@@ -544,6 +545,20 @@ with TemporaryDirectory() as temp:
     scene.paste(partial, (58, 35))
     result = art_library.search(scene, analysis=scene, interactive=True)
     assert result['items'][0]['name'] == 'true-artwork.png' and result['items'][0]['evidence'] == 'region'
+    _, sketch = describe(scene)
+    regional = art_library.region_index
+    locations = regional.candidates(sketch, 12)
+    assert len(locations) == 1 and regional.candidates(sketch, 12, allowed=set()) == {}
+    assert locations == regional.candidates(sketch, 12)
+    del regional
+    with closing(art_library.connect()) as db:
+        actual = art_library._load_region_features(db, set(locations), locations)
+        assert actual and actual[0][0] in locations
+        stale = {key: -1 for key in locations}
+        recovered = art_library._load_region_features(db, set(locations), stale)
+        assert list(map(tuple, recovered)) == actual
+    assert art_library.gallery(1, 1, formats=('PNG', 'JPG'))['total'] == 2
+    assert art_library.gallery(2, 1, formats=('PNG',), order='oldest')['items']
     with patch.object(index, 'search', return_value=[(asset, 70.8)]):
         result = art_library.search(scene, analysis=scene, interactive=True)
         assert [item['name'] for item in result['items']] == ['true-artwork.png'], result
