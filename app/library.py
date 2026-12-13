@@ -79,6 +79,9 @@ CREATE INDEX IF NOT EXISTS assets_gallery ON assets(path COLLATE NOCASE) WHERE e
 # Strip the trailing run of non-slash characters to locate the basename.
 # Built-in SQL functions also work for existing databases opened by older clients.
 FILENAME_SQL = "lower(substr(path,length(rtrim(path,replace(path,'/','')))+1))"
+FORMAT_FAMILY = "CASE format WHEN 'JPEG' THEN 'JPG' WHEN 'TIFF' THEN 'TIF' ELSE format END"
+FORMAT_INDEX = f"""CREATE INDEX IF NOT EXISTS gallery_format_time ON asset_catalog(
+    {FORMAT_FAMILY},COALESCE(added_at,mtime) DESC,mtime DESC,path) WHERE error IS NULL"""
 CATALOG_SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS asset_catalog (
     path TEXT PRIMARY KEY, id TEXT NOT NULL, format TEXT NOT NULL, mtime INTEGER NOT NULL,
@@ -279,6 +282,11 @@ class Library:
                 self.search_namespace = db.execute("SELECT value FROM settings WHERE name='search_namespace'").fetchone()[0]
             self.search_loaded_count = 0
             self._publish_counts(db)
+            self.format_index_ready = bool(db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='index' AND name='gallery_format_time'").fetchone())
+            if not self.progress['indexed'] and not self.format_index_ready:
+                db.execute(FORMAT_INDEX)
+                self.format_index_ready = True
 
     def _publish_counts(self, db, **progress):
         counts = db.execute('SELECT indexed, failed FROM asset_counts WHERE id=1').fetchone()
@@ -336,6 +344,15 @@ class Library:
         deadline = monotonic() + 120
         while self.region_index is None and monotonic() < deadline:
             sleep(.5)
+        if not self.format_index_ready:
+            # Upgrade existing volumes after the HTTP service is available.
+            try:
+                with closing(self.connect()) as db:
+                    db.execute('PRAGMA temp_store=FILE')
+                    db.execute(FORMAT_INDEX)
+                    self.format_index_ready = True
+            except sqlite3.Error:
+                LOG.exception('Could not build gallery format index')
         self.scan()
 
     def _region_worker(self):
@@ -824,14 +841,17 @@ class Library:
             else:
                 total = (db.execute(f'SELECT COUNT(*) FROM {source} WHERE {where}', parameters).fetchone()[0]
                          if parameters else db.execute('SELECT indexed FROM asset_counts WHERE id=1').fetchone()[0])
-                if formats and category is None and folder == '.' and added_from is None and added_until is None:
-                    # Keep both scans on the narrow indexes. Fetch full metadata
-                    # only for the displayed page, including JPG/JPEG unions.
-                    order_index = 'gallery_name' if order == 'name' else 'gallery_chronology'
-                    source += f' INDEXED BY {order_index}'
-                    where = f'''a.error IS NULL AND a.rowid IN (
-                        SELECT rowid FROM asset_catalog INDEXED BY gallery_format
-                        WHERE error IS NULL AND {format_condition})'''
+                if formats and self.format_index_ready and category is None and folder == '.' and order != 'name':
+                    # One contiguous range for JPG/JPEG or TIF/TIFF. Keep the
+                    # narrow format index for counts and exact suffix filters.
+                    aliases = {'JPG': 'JPEG', 'TIF': 'TIFF'}
+                    family = formats[0]
+                    group = (family, aliases[family]) if family in aliases else (family,)
+                    if tuple(formats) == group and family not in aliases.values():
+                        source += ' INDEXED BY gallery_format_time'
+                        conditions[conditions.index(format_condition)] = f'({FORMAT_FAMILY}) = ?'
+                        where = ' AND '.join(conditions)
+                        parameters = [family, *parameters[len(formats):]]
             rows = db.execute(f'''SELECT a.path, a.id, a.format, a.width, a.height, COALESCE(added_at,mtime) FROM {source} WHERE {where}
                                   ORDER BY {sort}, path LIMIT ? OFFSET ?''',
                               (*parameters, size, (page - 1) * size))
@@ -937,10 +957,17 @@ class Library:
             return list(results.values())[:limit]
         candidates = {asset[1] for asset, score in ranked[:12] if score >= 80}
         locations = {}
+        alternate = None
         if regions is not None:
             started = monotonic()
             local_budget = 24 if len(regions.rows) >= 4096 else 12
-            locations = regions.candidates(sketch, limit=local_budget, allowed=allowed)
+            secondary = b''
+            if min(query.size) >= 120:
+                smaller = query.resize(tuple(round(n * .8) for n in query.size), Image.Resampling.LANCZOS)
+                other, secondary = describe(smaller)
+                if other:
+                    alternate = Verifier(other)
+            locations = regions.candidates(sketch, limit=local_budget, allowed=allowed, secondary=secondary)
             candidates.update(locations)
             if timing is not None:
                 timing['regions'] = round((monotonic() - started) * 1000)
@@ -963,6 +990,8 @@ class Library:
         verified = {}
         for identity, features in rows:
             score = verifier.score(features) if features else 0
+            if features and alternate and score < LOCAL_MIN_SCORE:
+                score = alternate.score(features)
             if score >= LOCAL_MIN_SCORE and (identity not in results or results[identity][1] < 98.5):
                 verified[identity] = score
         if verified:

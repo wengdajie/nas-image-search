@@ -1,6 +1,7 @@
 """Shortlist detailed image regions and verify a shared geometric transform."""
 
 from collections import OrderedDict
+import os
 from tempfile import TemporaryFile
 from itertools import islice
 from threading import Lock, local
@@ -67,39 +68,60 @@ class RegionIndex:
         self.rows = np.memmap(self.file, dtype=self.record, mode='r', shape=(count,)) if count else ()
         self.frequency = frequency
 
-    def candidates(self, sketch, limit=50, allowed=None):
+    def candidates(self, sketch, limit=50, allowed=None, secondary=b''):
         if not sketch or limit <= 0:
             return {}
         # Each immutable snapshot owns its own cache. Filtered searches
         # have a different eligibility set and must never use this shortcut.
-        key = (sketch, limit)
+        key = (sketch, secondary, limit)
         if allowed is None:
             with self._lock:
                 if key in self._recent:
                     self._recent.move_to_end(key)
                     return self._recent[key].copy()
-        query = np.frombuffer(sketch, dtype='<u8')
-        bits = np.unpackbits(np.frombuffer(sketch, dtype='u1')).astype(bool)
-        if not bits.any():
+        queries = []
+        for blob in (sketch, secondary):
+            if not blob:
+                continue
+            bits = np.unpackbits(np.frombuffer(blob, dtype='u1')).astype(bool)
+            if bits.any():
+                infrequent = self.frequency <= np.median(self.frequency[bits])
+                queries.append((np.frombuffer(blob, dtype='<u8'), np.packbits(bits & infrequent).view('<u8')))
+        if not queries:
             return {}
-        infrequent = self.frequency <= np.median(self.frequency[bits])
-        selective = np.packbits(bits & infrequent).view('<u8')
-        best = []
+        if hasattr(os, 'posix_fadvise'):
+            try:
+                os.posix_fadvise(self.file.fileno(), 0, 0, os.POSIX_FADV_SEQUENTIAL)
+            except OSError:
+                pass
+        pools = [[] for _ in queries]
         for offset in range(0, len(self.rows), 2048):
             page = self.rows[offset:offset + 2048]
-            shared = page['matrix'] & query
-            hits = np.bitwise_count(shared).sum(axis=1, dtype=np.uint16)
-            rare = np.bitwise_count(shared & selective).sum(axis=1, dtype=np.uint16)
-            scores = (hits + 1.5 * rare) / np.maximum(page['density'], 1)
             eligible = (np.flatnonzero([key.tobytes().hex() in allowed for key in page['id']])
                         if allowed is not None else np.arange(len(page)))
             n = min(limit, len(eligible))
-            if n:
+            if not n:
+                continue
+            density = np.maximum(page['density'], 1)
+            for (query, selective), best in zip(queries, pools):
+                shared = page['matrix'] & query
+                hits = np.bitwise_count(shared).sum(axis=1, dtype=np.uint16)
+                rare = np.bitwise_count(shared & selective).sum(axis=1, dtype=np.uint16)
+                scores = (hits + 1.5 * rare) / density
                 top = eligible[np.argpartition(scores[eligible], -n)[-n:]]
                 best.extend((float(scores[i]), page['id'][i].tobytes().hex(), int(page['row_number'][i]))
                             for i in top)
-        best.sort(reverse=True)
-        result = {identity: row for _, identity, row in best[:limit]}
+        for pool in pools:
+            pool.sort(reverse=True)
+        # Preserve the main ranking and reserve a third of the same disk-read
+        # budget for crops whose feature scale changed in the screenshot.
+        primary = limit - limit // 3 if len(pools) == 2 else limit
+        result = {identity: row for _, identity, row in pools[0][:primary]}
+        if len(pools) == 2:
+            for _, identity, row in pools[1][:limit]:
+                if len(result) >= limit:
+                    break
+                result[identity] = row
         if allowed is None:
             with self._lock:
                 self._recent[key] = result.copy()
