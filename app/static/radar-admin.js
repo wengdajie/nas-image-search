@@ -101,11 +101,17 @@ function dateText(stamp) {
   return operationsDates.format(stamp * 1000);
 }
 
+function feedStatus(description, updated, retrying) {
+  return [description, updated ? "最近同步 " + dateText(updated) : "", retrying ? "等待重试" : ""]
+    .filter(Boolean).join(" · ");
+}
+
 function renderCrossborder(data) {
   const all = byId("news-scope").value === "all";
   const rows = all ? data.news_all : data.news;
-  label("crossborder-status", rows.length ? (all ? "所有站点 · 过去 24 小时" : "当前站点及跨站通用资讯") :
-    data.news_updated ? "此范围过去 24 小时暂无资讯。" : "等待首次同步跨境情报。");
+  const description = rows.length ? (all ? "所有站点 · 过去 24 小时" : "当前站点及跨站通用资讯") :
+    data.news_updated ? "此范围过去 24 小时暂无资讯" : "等待首次同步跨境情报";
+  label("crossborder-status", feedStatus(description, data.news_updated, data.news_retrying));
   byId("crossborder-rows").replaceChildren(...rows.map(row => operationRow(row.title,
     [row.source, dateText(row.time) + (row.published ? " 发布" : " 首次收录"), row.note].filter(Boolean).join(" · "), row.url)));
 }
@@ -131,8 +137,9 @@ async function loadOperations() {
     byId("pinterest-keywords").replaceChildren(...data.keywords.map(word => onlineLink("pinterest",
       word + (word.toLowerCase().includes(data.regional_query.toLowerCase()) ? "" : " " + data.regional_query), word)));
     const pinSource = data.pin_source === "google" ? "Google Trends" : "Pinterest Trends";
-    label("pinterest-status", data.trends.length || data.pins.length ? "近 7 天类目新闻与公开趋势信号" :
-      "暂无匹配的近期信号。可用关注关键词查看该站点的手机壳素材。");
+    const trendDescription = data.trends.length || data.pins.length ? "近 7 天类目新闻与公开趋势信号" :
+      "暂无匹配的近期信号。可用关注关键词查看该站点的手机壳素材。";
+    label("pinterest-status", feedStatus(trendDescription, data.trends_updated, data.trends_retrying));
     byId("pinterest-rows").replaceChildren(...data.pins.map(row => operationRow(row.name,
       [pinSource, row.weekly].filter(Boolean).join(" · "), onlineUrl("pinterest",row.name + " " + data.regional_query))),
     ...data.trends.map(row => operationRow(row.title, [row.source,dateText(row.time)].join(" · "),row.url)));

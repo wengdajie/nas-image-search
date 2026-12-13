@@ -411,6 +411,11 @@ class Library:
         Thread(target=self._run_scan, args=(manual,), daemon=True, name='library-scan').start()
 
     def _run_scan(self, manual):
+        if self.search_background and hasattr(os, 'nice'):
+            try:
+                os.nice(3)
+            except OSError:
+                pass
         try:
             issue, removed = self._index(self.folder, manual)
             with self.lock:
@@ -868,7 +873,12 @@ class Library:
                 raise LookupError('图库检索索引正在装载，请稍后再试')
         else:
             index, regions = self._current_search_index(need_regions=analysis is not None, throttle=interactive)
-        ranked = index.search(query, limit, include, recent, original=analysis is not None and not crop)
+        started = monotonic()
+        region_ready = (regions is not None and len(regions.rows) > 0
+                        and (self.region_complete or not self.search_background))
+        ranked = index.search(query, limit, include, recent, original=analysis is not None and not crop,
+                              minimum=ORIGINAL_MIN_SCORE if region_ready and not include else None)
+        shortlist_ms = round((monotonic() - started) * 1000)
         def payload(matches):
             if matches and (stable_revision is None or stable_revision != self.search_revision
                             or any(evidence == 'region' for _, _, evidence in matches)):
@@ -893,7 +903,9 @@ class Library:
         allowed = ({a[1] for block in index.blocks.values() for a in block.assets if include(a)}
                    if include and regions is not None else None)
         refined = self._verify_regions(analysis, ranked, regions, limit, allowed)
-        return payload(refined)
+        result = payload(refined)
+        result['timing_ms'] = dict(shortlist=shortlist_ms, local=round((monotonic() - started) * 1000) - shortlist_ms)
+        return result
 
     def _verify_regions(self, query, ranked, regions, limit, allowed=None):
         results = {asset[1]: (asset, score, 'whole') for asset, score in ranked if score >= ORIGINAL_MIN_SCORE}

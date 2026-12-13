@@ -404,17 +404,19 @@ with TemporaryDirectory() as temp:
         story = dict(time=now-60, sites=['us'], title='美国站费用变动', url='https://example.com/news',
                      source='Test', published=True, note='', category='fee')
         expired = dict(story, time=now-86401, title='过期情报')
+        duplicate = dict(story, time=now-65, url=story['url'] + '?utm_source=radar', sites=['us', 'global'])
         trend = dict(time=now-90, title='手机壁纸 phone case benchmark',
                      url='https://example.com/cases', source='Test')
-        with patch('app.operations.crossborder', return_value=[story, expired]), \
+        with patch('app.operations.crossborder', return_value=[story, duplicate, expired]), \
              patch('app.operations.case_news', return_value=[trend]), patch('app.operations.rss', return_value=[]), \
              patch('app.operations.mirror_cases', return_value={}):
             reconfigured.extensions['operations_refresh']()
         overview = client.get('/api/operations?market=US').json
-        assert overview['news'] == [story] and overview['trends'] == [trend]
+        assert overview['news'] == overview['news_all'] == [story] and overview['trends'] == [trend]
+        assert overview['news_updated'] and not overview['news_retrying']
         assert overview['keywords'] == cfg['keywords']
         assert any(row['source'] == 'Apple' for row in overview['phone_history'])
-        assert client.get('/api/operations?market=BR').json['news'] == []
+        assert client.get('/api/operations?market=BR').json['news'] == [duplicate]
         settings = dict(name='设计组', platform='feishu', daily='00:00', enabled=True,
                         topics=['gallery', 'pinterest', 'radar'], item_limit=6, secret='secret')
         hook_path = '/api/admin/webhooks'
@@ -540,6 +542,8 @@ with TemporaryDirectory() as temp:
                  if asset[0] == 'same-color-distractor.png')
     scene = Image.new('RGB', (615, 506), '#3a231e')
     scene.paste(partial, (58, 35))
+    result = art_library.search(scene, analysis=scene, interactive=True)
+    assert result['items'][0]['name'] == 'true-artwork.png' and result['items'][0]['evidence'] == 'region'
     with patch.object(index, 'search', return_value=[(asset, 70.8)]):
         result = art_library.search(scene, analysis=scene, interactive=True)
         assert [item['name'] for item in result['items']] == ['true-artwork.png'], result

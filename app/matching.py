@@ -132,7 +132,7 @@ class SignatureBlock:
             data = np.frombuffer(b''.join(row['search_features'] for row in rows), dtype=SIGNATURE).reshape(-1, VIEW_COUNT)
         self.assets = BlockAssets(metadata)
         self.bits = data['bits'].transpose(2, 1, 0)
-        self.anchor_bits = np.ascontiguousarray(self.bits[0, 0])
+        self.phashes = np.ascontiguousarray(self.bits[0])
         self.colors = data['colors']
         self.ratios = np.ascontiguousarray(data['ratio'].T)
         color_sum = self.colors.reshape(-1, VIEW_COUNT, 16, 3).sum(axis=2, dtype=np.uint16)
@@ -172,8 +172,7 @@ class SignatureBlock:
             distance += _CROP_PENALTY + penalty
             if original:
                 distance[:, 2:] += .016
-            tiles = query['colors'].reshape(16, 3)
-            if np.ptp(tiles, axis=0).max() <= 52 and np.ptp(tiles.mean(axis=0)) >= 35:
+            if _mostly_solid(query):
                 # Resize halos can change the hashes of a mostly solid color
                 # block. Its color, shape ratio and uniformity still agree.
                 colors = color[:, :2].reshape(-1, 2, 16, 3)
@@ -183,6 +182,29 @@ class SignatureBlock:
                 distance[:, :2] = np.minimum(distance[:, :2], np.where(close, solid_distance, np.inf))
             np.minimum(best, distance.min(axis=1), out=best)
         return [(self.assets[i], float(score)) for i, score in zip(indexes, best)]
+
+    def possible_originals(self, queries, penalties, cutoff, original):
+        possible = np.zeros(len(self.assets), dtype=bool)
+        for query, penalty in zip(queries, penalties):
+            # A perceptual-hash distance alone can exceed the entire score
+            # budget. Compare gradients and spatial colors only for survivors.
+            view_cost = _CROP_PENALTY.copy()
+            if original:
+                view_cost[2:] += .016
+            max_bits = np.floor((cutoff - view_cost - penalty) * (63 / .44))
+            mismatches = np.bitwise_count(self.phashes ^ query['bits'][0])
+            possible |= (mismatches <= max_bits[:, None]).any(axis=0)
+            if _mostly_solid(query):
+                mean = query['colors'].reshape(16, 3).mean(axis=0).astype(np.int16)
+                gap = np.abs(self.means[:, :2] - mean[:, None, None]).sum(axis=0)
+                ratio = np.abs(self.ratios[:2].astype(np.int32) - query['ratio'])
+                possible |= ((gap <= 39) & (ratio <= 36)).any(axis=0)
+        return np.flatnonzero(possible)
+
+
+def _mostly_solid(query):
+    tiles = query['colors'].reshape(16, 3)
+    return np.ptp(tiles, axis=0).max() <= 52 and np.ptp(tiles.mean(axis=0)) >= 35
 
 
 # SQLite rowid ranges stay stable across scans. Only ranges touched by a committed
@@ -269,7 +291,7 @@ class SearchIndex:
         if progress:
             progress(sum(len(b.assets) for b in self.blocks.values()))
 
-    def search(self, image, limit, include=None, recent=None, *, original=False):
+    def search(self, image, limit, include=None, recent=None, *, original=False, minimum=None):
         if (not self.blocks and not recent) or limit <= 0:
             return []
         queries, penalties = _query_views(image)
@@ -287,7 +309,7 @@ class SearchIndex:
                 exact = []
                 for key, block in blocks.items():
                     shadowed = recent if key < first_recent else None
-                    for i in np.flatnonzero(block.anchor_bits == bits[0]):
+                    for i in np.flatnonzero(block.phashes[0] == bits[0]):
                         if (block.ratios[0, i] == ratio and np.array_equal(block.bits[:, 0, i], bits)
                                 and np.array_equal(block.colors[i, 0], colors)):
                             asset = block.assets[i]
@@ -303,10 +325,22 @@ class SearchIndex:
         rotated_hits = [[] for _ in rotations]
         candidates = [[] for _ in queries]
         full_candidates = [[] for _ in queries]
+        cutoff = (100 - minimum + .051) / 100 if minimum is not None else None
+        ranked = []
         for key, block in blocks.items():
             shadowed = recent if key < first_recent else None
             eligible = None
-            if include:
+            if cutoff is not None:
+                eligible = block.possible_originals(queries, penalties, cutoff, original)
+                remaining = eligible if not (include or shadowed) else [
+                    i for i in eligible if (not shadowed or block.assets.paths[i] not in shadowed)
+                    and (not include or include(block.assets[i]))]
+                if len(remaining):
+                    ranked.extend((asset, score) for asset, score in
+                                  block.refine(np.asarray(remaining), queries, penalties, original)
+                                  if score <= cutoff)
+                eligible = None
+            elif include:
                 eligible = np.flatnonzero([(not shadowed or a[0] not in shadowed) and include(a)
                                           for a in block.assets])
             elif shadowed:
@@ -318,20 +352,26 @@ class SearchIndex:
             for (bits, colors, ratio), hits in zip(rotations, rotated_hits):
                 if int(bits[0]).bit_count() < 10:
                     continue
-                mask = (np.bitwise_count(block.anchor_bits ^ bits[0]) <= 8)
+                mask = (np.bitwise_count(block.phashes[0] ^ bits[0]) <= 8)
                 mask &= np.abs(block.ratios[0].astype(np.int32) - ratio) < 75
                 if eligible is not None:
                     allowed = np.zeros(len(mask), dtype=bool)
                     allowed[eligible] = True
                     mask &= allowed
                 ids = np.flatnonzero(mask)
+                if cutoff is not None and (include or shadowed):
+                    ids = np.array([i for i in ids if (not shadowed or block.assets.paths[i] not in shadowed)
+                                    and (not include or include(block.assets[i]))], dtype=np.intp)
                 if len(ids):
                     dist = block._shape(block.bits[:, 0, ids], bits)
                     gap = np.abs(block.colors[ids,0].astype(np.int16) - colors).mean(axis=1)
                     dist += gap * np.float32(.26 / 255) + .008
                     dist += np.abs(block.ratios[0, ids].astype(np.int32) - ratio) * np.float32(.05 / 300)
                     for i in _shortlist(dist, limit):
-                        hits.append((block.assets[ids[i]], float(dist[i])))
+                        if cutoff is None or dist[i] <= cutoff:
+                            hits.append((block.assets[ids[i]], float(dist[i])))
+            if cutoff is not None:
+                continue
             for query, mean, pool, full_pool in zip(queries, means, candidates, full_candidates):
                 views = block.coarse(query, mean)
                 channels = [(views.min(axis=0), pool, count)]
@@ -348,7 +388,6 @@ class SearchIndex:
                 scores = np.concatenate([part[0] for part in pool])
                 indexes = np.concatenate([part[1] for part in pool])
                 selected.extend(indexes[_shortlist(scores, budget)])
-        ranked = []
         for key, group in groupby(np.unique(selected).astype(np.int64), key=lambda row: row // BLOCK_SIZE):
             local = np.fromiter(group, dtype=np.int64) % BLOCK_SIZE
             ranked.extend(blocks[key].refine(local, queries, penalties, original))

@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from threading import Thread
 from time import sleep, time
+from urllib.parse import parse_qsl, urlsplit
 
 from flask import jsonify, request
 
@@ -85,6 +86,18 @@ def mirror_cases():
     return normalize_cases(json.loads(payload))[1]
 
 
+def unique_stories(rows):
+    seen = set()
+    for row in rows:
+        parts = urlsplit(row['url'])
+        params = tuple(sorted((key, value) for key, value in parse_qsl(parts.query, keep_blank_values=True)
+                              if not key.lower().startswith('utm_') and key.lower() not in ('gclid', 'fbclid')))
+        identity = (parts.netloc.lower(), parts.path.rstrip('/'), params)
+        if identity not in seen:
+            seen.add(identity)
+            yield row
+
+
 def bind_operations(app, library):
     with closing(library.connect()) as db, db:
         db.execute('''CREATE TABLE IF NOT EXISTS operations_feeds (
@@ -151,31 +164,34 @@ def bind_operations(app, library):
         if market not in MARKETS:
             return jsonify(error='请选择支持的站点'), 400
         with closing(library.connect()) as db:
-            data = {row['id']: (json.loads(row['items']), row['updated']) for row in db.execute(
-                "SELECT id,items,updated FROM operations_feeds WHERE id IN ('crossborder',?) OR id LIKE 'phone:%'",
+            data = {row['id']: (json.loads(row['items']), row['updated'], row['attempted']) for row in db.execute(
+                "SELECT id,items,updated,attempted FROM operations_feeds WHERE id IN ('crossborder',?) OR id LIKE 'phone:%'",
                 ('case:' + market,))}
-        news, news_updated = data.get('crossborder', ([], None))
+        news, news_updated, news_attempted = data.get('crossborder', ([], None, 0))
         now = int(time())
         news = [row for row in news if now - 86400 <= row['time'] <= now]
         tagged = [row for row in news if set(row['sites']) & set(MARKET_TAGS[market])]
         general = [row for row in news if not row['sites'] or 'global' in row['sites']]
-        recent = sorted(tagged, key=lambda row: -row['time']) + sorted(general, key=lambda row: -row['time'])
+        recent = list(unique_stories(sorted(tagged, key=lambda row: -row['time'])
+                                     + sorted(general, key=lambda row: -row['time'])))
         cfg = app.extensions['market_config']()
         words = json.loads(cfg['keywords']) or list(CASE_KEYWORDS)
         term_match = lambda text: any(word.casefold() in text.casefold() for word in words)
         pins = [row for row in json.loads(cfg['items']) if CASE_SIGNAL.search(row['name']) or term_match(row['name'])]
-        cases, cases_updated = data.get('case:' + market, ([], None))
-        cases = sorted((row for row in cases if now - 7*86400 <= row['time'] <= now),
-                       key=lambda row: (not term_match(row['title']), -row['time']))
-        announcements = [row for key, (items, _) in data.items() if key.startswith('phone:') for row in items
+        cases, cases_updated, cases_attempted = data.get('case:' + market, ([], None, 0))
+        cases = list(unique_stories(sorted((row for row in cases if now - 7*86400 <= row['time'] <= now),
+                                           key=lambda row: (not term_match(row['title']), -row['time']))))
+        announcements = [row for key, (items, _, _) in data.items() if key.startswith('phone:') for row in items
                          if now - 60*86400 <= row['time'] <= now]
         upcoming, past = [], []
         today = datetime.now(timezone.utc).date().isoformat()
         for event_date, brand, title, kind, note, url in PHONE_EVENTS:
             row = dict(date=event_date, title=title, source=brand, kind=kind, note=note, url=url)
             (upcoming if event_date >= today else past).append(row)
-        return jsonify(news=recent[:16], news_all=sorted(news, key=lambda row: -row['time'])[:30],
-                       news_updated=news_updated, trends=cases[:12],
-                       trends_updated=cases_updated, pins=pins, keywords=words, regional_query=LOCALES[market][2],
+        return jsonify(news=recent[:16], news_all=list(unique_stories(sorted(news, key=lambda row: -row['time'])))[:30],
+                       news_updated=news_updated, news_retrying=news_attempted > (news_updated or 0),
+                       trends=cases[:12], trends_updated=cases_updated,
+                       trends_retrying=cases_attempted > (cases_updated or 0),
+                       pins=pins, keywords=words, regional_query=LOCALES[market][2],
                        pin_source=cfg['source'], phone_upcoming=upcoming, phone_history=past,
                        phone_news=sorted(announcements, key=lambda row: -row['time'])[:8])
