@@ -393,6 +393,11 @@ class Library:
                 sleep(remaining)
             self.scan()
 
+    def _wait_for_search(self):
+        # Release the disk to interactive searches between scan batches.
+        while self.search_active.is_set():
+            sleep(.05)
+
     def scan(self, *, manual=False, queue=False):
         with self.lock:
             if self.progress['running']:
@@ -513,7 +518,11 @@ class Library:
                 self.progress.update(phase='discover', discovered=0, to_process=None, processed=0)
             entries = self._scan_files(root, on_walk_error)
             discovered = 0
-            while batch := list(islice(entries, 2048)):
+            while True:
+                self._wait_for_search()
+                batch = list(islice(entries, 2048))
+                if not batch:
+                    break
                 with db:
                     db.executemany('INSERT OR IGNORE INTO scan_seen VALUES (?,?,?,?,?)',
                                    ((path, suffix, *stamp) for path, suffix, stamp in batch))
@@ -524,6 +533,7 @@ class Library:
                 self.progress['phase'] = 'compare'
             # Keep comparison I/O in a path-ordered temporary table. Reading
             # the compact catalog once avoids random lookups for every source entry.
+            self._wait_for_search()
             with db:
                 db.execute("""INSERT INTO scan_previous SELECT path,mtime,ctime,size,error,added_at,id
                               FROM asset_catalog NOT INDEXED""")
@@ -613,6 +623,7 @@ class Library:
                 self.progress.update(phase='index', to_process=work_total)
             for path, suffix, mtime, ctime, size, old_added, old_mtime, identity, metadata_only in db.execute(
                     'SELECT * FROM scan_work'):
+                self._wait_for_search()
                 stamp = (mtime, ctime, size)
                 if not metadata_only:
                     added_at = (old_added or old_mtime) if identity else scanned_at
@@ -902,12 +913,14 @@ class Library:
             regions = None
         allowed = ({a[1] for block in index.blocks.values() for a in block.assets if include(a)}
                    if include and regions is not None else None)
-        refined = self._verify_regions(analysis, ranked, regions, limit, allowed)
+        local_timing = {}
+        refined = self._verify_regions(analysis, ranked, regions, limit, allowed, local_timing)
         result = payload(refined)
-        result['timing_ms'] = dict(shortlist=shortlist_ms, local=round((monotonic() - started) * 1000) - shortlist_ms)
+        result['timing_ms'] = dict(shortlist=shortlist_ms,
+                                   local=round((monotonic() - started) * 1000) - shortlist_ms, **local_timing)
         return result
 
-    def _verify_regions(self, query, ranked, regions, limit, allowed=None):
+    def _verify_regions(self, query, ranked, regions, limit, allowed=None, timing=None):
         results = {asset[1]: (asset, score, 'whole') for asset, score in ranked if score >= ORIGINAL_MIN_SCORE}
         if ranked and ranked[0][1] == 100:
             return list(results.values())[:limit]
@@ -916,13 +929,17 @@ class Library:
             return list(results.values())[:limit]
         candidates = {asset[1] for asset, score in ranked[:12] if score >= 80}
         if regions is not None:
+            started = monotonic()
             local_budget = 24 if len(regions.rows) >= 4096 else 12
             candidates.update(regions.candidates(sketch, limit=local_budget, allowed=allowed))
+            if timing is not None:
+                timing['regions'] = round((monotonic() - started) * 1000)
         verifier = Verifier(packed)
         with self.region_features_lock:
             rows = [(key, self.region_features[key]) for key in candidates if key in self.region_features]
             missing = candidates.difference(self.region_features)
         if missing:
+            started = monotonic()
             marks = ','.join('?' for _ in missing)
             with closing(self.connect()) as db:
                 fresh = list(db.execute(f'SELECT id,data FROM regions WHERE id IN ({marks}) ORDER BY rowid', tuple(missing)))
@@ -932,6 +949,8 @@ class Library:
                 while len(self.region_features) > 256:
                     self.region_features.popitem(last=False)
             rows.extend(fresh)
+            if timing is not None:
+                timing['region_reads'] = round((monotonic() - started) * 1000)
         verified = {}
         for identity, features in rows:
             score = verifier.score(features) if features else 0
