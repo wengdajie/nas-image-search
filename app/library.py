@@ -9,7 +9,7 @@ import os
 import sqlite3
 import stat
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from contextlib import ExitStack, closing, contextmanager
 from datetime import datetime, timezone
 from itertools import islice
@@ -98,6 +98,22 @@ CREATE INDEX IF NOT EXISTS gallery_missing_features ON asset_catalog(id) WHERE e
 CREATE TABLE IF NOT EXISTS asset_counts (
     id INTEGER PRIMARY KEY CHECK(id=1), indexed INTEGER NOT NULL, failed INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS gallery_format_counts (
+    format TEXT PRIMARY KEY, total INTEGER NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS format_count_insert AFTER INSERT ON asset_catalog WHEN NEW.error IS NULL BEGIN
+    INSERT INTO gallery_format_counts VALUES (NEW.format,1)
+    ON CONFLICT(format) DO UPDATE SET total=total+1;
+END;
+CREATE TRIGGER IF NOT EXISTS format_count_delete AFTER DELETE ON asset_catalog WHEN OLD.error IS NULL BEGIN
+    UPDATE gallery_format_counts SET total=total-1 WHERE format=OLD.format;
+END;
+CREATE TRIGGER IF NOT EXISTS format_count_update AFTER UPDATE OF format,error ON asset_catalog
+WHEN NEW.format!=OLD.format OR (NEW.error IS NULL)!=(OLD.error IS NULL) BEGIN
+    UPDATE gallery_format_counts SET total=total-1 WHERE format=OLD.format AND OLD.error IS NULL;
+    INSERT INTO gallery_format_counts SELECT NEW.format,1 WHERE NEW.error IS NULL
+    ON CONFLICT(format) DO UPDATE SET total=total+1;
+END;
 CREATE TRIGGER IF NOT EXISTS assets_catalog_insert AFTER INSERT ON assets BEGIN
     -- A previous application build may use REPLACE without recursive triggers.
     UPDATE asset_counts SET
@@ -292,6 +308,26 @@ class Library:
         counts = db.execute('SELECT indexed, failed FROM asset_counts WHERE id=1').fetchone()
         with self.lock:
             self.progress.update(indexed=counts['indexed'], failed=counts['failed'], **progress)
+
+    @staticmethod
+    def _format_counts(db):
+        counts = dict(db.execute('SELECT format,total FROM gallery_format_counts'))
+        indexed = db.execute('SELECT indexed FROM asset_counts WHERE id=1').fetchone()[0]
+        return counts if sum(counts.values()) == indexed else None
+
+    def _seed_format_counts(self, index):
+        # Upgrade existing volumes from the already loaded search metadata.
+        # Never publish counts from an incomplete or stale snapshot.
+        with closing(self.connect()) as db, db:
+            if self._format_counts(db) is not None:
+                return
+            counts = Counter(fmt for block in index.blocks.values() for fmt in block.assets.formats)
+            db.execute('BEGIN IMMEDIATE')
+            if (index.versions != dict(db.execute('SELECT block,version FROM search_blocks'))
+                    or sum(counts.values()) != db.execute('SELECT indexed FROM asset_counts WHERE id=1').fetchone()[0]):
+                return
+            db.execute('DELETE FROM gallery_format_counts')
+            db.executemany('INSERT INTO gallery_format_counts VALUES (?,?)', counts.items())
 
     def connect(self):
         db = sqlite3.connect(self.db_path, timeout=15)
@@ -872,8 +908,13 @@ class Library:
                 where = 'a.error IS NULL AND a.rowid IN (SELECT id FROM filename_hits)'
                 parameters = []
             else:
-                total = (db.execute(f'SELECT COUNT(*) FROM {source} WHERE {where}', parameters).fetchone()[0]
-                         if parameters else db.execute('SELECT indexed FROM asset_counts WHERE id=1').fetchone()[0])
+                counts = self._format_counts(db) if formats and len(conditions) == 2 else None
+                if counts is not None:
+                    total = sum(counts.get(fmt, 0) for fmt in set(formats))
+                elif parameters:
+                    total = db.execute(f'SELECT COUNT(*) FROM {source} WHERE {where}', parameters).fetchone()[0]
+                else:
+                    total = db.execute('SELECT indexed FROM asset_counts WHERE id=1').fetchone()[0]
                 if formats and self.format_index_ready and category is None and folder == '.' and order != 'name':
                     # One contiguous range for JPG/JPEG or TIF/TIFF. Keep the
                     # narrow format index for counts and exact suffix filters.
@@ -922,6 +963,11 @@ class Library:
                     self.cached_revision = revision
                     self.recent_search = {p:r for p,r in self.recent_search.items() if r['revision'] > revision}
                 self.search_cached_at = monotonic()
+                try:
+                    self._seed_format_counts(updated)
+                except sqlite3.OperationalError:
+                    # A busy writer must not interrupt a scan or prevent search.
+                    LOG.warning('Using direct gallery counts until the next index refresh', exc_info=True)
             if need_regions and self.region_cached_revision != self.cached_revision:
                 with closing(self.connect()) as db:
                     regions = db.execute('SELECT rowid,id,sketch FROM regions WHERE length(sketch)=512')

@@ -575,6 +575,22 @@ with TemporaryDirectory() as temp:
         assert list(map(tuple, recovered)) == actual
     assert art_library.gallery(1, 1, formats=('PNG', 'JPG'))['total'] == 2
     assert art_library.gallery(2, 1, formats=('PNG',), order='oldest')['items']
+    with closing(art_library.connect()) as db, db:
+        assert art_library._format_counts(db) == {'PNG': 2}
+        db.execute('DELETE FROM gallery_format_counts')
+    assert art_library.gallery(1, formats=('PNG',))['total'] == 2
+    art_library._seed_format_counts(index)
+    with closing(art_library.connect()) as db:
+        assert art_library._format_counts(db) == {'PNG': 2}
+        db.execute("UPDATE assets SET error='bad' WHERE path='true-artwork.png'")
+        assert art_library._format_counts(db)['PNG'] == 1
+        db.execute("UPDATE assets SET error=NULL, format='JPEG' WHERE path='true-artwork.png'")
+        assert art_library._format_counts(db) == {'PNG': 1, 'JPEG': 1}
+        db.execute("INSERT OR REPLACE INTO assets SELECT * FROM assets WHERE format='JPEG'")
+        assert art_library._format_counts(db) == {'PNG': 1, 'JPEG': 1}
+        db.execute("DELETE FROM assets WHERE format='JPEG'")
+        assert art_library._format_counts(db) == {'PNG': 1, 'JPEG': 0}
+        db.rollback()
     with patch.object(index, 'search', return_value=[(asset, 70.8)]):
         result = art_library.search(scene, analysis=scene, interactive=True)
         assert [item['name'] for item in result['items']] == ['true-artwork.png'], result
