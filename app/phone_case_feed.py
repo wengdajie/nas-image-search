@@ -86,16 +86,33 @@ def case_news(market):
             if CASE_SIGNAL.search(row['title'])][:15]
 
 
+SHOP_SIGNAL = re.compile(r'tik\s*tok[\s-]*shop|ティックトックショップ', re.I)
+COUPON = re.compile(r'promo code|coupon code|código promocional|cupom de desconto|gutscheincode|code promo', re.I)
+
+
+def shop_news(market):
+    locale, edition, _ = LOCALES[market]
+    params = urlencode(dict(q='"TikTok Shop" when:7d', hl=locale, gl=market, ceid=f'{market}:{edition}'))
+    rows = rss('https://news.google.com/rss/search?' + params, 'Google News')
+    now = time()
+    return sorted((r for r in rows if SHOP_SIGNAL.search(r['title']) and not COUPON.search(r['title'])
+                   and now-7*86400 <= r['time'] <= now),
+                  key=lambda r: -r['time'])[:12]
+
+
 def main():
-    markets = {}
+    markets, shop = {}, {}
     with ThreadPoolExecutor(max_workers=4) as pool:
-        jobs = {market:pool.submit(case_news, market) for market in LOCALES}
-        for market, job in jobs.items():
+        jobs = [(target, market, pool.submit(fn, market))
+                for target, fn in [(markets, case_news), (shop, shop_news)] for market in LOCALES]
+        for target, market, job in jobs:
             try:
-                markets[market] = job.result()
+                rows = job.result()
+                if rows:
+                    target[market] = rows
             except FEED_ERRORS:
                 continue
-    print(json.dumps(dict(updated=int(time()), markets=markets), ensure_ascii=False))
+    print(json.dumps(dict(updated=int(time()), markets=markets, shop=shop), ensure_ascii=False))
 
 
 if __name__ == '__main__':

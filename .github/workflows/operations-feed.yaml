@@ -1,4 +1,4 @@
-name: Refresh phone case news
+name: Refresh TikTok Shop and phone case news
 
 on:
   schedule:
@@ -42,8 +42,8 @@ jobs:
               for market, rows in seed['markets'].items():
                   if rows and not packet['markets'].get(market):
                       packet['markets'][market] = rows
-          if not any(packet['markets'].values()):
-              print('::warning::No phone case news received; previous snapshot retained')
+          if not packet['markets'] and not packet['shop']:
+              print('::warning::No news received; previous snapshot retained')
               raise SystemExit(0)
           base = os.environ['GITHUB_API_URL'] + '/repos/' + os.environ['GITHUB_REPOSITORY']
           headers = {'Authorization':'Bearer ' + os.environ['GH_API_TOKEN'],
@@ -73,7 +73,11 @@ jobs:
               previous = json.loads(base64.b64decode(old['content']))
               if 0 <= packet['updated'] - int(previous['updated']) <= 7*86400:
                   packet['markets'] = dict(previous['markets'], **packet['markets'])
+                  for market, rows in previous.get('shop', {}).items():
+                      if market not in packet['shop']:
+                          packet['shop'][market] = [r for r in rows if 0 <= packet['updated']-r['time'] <= 7*86400]
           payload['content'] = base64.b64encode(json.dumps(packet,ensure_ascii=False).encode()).decode()
           api(path, 'PUT', payload)
           print(f'Published {sum(map(len,packet["markets"].values()))} phone case news items')
+          print(f'Published {sum(map(len,packet["shop"].values()))} TikTok Shop items')
           PY

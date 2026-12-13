@@ -175,10 +175,18 @@ def bind_events(app, library):
             cached = db.execute('SELECT payload,updated FROM event_calendar_full WHERE market=? AND year IN (?,?)',
                                 (market, *years)).fetchall()
         planned = [event for year in years for event in planning_events(market, year)]
-        events = {(event['date'], event['local'].casefold().replace('’', "'")): event for event in planned}
+        def identity(event, name):
+            text = event[name].casefold().replace('’', "'").strip()
+            aliases = {'christmas day': 'christmas', "new year's day": 'new year', 'new years day': 'new year'}
+            return event['date'], aliases.get(text, text)
+        events = {identity(event, 'local'): event for event in planned}
         for row in cached:
             for event in json.loads(row['payload']):
-                events.setdefault((event['date'], event['name'].casefold().replace('’', "'")), event)
+                key = identity(event, 'name')
+                if key in events and events[key].get('themes'):
+                    events[key]['holiday'] = event['kind']
+                else:
+                    events.setdefault(key, event)
         upcoming = []
         for event in sorted(events.values(), key=lambda event: event['date']):
             days = (date.fromisoformat(event['date']) - today).days

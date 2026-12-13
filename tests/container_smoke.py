@@ -387,7 +387,8 @@ with TemporaryDirectory() as temp:
         assert client.delete('/api/admin/users/admin', headers=admin_headers).status_code == 404
         with patch('app.events.local_day', return_value=date(2026, 6, 19)):
             with patch('app.events.fetch_holidays', return_value=[
-                    dict(date='2026-06-20', name='测试公共假日', local='', themes='', kind='公共假日')]):
+                    dict(date='2026-06-20', name='测试公共假日', local='', themes='', kind='公共假日'),
+                    dict(date='2026-12-25', name='Christmas Day', local='', themes='', kind='公共假日')]):
                 reconfigured.extensions['events_refresh']()
             br = client.get('/api/events?market=BR').json
             us = client.get('/api/events?market=US').json
@@ -398,6 +399,7 @@ with TemporaryDirectory() as temp:
             annual = client.get('/api/events?market=MX&year=2026').json
             assert any(item['days'] < 0 and item.get('emoji') for item in annual['items'])
             assert any('HOT SALE' in item['name'] for item in annual['items'])
+            assert [i['holiday'] for i in annual['items'] if i['date'] == '2026-12-25'] == ['公共假日']
             assert client.get('/api/events?market=MX&year=2030').status_code == 400
         assert client.get('/api/events?market=XX').status_code == 400
         now = int(time())
@@ -407,11 +409,19 @@ with TemporaryDirectory() as temp:
         duplicate = dict(story, time=now-65, url=story['url'] + '?utm_source=radar', sites=['us', 'global'])
         trend = dict(time=now-90, title='手机壁纸 phone case benchmark',
                      url='https://example.com/cases', source='Test')
-        with patch('app.operations.crossborder', return_value=[story, duplicate, expired]), \
+        shop = dict(time=now-30, title='TikTok Shop México', source='Example', url='https://news.google.com/rss/articles/a')
+        with patch('app.operations.shop_news', return_value=[]), \
+             patch('app.operations.crossborder', return_value=[story, duplicate, expired]), \
              patch('app.operations.case_news', return_value=[trend]), patch('app.operations.rss', return_value=[]), \
-             patch('app.operations.mirror_cases', return_value={}):
+             patch('app.operations.mirror_cases', return_value={'shop:MX': [
+                 shop, shop, dict(shop, url='https://invalid.example/'), dict(shop, time=now+120),
+                 dict(shop, time=now-8*86400), dict(shop, time=now-90000, title='TikTok Shop LIVE', url=shop['url']+'b')]}):
             reconfigured.extensions['operations_refresh']()
+        mx = client.get('/api/operations?market=MX').json
+        assert [r['fresh'] for r in mx['shop']] == [True, False] and mx['shop_updated']
+        assert mx['shop_guide']['url'].startswith('https://newsroom.tiktok.com/')
         overview = client.get('/api/operations?market=US').json
+        assert overview['shop'] == []
         assert overview['news'] == overview['news_all'] == [story] and overview['trends'] == [trend]
         assert overview['news_updated'] and not overview['news_retrying']
         assert overview['market'] == 'US' and overview['latest_news'] == story['time']
