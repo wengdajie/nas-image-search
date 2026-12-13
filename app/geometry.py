@@ -13,8 +13,6 @@ _workers = local()
 _BANDS = np.random.default_rng(4832).choice(256, size=22, replace=False).reshape(2, 11)
 _POWERS = 1 << np.arange(11, dtype=np.uint16)
 _SKETCH_WORDS = 64
-_SKETCH_BITS = _SKETCH_WORDS * 64
-_REGION_PAGE = 32768
 
 
 def describe(image):
@@ -42,57 +40,44 @@ def _unpack(packed):
 
 
 class RegionIndex:
-    record = np.dtype([('id', 'u1', 32), ('density', '<f4')])
+    # Sketch pages live in the OS file cache and can be reclaimed under pressure.
+    record = np.dtype([('id', 'u1', 32), ('matrix', '<u8', _SKETCH_WORDS), ('density', '<f4')])
 
     def __init__(self, rows, directory):
         self.file = TemporaryFile(dir=directory)
-        self.sketches = TemporaryFile(dir=directory)
         rows = iter(rows)
         count = 0
-        frequency = np.zeros(_SKETCH_BITS, dtype=np.uint32)
-        while batch := list(islice(rows, _REGION_PAGE)):
+        frequency = np.zeros(_SKETCH_WORDS * 64, dtype=np.uint32)
+        while batch := list(islice(rows, 1024)):
             page = np.empty(len(batch), dtype=self.record)
-            sketches = np.empty((len(batch), _SKETCH_BITS // 8), dtype=np.uint8)
             for i, (identity, sketch) in enumerate(batch):
                 page['id'][i] = np.frombuffer(bytes.fromhex(identity), dtype='u1')
-                sketches[i] = np.frombuffer(sketch, dtype='u1')
-            page['density'] = np.sqrt(np.bitwise_count(sketches).sum(axis=1, dtype=np.uint16))
-            frequency += np.unpackbits(sketches[::32], axis=1).sum(axis=0, dtype=np.uint32)
-            # Each column is the membership bitset for one ORB sketch bin.
-            # A query reads only the bins it contains, even on a cold cache.
-            for column in range(0, sketches.shape[1], 8):
-                values = np.unpackbits(sketches[:, column:column + 8], axis=1)
-                self.sketches.write(np.packbits(np.ascontiguousarray(values.T), axis=1))
+                page['matrix'][i] = np.frombuffer(sketch, dtype='<u8')
+            page['density'] = np.sqrt(np.bitwise_count(page['matrix']).sum(axis=1, dtype=np.uint16))
+            sample = np.ascontiguousarray(page['matrix'][::32])
+            frequency += np.unpackbits(sample.view('u1'), axis=1).sum(axis=0, dtype=np.uint32)
             self.file.write(page.tobytes())
             count += len(batch)
         self.file.flush()
-        self.sketches.flush()
         self.rows = np.memmap(self.file, dtype=self.record, mode='r', shape=(count,)) if count else ()
-        self.postings = (np.memmap(self.sketches, dtype='u1', mode='r',
-                                   shape=(self.sketches.tell(),)) if count else ())
         self.frequency = frequency
 
     def candidates(self, sketch, limit=50, allowed=None):
         if not sketch:
             return []
-        bits = np.flatnonzero(np.unpackbits(np.frombuffer(sketch, dtype='u1')))
-        if not bits.size:
+        query = np.frombuffer(sketch, dtype='<u8')
+        bits = np.unpackbits(np.frombuffer(sketch, dtype='u1')).astype(bool)
+        if not bits.any():
             return []
-        popularity = self.frequency[bits]
-        rare = popularity <= np.median(popularity)
-        selected = np.concatenate((bits[rare], bits[~rare]))
-        rare_count = np.count_nonzero(rare)
+        infrequent = self.frequency <= np.median(self.frequency[bits])
+        selective = np.packbits(bits & infrequent).view('<u8')
         best = []
-        for offset in range(0, len(self.rows), _REGION_PAGE):
-            page = self.rows[offset:offset + _REGION_PAGE]
-            stride = (len(page) + 7) // 8
-            pos = offset // 8 * _SKETCH_BITS
-            memberships = self.postings[pos:pos + stride * _SKETCH_BITS].reshape(_SKETCH_BITS, stride)
-            votes = np.unpackbits(memberships[selected], axis=1, count=len(page))
-            hits = votes.sum(axis=0, dtype=np.uint16)
-            rare_hits = votes[:rare_count].sum(axis=0, dtype=np.uint16)
-            del votes
-            scores = (hits + 1.5 * rare_hits) / np.maximum(page['density'], 1)
+        for offset in range(0, len(self.rows), 2048):
+            page = self.rows[offset:offset + 2048]
+            shared = page['matrix'] & query
+            hits = np.bitwise_count(shared).sum(axis=1, dtype=np.uint16)
+            rare = np.bitwise_count(shared & selective).sum(axis=1, dtype=np.uint16)
+            scores = (hits + 1.5 * rare) / np.maximum(page['density'], 1)
             eligible = (np.flatnonzero([key.tobytes().hex() in allowed for key in page['id']])
                         if allowed is not None else np.arange(len(page)))
             n = min(limit, len(eligible))

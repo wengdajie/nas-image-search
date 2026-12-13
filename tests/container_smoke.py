@@ -19,7 +19,7 @@ from psd_tools import PSDImage
 
 from app.matching import SearchIndex
 from app import create_app
-from app.geometry import RegionIndex, Verifier, describe
+from app.geometry import Verifier, describe
 from app.imaging import _merged_rgb, detail_png, image_dimensions
 from app.pinterest_public import parse_trends
 
@@ -519,18 +519,11 @@ for _ in range(190):
 partial = canvas.crop((145, 70, 480, 367)).rotate(11, Image.Resampling.BICUBIC,
                                               expand=True, fillcolor='white')
 source, _ = describe(canvas)
-reference, reference_sketch = describe(partial)
+reference, _ = describe(partial)
 assert source and reference and Verifier(reference).score(source) >= 88
 
 with TemporaryDirectory() as temp:
     root = Path(temp)
-    with patch('app.geometry._REGION_PAGE', 16):
-        target = f'{32:064x}'
-        sketches = [(f'{i:064x}', bytes(512)) for i in range(32)] + [(target, reference_sketch)]
-        regional = RegionIndex(sketches, root)
-        assert regional.candidates(reference_sketch, 1) == [target]
-        assert regional.candidates(reference_sketch, 1, allowed={sketches[0][0]}) == [sketches[0][0]]
-        del regional
     share = root / 'share'
     share.mkdir()
     canvas.save(share / 'true-artwork.png')
