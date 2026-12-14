@@ -12,7 +12,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from collections import Counter, OrderedDict
 from contextlib import ExitStack, closing, contextmanager
 from datetime import datetime, timezone
-from itertools import islice
+from itertools import chain, islice
 from pathlib import Path, PureWindowsPath
 from threading import Event, Lock, Thread
 from time import monotonic, sleep, time_ns
@@ -30,7 +30,7 @@ BATCH = 64
 ORIGINAL_MIN_SCORE = 94.5
 LOCAL_MIN_SCORE = 85.0
 SCAN_WORKERS = max(1, min(2, int(os.environ.get('GALLERY_SCAN_WORKERS', '1'))))
-SEARCH_REFRESH_SECONDS = 30
+SEARCH_REFRESH_SECONDS = 120  # Searches also include unmerged records from recent_search.
 
 SCHEMA = '''
 CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -234,6 +234,7 @@ class Library:
         self.folder_label = (mount_name or '共享根目录') if self.folder == '.' else self.folder
         self.interval = interval
         self.lock = Lock()
+        self.uploads = OrderedDict()
         from .scan_worker import ScanDecoder
         self.decoder = ScanDecoder() if Path('/proc/self/statm').is_file() else None
         self.search_lock = Lock()
@@ -254,6 +255,7 @@ class Library:
         self.region_complete = False
         self.region_backfill_done = False
         self.scan_pending = False
+        self.upload_only = False
         self.scan_completed_at = 0.0
         self.scan_issues = []
         self.progress = dict(running=False, status='idle', checked=0, updated=0,
@@ -451,37 +453,49 @@ class Library:
         while self.search_active.is_set():
             sleep(.05)
 
+    def note_upload(self, folder, name):
+        path = (Path(folder) / name).as_posix()
+        with self.lock:
+            self.uploads[path] = time_ns()
+            if len(self.uploads) > 2048:
+                self.uploads.popitem(last=False)
+                self.scan_pending = True
+            if not self.progress['running']:
+                self._launch_scan(False, upload_only=True)
+
     def scan(self, *, manual=False, queue=False):
         with self.lock:
             if self.progress['running']:
-                if queue:
+                if queue or self.upload_only:
                     self.scan_pending = True
                 return False
             self._launch_scan(manual)
         return True
 
-    def _launch_scan(self, manual):
+    def _launch_scan(self, manual, *, upload_only=False):
+        self.upload_only = upload_only
         self.scan_issues.clear()
         self.progress.update(running=True, status='scanning', phase='prepare', checked=0, updated=0,
                              discovered=0, to_process=None, processed=0,
                              pending=0, rate=None, started_at=datetime.now(timezone.utc).isoformat(),
                              removed=0, finished_at=None, message='', scan_failures=0)
-        Thread(target=self._run_scan, args=(manual,), daemon=True, name='library-scan').start()
+        Thread(target=self._run_scan, args=(manual, upload_only), daemon=True, name='library-scan').start()
 
-    def _run_scan(self, manual):
+    def _run_scan(self, manual, upload_only=False):
         if self.search_background and hasattr(os, 'nice'):
             try:
                 os.nice(3)
             except OSError:
                 pass
         try:
-            issue, removed = self._index(self.folder, manual)
+            issue, removed = self._index(self.folder, manual, upload_only=upload_only)
             with self.lock:
                 self.progress['phase'] = 'finalize'
-            if self.sync_thumbnails:
+            if self.sync_thumbnails and not upload_only:
                 self._sync_thumbnail_files()
                 self.sync_thumbnails = False
-            self._upgrade_search_features()
+            if not upload_only:
+                self._upgrade_search_features()
             if not self.search_background:
                 self._current_search_index()
             state = dict(status='partial' if issue else 'complete', message=issue, removed=removed)
@@ -495,13 +509,17 @@ class Library:
             LOG.exception('Library scan failed for %r', self.folder)
             state = dict(status='failed', message='扫描失败，请检查共享目录的挂载和读取权限')
         with self.lock:
-            self.scan_completed_at = monotonic()
+            if not upload_only:
+                self.scan_completed_at = monotonic()
+            self.upload_only = False
             self.progress.update(state, phase='idle', pending=0, running=False,
                                  finished_at=datetime.now(timezone.utc).isoformat())
             self.search_refresh.set()
             if self.scan_pending:
                 self.scan_pending = False
                 self._launch_scan(False)
+            elif self.uploads and state['status'] != 'failed':
+                self._launch_scan(False, upload_only=True)
 
     def _scan_issue(self, error, path):
         if isinstance(error, PermissionError):
@@ -580,10 +598,9 @@ class Library:
                     raise
                 sleep(.25 * 2**attempt)
 
-    def _index(self, folder, manual):
+    def _index(self, folder, manual, *, upload_only=False):
         root = self._folder_path(folder)
         incomplete = False
-        scanned_at = time_ns()
 
         def on_walk_error(error, path):
             nonlocal incomplete
@@ -595,6 +612,7 @@ class Library:
             decoder = self.decoder
             pool = stack.enter_context(ThreadPoolExecutor(max_workers=SCAN_WORKERS, thread_name_prefix='scan-image'))
             db.execute('PRAGMA temp_store=FILE')
+            db.execute('PRAGMA temp.cache_size=-12288')
             db.execute("""CREATE TEMP TABLE scan_seen(
                           path TEXT PRIMARY KEY,suffix TEXT,mtime INTEGER,ctime INTEGER,size INTEGER) WITHOUT ROWID""")
             db.execute("""CREATE TEMP TABLE scan_previous(
@@ -602,7 +620,7 @@ class Library:
                           added_at INTEGER,id TEXT) WITHOUT ROWID""")
             with self.lock:
                 self.progress.update(phase='discover', discovered=0, to_process=None, processed=0)
-            entries = self._scan_files(root, on_walk_error)
+            entries = iter(()) if upload_only else self._scan_files(root, on_walk_error)
             discovered = 0
             while True:
                 self._wait_for_search()
@@ -621,8 +639,9 @@ class Library:
             # the compact catalog once avoids random lookups for every source entry.
             self._wait_for_search()
             with db:
-                db.execute("""INSERT INTO scan_previous SELECT path,mtime,ctime,size,error,added_at,id
-                              FROM asset_catalog NOT INDEXED""")
+                if not upload_only:
+                    db.execute("""INSERT INTO scan_previous SELECT path,mtime,ctime,size,error,added_at,id
+                                  FROM asset_catalog NOT INDEXED""")
                 db.execute("""CREATE TEMP TABLE scan_work AS
                     SELECT s.path,s.suffix,s.mtime,s.ctime,s.size,p.added_at,p.mtime AS old_mtime,p.id,
                            p.id IS NOT NULL AND p.added_at IS NULL AND p.mtime=s.mtime AND p.ctime=s.ctime
@@ -635,6 +654,10 @@ class Library:
                 db.execute('DROP TABLE scan_previous')
             work_total = db.execute('SELECT count(*) FROM scan_work').fetchone()[0]
             writer = stack.enter_context(closing(self.connect()))
+            # Retain frequently modified B-tree pages across batches without
+            # enlarging the per-request caches used by the web server.
+            writer.execute('PRAGMA cache_size=-12288')
+            writer.execute('PRAGMA wal_autocheckpoint=4096')
 
             replaced = {}
             jobs = {}
@@ -703,17 +726,49 @@ class Library:
                     updated += 1
 
             with self.lock:
+                if upload_only:
+                    work_total = len(self.uploads)
                 self.progress.update(phase='index', to_process=work_total)
-            for path, suffix, mtime, ctime, size, old_added, old_mtime, identity, metadata_only in self._scan_work(db):
+
+            def work():
+                # Newly uploaded files can arrive after discovery. Give them
+                # priority and protect them from the final stale-file sweep.
+                for row in chain(self._scan_work(db), (None,)):
+                    while True:
+                        with self.lock:
+                            if not self.uploads:
+                                break
+                            path, uploaded = self.uploads.popitem(last=False)
+                        try:
+                            with self._open_file(str(Path(folder) / path)) as stream:
+                                stamp = _stamp(os.fstat(stream.fileno()))
+                        except OSError as exc:
+                            on_walk_error(exc, path)
+                            continue
+                        with db:
+                            db.execute('INSERT OR REPLACE INTO scan_seen VALUES (?,?,?,?,?)',
+                                       (path, Path(path).suffix.lower(), *stamp))
+                        yield (path, Path(path).suffix.lower(), *stamp, None, None, None, False), uploaded
+                    if row is not None:
+                        yield row, None
+
+            priority = set()
+            for row, uploaded in work():
+                path, suffix, mtime, ctime, size, old_added, old_mtime, identity, metadata_only = row
+                if path in priority:
+                    continue
+                if uploaded is not None:
+                    priority.add(path)
                 self._wait_for_search()
                 stamp = (mtime, ctime, size)
                 if not metadata_only:
-                    added_at = (old_added or old_mtime) if identity else scanned_at
+                    # Long imports can cross several midnights.
+                    added_at = (old_added or old_mtime) if identity else uploaded or time_ns()
                     if identity and self.thumbnails:
                         replaced[path] = identity
                     job = pool.submit(self._convert, folder, path, suffix[1:].upper(), stamp, added_at, decoder)
                     jobs[job] = path
-                    if len(jobs) >= SCAN_WORKERS * 2:
+                    if len(jobs) >= SCAN_WORKERS * 6:
                         consume_completed()
                 else:
                     dimensions = None, None
@@ -725,7 +780,7 @@ class Library:
                     else:
                         details.append((*dimensions, old_mtime, identity))
                 processed += 1
-                if len(changes) >= 32 or (details and len(details) >= BATCH) or monotonic() - last_write >= 2:
+                if len(changes) >= BATCH or len(details) >= BATCH or monotonic() - last_write >= 10:
                     flush()
                 elif processed - flushed_at >= 1024:
                     with self.lock:
@@ -733,7 +788,7 @@ class Library:
                     flushed_at = processed
             while jobs:
                 consume_completed()
-                if len(changes) >= 32 or monotonic() - last_write >= 2:
+                if len(changes) >= BATCH or monotonic() - last_write >= 10:
                     flush()
             flush()
 
@@ -742,6 +797,9 @@ class Library:
                 if first['path'] == '.' and not checked:
                     return first['error'], 0
                 return '部分目录或文件读取失败，暂时保留此前的索引记录', 0
+            # Only a complete directory walk can establish that a file was deleted.
+            if upload_only:
+                return '', 0
             removed = 0
             with db:
                 db.execute("""CREATE TEMP TABLE removed_files AS SELECT path,id FROM asset_catalog a

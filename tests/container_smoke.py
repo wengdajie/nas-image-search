@@ -1,6 +1,7 @@
 """Exercise the API and Linux filesystem path inside the production image."""
 
 import random
+import struct
 from datetime import date
 from io import BytesIO
 from contextlib import closing
@@ -37,6 +38,12 @@ with TemporaryDirectory() as temp:
     preview, ratio = _merged_rgb(BytesIO(encoded), len(encoded))
     assert preview.tobytes() == image.tobytes() and ratio == 0.5
     assert _merged_rgb(BytesIO(encoded), 28) is None
+    # 2x2 Photoshop composite, four PackBits planes with white-matted transparency.
+    planes = b''.join(bytes([1, c, c]) * 2 for c in [200, 180, 140, 128])
+    rgba = (b'8BPS' + struct.pack('>H6xHIIHH', 1, 4, 2, 2, 8, 3)
+            + struct.pack('>IIIIhH', 0, 0, 6, 2, -1, 1) + struct.pack('>8H', *([3] * 8)) + planes)
+    assert _merged_rgb(BytesIO(rgba), len(rgba)) is None
+    assert _merged_rgb(BytesIO(rgba), len(rgba), white_canvas=True)[0].getpixel((0, 0)) == (200, 180, 140)
     layered_tiff = BytesIO()
     tags = TiffImagePlugin.ImageFileDirectory_v2()
     tags[37724] = b'x' * (2 * 1024**2)
@@ -485,6 +492,23 @@ with TemporaryDirectory() as temp:
         assert completed == dict(offset=len(content), complete=True)
         assert client.post('/api/files/uploads', json=upload, headers=headers).get_json() == completed
         assert (share / 'exports' / 'resume.png').read_bytes() == content
+
+        def wait_idle():
+            deadline = monotonic() + 12
+            while uploads_library.progress['running'] and monotonic() < deadline:
+                sleep(.05)
+            assert not uploads_library.progress['running']
+
+        uploads_library = reconfigured.extensions['library']
+        wait_idle()
+        with patch.object(uploads_library, '_scan_files', side_effect=AssertionError('unexpected full scan')):
+            assert client.post('/api/files/upload', headers=headers, data={
+                'folder': 'exports', 'image': (BytesIO(content), 'new.png')}).status_code == 201
+            wait_idle()
+        with closing(uploads_library.connect()) as db:
+            indexed = dict(db.execute("SELECT path, added_at FROM assets WHERE path LIKE 'exports/%' AND error IS NULL"))
+            assert set(indexed) == {'exports/' + name + '.png' for name in ('first','second','resume','new')}
+            assert indexed['exports/new.png'] > indexed['exports/first.png']
 
         started = client.post('/api/files/exports', headers=headers,
                               json={'paths': ['exports/resume.png', 'missing.png'], 'format': 'png'})

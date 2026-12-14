@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 import pypdfium2 as pdfium
-from PIL import Image, ImageCms, ImageOps
+from PIL import Image, ImageChops, ImageCms, ImageOps
 
 from .tiff import Directory, primary_canvas
 from psd_tools import PSDImage, ParseLimits
@@ -78,10 +78,10 @@ def _psd_thumbnail(stream):
     return None
 
 
-def _merged_rgb(stream, file_size):
+def _merged_rgb(stream, file_size, *, white_canvas=False):
     # Opaque 8-bit RGB needs no layer metadata to decode the saved merged image.
     header = FileHeader.read(stream)
-    if (header.color_mode != ColorMode.RGB or header.channels != 3 or header.depth != 8
+    if (header.color_mode != ColorMode.RGB or header.channels not in ((3, 4) if white_canvas else (3,)) or header.depth != 8
             or header.width * header.height > MAX_RASTER_PIXELS):
         return None
     limit = ParseLimits(max_read_bytes=MAX_PSD_BYTES, max_total_bytes=MAX_PSD_BYTES)
@@ -95,15 +95,51 @@ def _merged_rgb(stream, file_size):
         length = int.from_bytes(stream.read(field_size), 'big')
         if stream.tell() + length + 2 > file_size:
             return None
-        stream.seek(length, io.SEEK_CUR)
+        end = stream.tell() + length
+        if header.channels == 4:
+            # A negative layer count identifies Photoshop's merged
+            # transparency channel. Extra spot/selection channels are unsafe.
+            if length < field_size + 2:
+                return None
+            size = int.from_bytes(stream.read(field_size), 'big')
+            if not 2 <= size <= length - field_size or int.from_bytes(stream.read(2), 'big', signed=True) >= 0:
+                return None
+        stream.seek(end)
         data = ImageData.read(stream)
+    if header.channels == 4:
+        # The saved composite is already matted against white. Indexing wants
+        # exactly that background, unlike export, which needs straight alpha.
+        check_canvas(header.width, header.height, 16)
+        size = header.width, header.height
+        if data.compression == 1:
+            # Photoshop PackBits stores one length per scanline before the
+            # four planes. Decode each plane in Pillow's native decoder.
+            count = header.height * 4
+            lengths = np.frombuffer(data.data, dtype='>u2' if header.version == 1 else '>u4', count=count)
+            offset = lengths.nbytes
+            if not lengths.min() or offset + int(lengths.sum()) > len(data.data):
+                return None
+            planes = []
+            for length in lengths.reshape(4, -1).sum(axis=1):
+                end = offset + int(length)
+                planes.append(Image.frombytes('L', size, data.data[offset:end], 'packbits', 'L'))
+                offset = end
+        else:
+            planes = [Image.frombytes('L', size, raw) for raw in data.get_data(header, max_output_bytes=DECODE_BUDGET)]
+        floor = ImageOps.invert(planes[3])
+        channels = [ImageChops.lighter(plane, floor) for plane in planes[:3]]
+        image = Image.merge('RGB', channels)
+        profile = resources.get_data(Resource.ICC_PROFILE)
+        if profile:
+            image.info['icc_profile'] = profile
+        return image, header.height / header.width
     psd = PSDImage(PSD(header, color, resources, LayerAndMaskInformation(), data))
     psd._max_alloc_bytes = min(DECODE_BUDGET, 384 * 1024**2)
     image = psd.topil()
     return (image, header.height / header.width) if image is not None else None
 
 
-def _photoshop(stream, target, *, embedded=True):
+def _photoshop(stream, target, *, embedded=True, white_canvas=False):
     try:
         preview = _psd_thumbnail(stream) if embedded else None
     except (OSError, struct.error, Image.DecompressionBombError):
@@ -126,7 +162,7 @@ def _photoshop(stream, target, *, embedded=True):
     if target is not None:
         stream.seek(0)
         try:
-            merged = _merged_rgb(stream, file_size)
+            merged = _merged_rgb(stream, file_size, white_canvas=white_canvas)
             if merged is not None:
                 return (*merged, 'Photoshop 合成画面')
         except (OSError, ValueError, TypeError, struct.error, IndexError):
@@ -254,7 +290,10 @@ def search_images(stream, filename, *, interactive=False, scan_dimensions=None):
             # Small reference images can decode while a design file is being scanned.
             lock = REFERENCE_RENDER_LOCK
     with lock:
-        image, ratio, _ = _decode(stream, filename, ANALYSIS_SIDE)
+        if scan_dimensions is not None and suffix in ('.psd', '.psb'):
+            image, ratio, _ = _photoshop(stream, ANALYSIS_SIDE, white_canvas=True)
+        else:
+            image, ratio, _ = _decode(stream, filename, ANALYSIS_SIDE)
         prepared = _srgb(image)
         return _thumbnail(prepared, ratio), _bounded(prepared, ratio, ANALYSIS_SIDE)
 

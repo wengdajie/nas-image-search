@@ -16,6 +16,7 @@
   <script defer src="/static/details.js"></script>
   <script defer src="/static/ai-workbench.js"></script>
   <script defer src="/static/ai-workflows.js"></script>
+  <script defer src="/static/mockups.js"></script>
 </head>
 <body>
   <header class="masthead">
@@ -25,6 +26,7 @@
         <button type="button" data-view="home" aria-pressed="true">首页</button>
         <button type="button" data-view="image" aria-pressed="false">以图搜图</button>
         <button type="button" data-view="gallery" aria-pressed="false">图库</button>
+        <button type="button" data-view="mockups" aria-pressed="false">样机效果</button>
         <button type="button" data-view="details" aria-pressed="false">详情模板</button>
         <button type="button" data-view="ai" aria-pressed="false">AI 工作区</button>
       </nav>
@@ -142,6 +144,26 @@
         <div id="pinterest-keywords" class="radar-links"></div>
         <ul id="pinterest-rows" class="radar-items ops-trend-grid"></ul>
       </section>
+    </section>
+    <section id="mockups-workspace" hidden aria-labelledby="studio-title">
+      <header class="module-heading">
+        <div><h1 id="studio-title">样机效果</h1><p class="feedback">图案仅在本机合成，不写入图库。</p></div>
+        <button type="button" class="button secondary" id="studio-reset">清空</button>
+      </header>
+      <div class="studio-controls">
+        <label class="studio-drop" id="studio-drop">
+          <input type="file" id="studio-file" accept="image/png,image/jpeg,image/webp" class="visually-hidden">
+          <img id="studio-thumb" hidden alt="图案参考">
+          <span><strong id="studio-name">＋ 上传或拖入图案</strong><small>PNG、JPG、WebP · 最大 32 MB</small></span>
+        </label>
+        <div class="studio-options">
+          <div class="section-top"><h2>产品 / 材质</h2><button class="text-button" id="studio-all" type="button">全选</button></div>
+          <div id="studio-groups" role="group" aria-label="产品组"></div>
+        </div>
+        <button type="button" class="button primary" id="studio-run" disabled>合成预览</button>
+      </div>
+      <p id="studio-status" class="feedback" role="status"></p>
+      <div id="studio-output"></div>
     </section>
     <section id="details-workspace" hidden aria-labelledby="detail-title">
       <header class="module-heading">
@@ -306,6 +328,7 @@
           <label data-gallery-only>入库截止<input id="gallery-until" type="date"></label>
           <button class="button secondary" type="submit">搜索 / 筛选</button>
         </form>
+        <div id="gallery-days" data-gallery-only hidden role="group" aria-label="每日新增"></div>
         <p id="gallery-filter-feedback" class="feedback" role="status"></p>
 
     <section class="results" aria-labelledby="results-title" aria-busy="false" hidden>
@@ -539,10 +562,24 @@
     <div class="file-inline">
       <button id="asset-mockup" class="button secondary" type="button">样机预览</button>
       <a id="asset-download" class="button secondary">下载原图</a>
+      <button type="button" class="button secondary" id="asset-similar">相似图</button>
+      <button type="button" class="button primary" id="asset-remix">AI 二创</button>
       <button class="text-button" id="asset-ai" type="button">加入 AI 素材库</button>
     </div>
   </dialog>
 
+  <dialog id="studio-lightbox" aria-labelledby="studio-caption">
+    <div class="section-top"><strong id="studio-caption"></strong><form method="dialog"><button class="button secondary">关闭</button></form></div>
+    <div id="studio-viewport"><img id="studio-large" alt="样机大图"></div>
+    <div class="studio-tools">
+      <button type="button" data-transform="out" aria-label="缩小">−</button>
+      <button type="button" data-transform="in" aria-label="放大">＋</button>
+      <button type="button" data-transform="reset">适应窗口</button>
+      <button type="button" data-transform="left" aria-label="逆时针旋转">↶</button>
+      <button type="button" data-transform="right" aria-label="顺时针旋转">↷</button>
+      <a class="button primary" id="studio-download" download>下载 PNG</a>
+    </div>
+  </dialog>
   <dialog id="mockup-dialog" class="catalog-dialog mockup-dialog" aria-labelledby="mockup-title">
     <div class="dialog-top"><div><h2 id="mockup-title">样机预览</h2><p id="mockup-name" class="feedback"></p></div><button class="button secondary" id="mockup-close" type="button">关闭</button></div>
     <p id="mockup-feedback" class="feedback" role="status"></p>

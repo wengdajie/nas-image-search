@@ -72,7 +72,7 @@ function element(tag, className, text) {
   return node;
 }
 
-const dateLabel = new Intl.DateTimeFormat("zh-CN", {dateStyle:"medium"});
+const dateLabel = new Intl.DateTimeFormat("zh-CN", {dateStyle:"medium", timeZone:"Asia/Shanghai"});
 
 function openAsset(item, folder) {
   const ticket = ++state.assetPreview;
@@ -98,7 +98,43 @@ function openAsset(item, folder) {
   large.onerror = () => {
     if (ticket === state.assetPreview) feedback("asset-feedback", "大图无法预览，可下载原图。", true);
   };
-  large.src = "/api/catalog/art/" + item.thumbnail.split("/").pop();
+  const art = fetch("/api/catalog/art/" + item.thumbnail.split("/").pop()).then(async response => {
+    if (!response.ok) throw new Error("无法读取预览图，请确认原文件仍可用。");
+    const blob = await response.blob();
+    if (ticket === state.assetPreview) {
+      state.largeUrl = URL.createObjectURL(blob);
+      large.src = state.largeUrl;
+    }
+    return new File([blob], item.name.replace(/\.[^.]+$/, "") + ".png", {type:"image/png"});
+  });
+  art.catch(() => large.onerror());
+  const actions = [byId("asset-similar"), byId("asset-remix")];
+  for (const button of actions) {
+    button.disabled = false;
+    button.onclick = async () => {
+      actions.forEach(node => node.disabled = true);
+      try {
+        const file = await art;
+        if (!dialog.open || ticket !== state.assetPreview) return;
+        dialog.close();
+        if (button === actions[0]) {
+          openView("image");
+          state.match = "similar";
+          document.querySelectorAll("[data-match]").forEach(node =>
+            node.setAttribute("aria-pressed", String(node.dataset.match === "similar")));
+          await search(file);
+        } else {
+          await openView("ai");
+          if (state.view === "ai" && aiState.catalog?.tools.fission) remixArtwork(file);
+        }
+      } catch (error) {
+        if (ticket === state.assetPreview) {
+          feedback("asset-feedback", error.message, true);
+          actions.forEach(node => node.disabled = false);
+        }
+      }
+    };
+  }
   byId("asset-download").href = "/api/files/download?" + new URLSearchParams({path:item.path});
   byId("asset-mockup").onclick = () => openMockups(item);
   const ai = byId("asset-ai");
@@ -116,6 +152,8 @@ function openAsset(item, folder) {
 
 byId("asset-dialog").addEventListener("close", () => {
   state.assetPreview++;
+  if (state.largeUrl) URL.revokeObjectURL(state.largeUrl);
+  state.largeUrl = null;
   byId("asset-stage").replaceChildren();
 });
 
@@ -222,18 +260,41 @@ function displayGalleryOptions() {
   grid.style.setProperty("--thumbnail-column", (Number(byId("gallery-scale").value) + 24) + "px");
 }
 
+function renderGalleryDays() {
+  const box = byId("gallery-days");
+  const now = Date.now() + 8 * 3600000;
+  const day = n => new Date(now - n * 86400000).toISOString().slice(0,10);
+  const from = byId("gallery-from"), until = byId("gallery-until");
+  const key = [day(0), from.value, until.value].join("/");
+  if (box.dataset.key === key) return;
+  box.dataset.key = key;
+  const options = [["全部日期", "", ""], ["近 7 日", day(6), day(0)]];
+  for (let n = 0; n < 7; n++) {
+    options.push([n === 0 ? "今天" : n === 1 ? "昨天" : day(n).slice(5).replace("-", "/"), day(n), day(n)]);
+  }
+  box.replaceChildren(element("strong", "", "每日新增"), ...options.map(([name, first, last]) => {
+    const button = element("button", "", name);
+    button.type = "button";
+    button.title = first || name;
+    button.setAttribute("aria-pressed", String(from.value === first && until.value === last));
+    button.onclick = () => {
+      from.value = first;
+      until.value = last;
+      applyGalleryFilters();
+    };
+    return button;
+  }));
+}
+
 function readGalleryFilters() {
+  renderGalleryDays();
   const first = byId("gallery-from").value;
   const last = byId("gallery-until").value;
   const query = searchFilters();
   query.filename = byId("gallery-filename").value.trim();
   if (first && last && first > last) throw new Error("入库截止日期不能早于起始日期。");
-  if (first) query.added_from = new Date(first + "T00:00:00").getTime();
-  if (last) {
-    const end = new Date(last + "T00:00:00");
-    end.setDate(end.getDate() + 1);
-    query.added_until = end.getTime();
-  }
+  if (first) query.added_from = Date.parse(first + "T00:00:00+08:00");
+  if (last) query.added_until = Date.parse(last + "T00:00:00+08:00") + 86400000;
   return query;
 }
 
@@ -291,6 +352,7 @@ function scanControls() {
 }
 
 function applyStatus(value) {
+  if (state.view === "gallery") renderGalleryDays();
   state.searchReady = value.search_ready;
   const changedFolder = state.folder !== null && value.folder !== state.folder;
   const signature = [value.folder, value.status, value.indexed, value.finished_at].join("|");
@@ -496,7 +558,7 @@ function openView(view) {
     const section = view === "files" ? "gallery" : view;
     button.setAttribute("aria-pressed", String(button.dataset.view === section));
   }
-  for (const name of ["home", "ai", "details"]) byId(name + "-workspace").hidden = view !== name;
+  for (const name of ["home", "ai", "details", "mockups"]) byId(name + "-workspace").hidden = view !== name;
   byId("catalog-dialog").hidden = view !== "settings";
   byId("search-workspace").hidden = !["image","gallery"].includes(view);
   byId("library-heading").hidden = view !== "gallery";
@@ -508,7 +570,8 @@ function openView(view) {
   state.galleryRequest?.abort();
   state.revision++;
   if (view === "home") { loadMarket(); return; }
-  if (view === "ai") { loadAiWorkflows(); loadAiAssets(); return; }
+  if (view === "ai") { loadAiAssets(); return loadAiWorkflows(); }
+  if (view === "mockups") { openMockupStudio(); return; }
   if (view === "details") { loadDetails(); return; }
   if (view === "settings") { openSettings(); return; }
   if (view === "files") {

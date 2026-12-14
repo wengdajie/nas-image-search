@@ -176,6 +176,21 @@ function refreshAiSubmitCount() {
   aiForm.querySelector("[type=submit]").textContent=count ? action+"（"+count+" 张）" : action;
 }
 
+function remixArtwork(file) {
+  showAiTool("fission");
+  if (aiState.files.length >= aiLimit()) {
+    feedback("ai-task-feedback","AI 裂变批次已满，请先移除部分参考图后再添加。",true);
+    return;
+  }
+  addAiFiles([file]);
+  const item = aiState.files.find(row => row.file === file);
+  if (item) {
+    aiWriteValue(item, "use_reference", "yes");
+    feedback("ai-task-feedback", "已带入 " + file.name + "，可提取提示词或直接编辑。");
+    byId("ai-row-"+item.id)?.scrollIntoView({block:"nearest"});
+  }
+}
+
 function addAiFiles(items) {
   const selected=Array.from(items).filter(file=>file.size>0);
   if (aiLimit()===1 && selected.length) aiState.files=[];

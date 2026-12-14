@@ -375,7 +375,7 @@ def bind_files(app, library):
         validate_upload(incoming.stream, name)
         with library.open_directory(_scope(library, folder)) as directory:
             _write(directory, name, incoming.stream)
-        library.scan(queue=True)
+        library.note_upload(folder, name)
         return jsonify(name=name), 201
 
     @routes.post('/uploads')
@@ -470,7 +470,7 @@ def bind_files(app, library):
             upload['touched'] = monotonic()
         finally:
             upload['lock'].release()
-        library.scan(queue=True)
+        library.note_upload(upload['folder'], upload['name'])
         return jsonify(offset=upload['offset'], complete=True)
 
     @routes.post('/folders')
