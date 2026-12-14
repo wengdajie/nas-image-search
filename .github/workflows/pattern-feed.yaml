@@ -1,0 +1,63 @@
+name: Refresh public pattern images
+on:
+  schedule:
+    - cron: '37 */6 * * *'
+  push:
+    branches: [main]
+    paths: ['.github/workflows/pattern-feed.yaml', 'app/pattern_feed.py', 'app/phone_case_feed.py']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: pattern-feed
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Read public sources
+        run: python app/pattern_feed.py
+      - name: Publish image references only
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python - <<'PY'
+          import base64, json, os
+          from pathlib import Path
+          from urllib.request import urlopen, Request
+          from urllib.error import HTTPError
+          root = os.environ['GITHUB_API_URL'] + '/repos/' + os.environ['GITHUB_REPOSITORY']
+          branch = 'pinterest-data'
+          def api(path, method='GET', payload=None):
+              headers = {'Authorization':'Bearer ' + os.environ['GH_TOKEN'],'Content-Type':'application/json'}
+              data = json.dumps(payload).encode() if payload else None
+              try:
+                  with urlopen(Request(root + path, method=method, headers=headers, data=data), timeout=25) as resp:
+                      return json.load(resp)
+              except HTTPError as exc:
+                  if exc.code != 404 or method != 'GET':
+                      raise
+          if not api('/git/ref/heads/' + branch):
+              api('/git/refs','POST',{'ref':'refs/heads/'+branch, 'sha':os.environ['GITHUB_SHA']})
+          path = '/contents/patterns.json'
+          old = api(path+'?ref='+branch)
+          packet = json.loads(Path('patterns.json').read_bytes())
+          options = {'branch':branch,'message':'Refresh public pattern references'}
+          if old:
+              options['sha'] = old['sha']
+              prior = json.loads(base64.b64decode(old['content']))
+          else:
+              prior = json.loads(Path('app/pattern_seed.json').read_bytes())
+          for name, group in prior['groups'].items():
+              packet['groups'].setdefault(name, group)
+          encoded = json.dumps(packet,ensure_ascii=False,separators=(',',':')).encode()
+          options['content'] = base64.b64encode(encoded).decode()
+          api(path, 'PUT', options)
+          PY
