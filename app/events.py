@@ -168,7 +168,7 @@ def bind_events(app, library):
                 logging.getLogger(__name__).exception('Calendar refresh failed')
             sleep(3600)
 
-    def calendar(market, year=None):
+    def calendar(market, year=None, *, horizon=180):
         today = local_day(market)
         years = (today.year, today.year + 1)
         with closing(library.connect()) as db:
@@ -190,7 +190,7 @@ def bind_events(app, library):
         upcoming = []
         for event in sorted(events.values(), key=lambda event: event['date']):
             days = (date.fromisoformat(event['date']) - today).days
-            if (year is None and 0 <= days <= 180) or (year is not None and event['date'][:4] == str(year)):
+            if (year is None and 0 <= days <= horizon) or (year is not None and event['date'][:4] == str(year)):
                 upcoming.append(dict(event, days=days))
         return dict(items=upcoming, today=today.isoformat(),
                     years=list(years), updated=max((r['updated'] for r in cached), default=None), has_holidays=bool(cached))

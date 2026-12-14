@@ -23,6 +23,8 @@ from app import create_app
 from app.geometry import Verifier, describe
 from app.imaging import _merged_rgb, detail_png, image_dimensions
 from app.pinterest_public import parse_trends
+from app.pattern_cache import PatternCache, parse_packet
+from app.pattern_feed import board, event_groups, seed, pins, products, VC
 
 
 with TemporaryDirectory() as temp:
@@ -431,6 +433,13 @@ with TemporaryDirectory() as temp:
                  dict(shop, time=now-8*86400), dict(shop, time=now-90000, title='TikTok Shop LIVE', url=shop['url']+'b')]}):
             reconfigured.extensions['operations_refresh']()
         mx = client.get('/api/operations?market=MX').json
+        for market in ('US','MX','BR','GB','CA','FR','DE','JP'):
+            patterns = client.get('/api/operations?market=' + market).json['patterns']
+            assert patterns['hot'] and patterns['events']
+            assert all(30 < item['days'] <= 365 and patterns['collections'][item['collection']]
+                       for item in patterns['events'])
+            assert len({r['image'] for r in patterns['hot']}) == len(patterns['hot'])
+            assert all('圣诞' not in r['tags'] for r in patterns['hot'])
         assert [r['fresh'] for r in mx['shop']] == [True, False] and mx['shop_updated']
         assert mx['shop_guide']['url'].startswith('https://newsroom.tiktok.com/')
         overview = client.get('/api/operations?market=US').json
@@ -550,6 +559,33 @@ with TemporaryDirectory() as temp:
         while reconfigured.extensions['library'].progress['running'] and monotonic() < deadline:
             sleep(.05)
 
+
+snapshot = seed()
+fixture = dict(name='情人节', local='Valentine', themes='爱心', emoji='💝', date='2027-02-14')
+selected, examples = event_groups([dict(fixture, days=d) for d in (-1, 0, 29, 30, 31, 365, 366)], snapshot['groups'])
+assert [entry['days'] for entry in selected] == [31, 365] and examples['hearts']
+ranked = board(snapshot, [], ['豹纹'], [], [], int(time()))
+assert ranked['hot'][0]['focused'] and '豹纹' in ranked['hot'][0]['tags']
+assert any(row['shared'] for row in ranked['hot'])
+assert not pins(b'<rss><channel><item><title>old</title><pubDate>Wed, 24 Apr 2024 12:00:00 GMT</pubDate></item></channel></rss>', 1797200000)
+product = dict(title='Floral Phone Case', handle='floral-case', images=[dict(src='https://cdn.shopify.com/s/files/1/a.webp?v=42')])
+assert products(json.dumps(dict(products=[product])), VC, 1)[0]['tags'] == ['花卉']
+product['images'][0]['src'] = 'https://other.invalid/a.webp'
+assert not products(json.dumps(dict(products=[product])), VC, 1)
+with TemporaryDirectory() as cache_dir:
+    cache = PatternCache(cache_dir)
+    with patch('app.pattern_cache.fetch', side_effect=OSError()) as fetch_patterns:
+        cache.refresh(dict(enabled=False, attempted=0, hours=1))
+        assert not fetch_patterns.called
+        cache.refresh(dict(enabled=False, attempted=-1, hours=1))
+        assert fetch_patterns.called and cache.snapshot == snapshot
+    invalid = dict(groups={'velvet':dict(items=[dict(snapshot['groups']['velvet']['items'][0],
+                                                    url='javascript:alert(1)')],updated=1)},attempted=1)
+    try:
+        parse_packet(json.dumps(invalid))
+        raise AssertionError('Invalid source accepted')
+    except ValueError:
+        pass
 
 # Textured synthetic artwork tests the verifier against a rotated, partial crop.
 rng = random.Random(183)

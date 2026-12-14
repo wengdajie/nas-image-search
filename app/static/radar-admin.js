@@ -125,6 +125,7 @@ marketSelect.onchange = () => {
   byId("shop-guide").removeAttribute("href");
   label("shop-guide", "读取官方资料…");
   updateBriefButton();
+  resetPatternBoard();
   for (const id of ["crossborder-rows", "phone-upcoming", "phone-latest", "phone-history",
                     "pinterest-keywords", "pinterest-rows"]) byId(id).replaceChildren();
   label("crossborder-status", "正在加载站点情报…");
@@ -277,13 +278,11 @@ byId("news-scope").onchange = () => {
 };
 
 function renderKeywords(data) {
-  const video = byId("keyword-target").value === "tiktok";
+  const target = byId("keyword-target").value;
   const words = [...new Set([data.regional_query, ...data.keywords])];
   byId("pinterest-keywords").replaceChildren(...words.map(word => {
     const query = word.toLowerCase().includes(data.regional_query.toLowerCase()) ? word : word + " " + data.regional_query;
-    const link = onlineLink("pinterest", query, word);
-    if (video) link.href = "https://www.tiktok.com/search?q=" + encodeURIComponent(query);
-    return link;
+    return patternSearch(target, query, word, data.market);
   }));
 }
 byId("keyword-target").onchange = () => { if (operationsData) renderKeywords(operationsData); };
@@ -308,13 +307,7 @@ async function loadOperations() {
     byId("phone-history").replaceChildren(...data.phone_history.slice(1).map(launchRow), ...data.phone_news.map(row =>
       operationRow(row.title, [row.source, dateText(row.time), "官方公告"].join(" · "), row.url)));
     renderKeywords(data);
-    const pinSource = data.pin_source === "google" ? "Google Trends" : "Pinterest Trends";
-    const trendDescription = data.trends.length || data.pins.length ? "近 7 天类目新闻与公开趋势信号" :
-      "暂无匹配的近期信号。可用关注关键词查看该站点的手机壳素材。";
-    label("pinterest-status", feedStatus(trendDescription, data.trends_updated, data.trends_retrying));
-    byId("pinterest-rows").replaceChildren(...data.pins.map(row => operationRow(row.name,
-      [pinSource, row.weekly].filter(Boolean).join(" · "), onlineUrl("pinterest",row.name + " " + data.regional_query))),
-    ...data.trends.map(row => operationRow(row.title, [row.source,dateText(row.time)].join(" · "),row.url)));
+    renderPatternBoard(data);
   } catch (error) {
     if (error.name !== "AbortError") {
       label("crossborder-status",error.message);

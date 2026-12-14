@@ -12,6 +12,7 @@
   <script defer src="/static/manager.js"></script>
   <script defer src="/static/catalog.js"></script>
   <script defer src="/static/workspace.js"></script>
+  <script defer src="/static/patterns.js"></script>
   <script defer src="/static/radar-admin.js"></script>
   <script defer src="/static/details.js"></script>
   <script defer src="/static/ai-workbench.js"></script>
@@ -137,13 +138,51 @@
           <h2 id="trend-title">📈 趋势发现 · 手机壳</h2>
           <button id="trend-settings" type="button" class="text-button" hidden>管理关键词</button>
         </div>
-        <p id="pinterest-status" class="feedback" role="status"></p>
-        <label class="ops-news-scope">关键词搜索
-          <select id="keyword-target"><option value="tiktok">TikTok 视频</option><option value="pinterest">Pinterest 图片</option></select>
-        </label>
-        <div id="pinterest-keywords" class="radar-links"></div>
-        <ul id="pinterest-rows" class="radar-items ops-trend-grid"></ul>
+        <section aria-labelledby="hot-heading">
+          <div class="pattern-head">
+            <div><h3 id="hot-heading">热门图案</h3><p id="pinterest-status" class="feedback" role="status">正在读取图案…</p></div>
+            <div class="pattern-filters" id="pattern-sources" role="group" aria-label="图片来源"></div>
+          </div>
+          <div class="pattern-grid" id="pinterest-rows"></div>
+          <div class="pattern-foot">
+            <details>
+              <summary>按关注词找灵感</summary>
+              <label class="ops-news-scope">搜索渠道
+                <select id="keyword-target"><option value="tiktok">TikTok</option><option value="pinterest">Pinterest</option><option value="google">Google 图片</option><option value="amazon">Amazon</option></select>
+              </label>
+              <div id="pinterest-keywords" class="radar-links"></div>
+            </details>
+            <div class="pattern-nav" id="hot-nav" hidden>
+              <button type="button" id="hot-prev" aria-label="上一组热门图案">←</button>
+              <span id="hot-count" aria-live="polite"></span>
+              <button type="button" id="hot-next" aria-label="下一组热门图案">→</button>
+            </div>
+          </div>
+        </section>
+        <section class="pattern-season" aria-labelledby="season-heading">
+          <div class="pattern-head">
+            <div><h3 id="season-heading">节日与活动灵感</h3><p class="feedback" id="season-description">按站点当地日期，提前 31–365 天选图</p></div>
+            <label class="ops-news-scope">活动<select id="pattern-event" aria-label="切换活动与节日"></select></label>
+          </div>
+          <div class="pattern-dates" id="pattern-dates" role="group" aria-label="近期策划节点"></div>
+          <div id="pattern-themes" class="feedback" role="status"></div>
+          <div class="pattern-grid" id="pattern-holiday"></div>
+        </section>
       </section>
+      <dialog id="pattern-viewer" aria-labelledby="pattern-caption">
+        <div class="section-top"><h2 id="pattern-caption"></h2>
+          <form method="dialog"><button class="button secondary">关闭</button></form>
+        </div>
+        <div class="pattern-detail">
+          <div id="pattern-photo"></div>
+          <div>
+            <p id="pattern-original"></p><p class="feedback" id="pattern-credit"></p>
+            <div id="pattern-links"></div>
+            <h3>查找同类图案</h3><div class="pattern-filters" id="pattern-more"></div>
+            <p class="feedback">外部图片仅供趋势参考，使用前请确认授权。</p>
+          </div>
+        </div>
+      </dialog>
     </section>
     <section id="mockups-workspace" hidden aria-labelledby="studio-title">
       <header class="module-heading">
@@ -439,6 +478,7 @@
           </section>
           <section class="catalog-section" data-settings-panel="trends" hidden>
             <h2>手机壳趋势关键词</h2>
+            <p class="feedback">输入豹纹、波点、花卉等图案关键词，匹配图片会优先展示。公开图片目录每 6 小时采集一次，下方间隔控制 NAS 同步频率。</p>
             <form id="market-settings" class="catalog-entry" inert>
               <label class="trend-switch"><input type="checkbox" name="enabled">定时获取公开趋势</label>
               <label>间隔（小时）<input name="hours" type="number" value="24" min="1" max="168" required></label>

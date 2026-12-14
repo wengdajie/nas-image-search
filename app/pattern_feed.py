@@ -36,12 +36,16 @@ STYLES = {
     '玳瑁纹': 'tortoise', '鳄鱼纹': 'croc', '蝴蝶结': 'bow|ribbon', '爱心': 'hearts?|valentine',
     '蝴蝶': 'butterfl', '樱花': 'cherry blossom', '花卉': 'floral|flower|blossom|garden|daisy|rose',
     '蕾丝': 'lace', '星辰': 'star|celestial', '海岸': 'beach|shells|seashore|coastal',
-    '小熊': 'teddy|bear', '小鸭': 'duck', '果冻色': 'jelly', '晕染': 'aura|gradient|tie dye',
+    '小熊': 'teddy|bear', '小鸭': 'duck', '鹿纹': 'deer print', '小狗': 'dogs?|dachshund',
+    '果冻色': 'jelly', '晕染': 'aura|gradient|tie dye',
     '闪粉': 'glitter|sparkle', '雪景': 'snow|winter', '圣诞': 'christmas|gingerbread|ornament|peppermint',
     '万圣': 'halloween|spooky|ghost|pumpkin', '酒红': 'burgundy', '樱桃': 'cherry',
     '针织': 'sweater|knit', '糖果': 'candy', '咖啡': 'coffee|latte',
 }
 TAG_RULES = [(tag, re.compile(r'\b(?:' + expr + r')', re.I)) for tag, expr in STYLES.items()]
+SEASONAL = re.compile(r'christmas|stocking stuffer|evergreen dreams|twinkling lights|santa|holiday|gingerbread|'
+                      r'peppermint|ornament|halloween|valentine|black friday|cyber monday|thanksgiving|'
+                      r'new year|easter|🎄|🎅|🎃|bogo|\d+% off|sitewide', re.I)
 
 
 def tags(text):
@@ -154,7 +158,7 @@ THEMES = [
     ('圣帕特|patrick|green|植树|earth day', 'green'), ('万圣|亡灵|halloween', 'spooky'),
     ('圣诞|节礼|圣尼古拉|christmas|winter|boxing day', 'winter'),
     ('返校|格纹|啤酒节|学院|school|festa|六月节', 'check'), ('感恩|秋|thanksgiving|halloween|harvest', 'autumn'),
-    ('国庆|独立|父亲|海|海洋|旗|夏|星|蓝|national day|independence|memorial day|labor day|victoria day', 'summer'),
+    ('国庆|独立|父亲|海洋|旗|夏|星|蓝|national day|independence|^memorial day|victoria day', 'summer'),
     ('儿童|童趣|糖果|女童|children', 'casely'), ('新年|元旦|跨年|营销|促销|烟花|灯|金|闪|音乐|carnival|carnaval', 'velvet'),
 ]
 
@@ -163,13 +167,15 @@ def event_groups(events, groups):
     output = []
     collections = {}
     for event in events:
-        if event['days'] <= 30:
+        if not 30 < event['days'] <= 365:
             continue
         text = ' '.join(event.get(k, '') for k in ('name', 'local', 'themes', 'kind'))
         key = next((key for expr, key in THEMES if re.search(expr, text, re.I)), None)
         if not key:
             continue
         rows = groups.get(key, {}).get('items', [])
+        if key not in ('winter','spooky'):
+            rows = [row for row in rows if not SEASONAL.search(row['title'])]
         if not rows and key in ('winter', 'autumn', 'check', 'spooky'):
             wanted = {'winter':('雪景','圣诞'), 'autumn':('针织','咖啡','酒红'),
                       'check':('棋盘格','格纹'), 'spooky':('万圣',)}[key]
@@ -204,6 +210,7 @@ def board(snapshot, events, keywords, local_news, public_terms, now):
             evidence[tag] = dict(label=row['source'], url=row['url'])
     preferred = set(tags(' '.join(keywords)))
     by_source = []
+    brands = {}
     for key in ('velvet', 'casely', 'pinterest'):
         group = groups.get(key)
         if not group:
@@ -212,11 +219,16 @@ def board(snapshot, events, keywords, local_news, public_terms, now):
         for row in group['items']:
             if key == 'pinterest' and not now - 30*86400 <= row['time'] <= now:
                 continue
-            hit = next((evidence[t] for t in row['tags'] if t in evidence), None)
-            focused = bool(preferred.intersection(row['tags'])) or any(
+            motifs = tags(row['title']) or row['tags']
+            if SEASONAL.search(row['title']) or not motifs:
+                continue
+            hit = next((evidence[t] for t in motifs if t in evidence), None)
+            if key != 'pinterest':
+                for motif in motifs:
+                    brands.setdefault(motif, set()).add(key)
+            focused = bool(preferred.intersection(motifs)) or any(
                 term.casefold() in row['title'].casefold() for term in keywords)
-            items.append(dict(row, updated=group['updated'], evidence=hit, focused=focused))
-        items.sort(key=lambda item: (not item['focused'], not item['evidence']))
+            items.append(dict(row, tags=motifs, updated=group['updated'], evidence=hit, focused=focused))
         by_source.append(items)
     hot = []
     seen = set()
@@ -225,7 +237,15 @@ def board(snapshot, events, keywords, local_news, public_terms, now):
             if i < len(items) and items[i]['image'] not in seen:
                 hot.append(items[i])
                 seen.add(items[i]['image'])
-    hot.sort(key=lambda item: (not item['focused'], not item['evidence']))
+    # Show distinct motifs before repeating another color of the same motif.
+    variants = {}
+    for item in hot:
+        motif = item['tags'][0]
+        item['shared'] = motif != '酒红' and len(brands.get(motif, ())) > 1
+        item['variant'] = variants.get(motif, 0)
+        variants[motif] = item['variant'] + 1
+    hot.sort(key=lambda item: (not item['focused'], item['variant'], not item['shared'], not item['evidence'],
+                               item['source'] == 'Pinterest'))
     holidays, collections = event_groups(events, groups)
     return dict(hot=hot, events=holidays, collections=collections,
                 updated=max((x['updated'] for x in hot), default=None), failed=snapshot.get('failed', []))

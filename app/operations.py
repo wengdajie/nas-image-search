@@ -12,6 +12,8 @@ from flask import jsonify, request
 
 from .events import MARKETS, local_day
 from .markets import CASE_KEYWORDS
+from .pattern_feed import board
+from .pinterest_public import TRENDS_URL
 from .phone_case_feed import (CASE_SIGNAL, FEED_ERRORS, LOCALES, case_news, fetch, plain,
                               public_url, rss, timestamp, SHOP_SIGNAL, shop_news)
 
@@ -227,6 +229,14 @@ def bind_operations(app, library):
         cases, cases_updated, cases_attempted = data.get('case:' + market, ([], None, 0))
         cases = list(unique_stories(sorted((row for row in cases if now - 7*86400 <= row['time'] <= now),
                                            key=lambda row: (not term_match(row['title']), -row['time']))))
+        terms = []
+        if (cfg['updated'] or 0) >= now - 7*86400:
+            google = cfg['source'] == 'google'
+            terms = [dict(name=row['name'], source='Google Trends' if google else 'Pinterest Trends',
+                          url='https://trends.google.com/trending' if google else TRENDS_URL)
+                     for row in json.loads(cfg['items'])]
+        patterns = board(app.extensions['pattern_cache'].snapshot,
+                         app.extensions['events_calendar'](market, horizon=365)['items'], words, cases, terms, now)
         announcements = [row for key, (items, _, _) in data.items() if key.startswith('phone:') for row in items
                          if now - 60*86400 <= row['time'] <= now]
         upcoming, past = [], []
@@ -240,7 +250,7 @@ def bind_operations(app, library):
                        shop_guide=dict(title=guide, url='https://newsroom.tiktok.com/' + slug),
                        news_all=list(unique_stories(sorted(news, key=lambda row: -row['time'])))[:30],
                        news_updated=news_updated, news_retrying=news_attempted > (news_updated or 0),
-                       trends=cases[:12], trends_updated=cases_updated,
+                       patterns=patterns, trends=cases[:12], trends_updated=cases_updated,
                        trends_retrying=cases_attempted > (cases_updated or 0),
                        pins=pins, keywords=words, regional_query=LOCALES[market][2],
                        pin_source=cfg['source'], phone_upcoming=upcoming, phone_history=past,

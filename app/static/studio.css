@@ -452,6 +452,54 @@ main.frame:has(> #ai-workspace:not([hidden])) { width:min(100% - 48px,1840px); }
   .studio-variant img { height:180px; }
   .studio-tools button,#gallery-days button { padding:6px 9px; }
 }
-.ops-trend-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); column-gap:18px; }
-.ops-trend-grid li:last-child { border-bottom:1px solid var(--line); }
-@media (max-width: 760px) { .ops-trend-grid { grid-template-columns:minmax(0,1fr); } }
+.pattern-head,.pattern-foot,.pattern-filters,.pattern-nav:not([hidden]) {
+  display:flex; gap:10px; flex-wrap:wrap; align-items:center;
+}
+.pattern-head,.pattern-foot { justify-content:space-between; margin:16px 0 12px; }
+.pattern-head h3,.pattern-head p { margin:0; }
+.pattern-head p { margin-top:5px; }
+.pattern-head select { max-width:min(65vw,340px); }
+.pattern-filters { gap:6px; }
+.pattern-filters button,.pattern-nav button,.pattern-dates button,#pattern-more a {
+  font:inherit; font-size:.85rem; color:var(--blue); background:var(--surface);
+  border:1px solid var(--line); padding:7px 12px; border-radius:9px; cursor:pointer; text-decoration:none;
+}
+.pattern-filters button:hover,.pattern-dates button:hover,.pattern-nav button:hover,#pattern-more a:hover { border-color:var(--blue); }
+.pattern-filters [aria-pressed=true],.pattern-dates [aria-pressed=true] { background:var(--studio-dark); color:white; border-color:var(--studio-dark); }
+.pattern-grid { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:18px 12px; }
+.pattern-card { padding:0; background:transparent; text-align:left; color:inherit; cursor:zoom-in; border:none; min-width:0; font:inherit; }
+.pattern-image { display:grid; place-items:center; position:relative; overflow:hidden; background:white; border-radius:12px; border:1px solid var(--line); }
+.pattern-card .pattern-image { aspect-ratio:4/5; }
+.pattern-image img { width:100%; height:100%; position:absolute; inset:0; object-fit:contain; }
+.pattern-card img[src^="https://i.pinimg.com/"] { object-fit:cover; }
+.pattern-card:hover .pattern-image { border-color:var(--blue); box-shadow:0 3px 9px #15291812; }
+.pattern-card strong,.pattern-card small { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; margin-top:6px; font-size:.93rem; }
+.pattern-card small { color:var(--muted); margin-top:3px; font-size:.76rem; }
+.pattern-badge { position:absolute; top:8px; left:8px; font-size:.72rem; padding:4px 8px; border-radius:7px; background:var(--studio-accent); color:var(--studio-dark); }
+.pattern-image.unavailable { background:var(--studio-soft); color:var(--muted); font-size:.8rem; padding:14px; }
+.pattern-nav button { font-size:1rem; line-height:1; }
+.pattern-nav button:disabled { opacity:.45; cursor:default; }
+.pattern-foot { color:var(--blue); font-size:.86rem; }
+.pattern-foot details { min-width:0; }
+.pattern-foot summary { cursor:pointer; padding:6px 0; }
+.pattern-foot .ops-news-scope { margin:8px 0; }
+.pattern-season { border-top:1px solid var(--line); margin-top:16px; }
+.pattern-dates { display:flex; gap:8px; overflow-x:auto; padding:3px; }
+.pattern-dates button { text-align:left; flex:1 0 auto; font-weight:650; }
+.pattern-dates small { display:block; font-weight:400; font-size:.77rem; margin-top:4px; }
+.pattern-dates [aria-pressed=true] small { color:var(--studio-accent); }
+#pattern-themes { margin:10px 0; }
+#pattern-viewer { width:min(92vw,880px); border-radius:15px; max-height:93dvh; padding:20px; }
+.pattern-detail { display:grid; align-items:center; grid-template-columns:1.25fr 1fr; gap:24px; overflow-wrap:anywhere; }
+#pattern-photo .pattern-image { height:min(67dvh,620px); }
+#pattern-links { display:grid; gap:8px; justify-items:start; }
+#pattern-links a { font-weight:650; }
+@media (max-width:1040px) { .pattern-grid { grid-template-columns:repeat(4,minmax(0,1fr)); } }
+@media (max-width:780px) { .pattern-grid { grid-template-columns:repeat(3,minmax(0,1fr)); } }
+@media (max-width:600px) {
+  .pattern-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .pattern-detail { grid-template-columns:minmax(0,1fr); gap:0; }
+  #pattern-photo .pattern-image { height:42dvh; }
+  .pattern-filters button { padding:6px 8px; font-size:.78rem; }
+  .pattern-season .ops-news-scope { width:100%; }
+}

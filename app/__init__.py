@@ -122,7 +122,7 @@ def create_app(config=None):
     def headers(response):
         response.headers['X-Content-Type-Options'] = 'nosniff'
         response.headers['Content-Security-Policy'] = (
-            "default-src 'self'; img-src 'self' data: blob:; object-src 'none'; "
+            "default-src 'self'; img-src 'self' data: blob: https://cdn.shopify.com https://i.pinimg.com; object-src 'none'; "
             "base-uri 'none'; frame-ancestors 'none'; form-action 'self' https://lens.google.com https://www.google.com"
         )
         cacheable_thumb = request.endpoint in ('thumb', 'detail_preview', 'files.file_thumbnail') and response.status_code in (200,304)
