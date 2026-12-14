@@ -912,7 +912,7 @@ class Library:
                 'SELECT path, error FROM asset_catalog WHERE error IS NOT NULL ORDER BY path LIMIT 100')]
 
     def gallery(self, page, size=24, *, formats=(), category=None, order='newest', folder='.',
-                added_from=None, added_until=None, filename=''):
+                added_from=None, added_until=None, filename='', quick=False):
         sort = {
             'newest': 'COALESCE(added_at,mtime) DESC, mtime DESC',
             'oldest': 'COALESCE(added_at,mtime) ASC, mtime ASC',
@@ -967,7 +967,11 @@ class Library:
                 parameters = []
             else:
                 counts = self._format_counts(db) if formats and len(conditions) == 2 else None
-                if counts is not None:
+                if quick and (added_from is not None or added_until is not None):
+                    # One extra row tells the UI whether there is another page.
+                    # Counting hundreds of thousands of dates first can pin the NAS disk.
+                    total = None
+                elif counts is not None:
                     total = sum(counts.get(fmt, 0) for fmt in set(formats))
                 elif parameters:
                     total = db.execute(f'SELECT COUNT(*) FROM {source} WHERE {where}', parameters).fetchone()[0]
@@ -986,11 +990,14 @@ class Library:
                         parameters = [family, *parameters[len(formats):]]
             rows = db.execute(f'''SELECT a.path, a.id, a.format, a.width, a.height, COALESCE(added_at,mtime) FROM {source} WHERE {where}
                                   ORDER BY {sort}, path LIMIT ? OFFSET ?''',
-                              (*parameters, size, (page - 1) * size))
+                              (*parameters, size + int(total is None), (page - 1) * size)).fetchall()
+            if total is None and len(rows) <= size:
+                total = (page - 1) * size + len(rows) if rows else 0
+            pages = max(1, math.ceil(total / size)) if total is not None else None
             return dict(items=[dict(_asset(path, identity, file_format), width=width, height=height,
                                     added_ms=added_at // 1_000_000)
-                               for path, identity, file_format, width, height, added_at in rows], total=total, page=page,
-                        pages=max(1, math.ceil(total / size)), folder=self.folder)
+                               for path, identity, file_format, width, height, added_at in rows[:size]], total=total, page=page,
+                        pages=pages, folder=self.folder)
 
     def thumb(self, identity):
         with closing(self.connect()) as db:

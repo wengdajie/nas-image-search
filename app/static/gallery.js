@@ -227,6 +227,7 @@ function render(payload, search) {
   label("results-summary", search
     ? payload.items.length + " 个结果 · " + (payload.mode === "original" ? "仅显示可信匹配" : "按相似度排序") +
       " · 匹配 " + payload.elapsed_ms + " ms" + (payload.region_indexing ? " · 局部索引补建中" : "")
+    : payload.total == null ? "本页 " + payload.items.length + " 张 · 还有更多素材"
     : payload.total + (filtered ? " 个匹配素材" : " 个已索引素材"));
   byId("gallery-display").hidden = search;
   const grid = byId("grid");
@@ -246,10 +247,10 @@ function render(payload, search) {
   label("empty-description", payload.mode === "original" ? "可以框选主体图案后重试，或切换「找相似素材」。" : search || filtered
     ? "可以调整筛选条件或更换搜索内容。" : state.running ? "缩略图生成后会逐步显示。" :
     "请确认 Docker 项目中设置的图库目录，或点击「扫描更新」。");
-  byId("pager").hidden = search || payload.pages <= 1;
+  byId("pager").hidden = search || (payload.pages != null && payload.pages <= 1);
   byId("previous").disabled = payload.page <= 1;
-  byId("next").disabled = payload.page >= payload.pages;
-  if (!search) label("page-number", payload.page + " / " + payload.pages);
+  byId("next").disabled = payload.pages != null && payload.page >= payload.pages;
+  if (!search) label("page-number", payload.pages == null ? "第 " + payload.page + " 页" : payload.page + " / " + payload.pages);
   results.setAttribute("aria-busy", "false");
 }
 
@@ -310,12 +311,12 @@ async function showGallery(page = 1) {
   const revision = ++state.revision;
   state.lastGalleryLoad = performance.now();
   try {
-    const query = new URLSearchParams({...state.galleryFilters, page, order: byId("gallery-order").value,
+    const query = new URLSearchParams({...state.galleryFilters, quick:1, page, order: byId("gallery-order").value,
       page_size: byId("gallery-page-size").value});
     const payload = await api("/api/gallery?" + query, { signal: controller.signal });
     if (revision !== state.revision || (state.folder !== null && payload.folder !== state.folder)) return;
     state.folder = payload.folder;
-    if (page > payload.pages) {
+    if (payload.pages != null && page > payload.pages) {
       await showGallery(payload.pages);
       return;
     }

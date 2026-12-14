@@ -282,6 +282,12 @@ with TemporaryDirectory() as temp:
         assert client.post('/api/catalog/sizes/' + category_id, json=choices, headers=catalog_headers).status_code == 200
         combo = client.get('/api/gallery', query_string=dict(category=category_id, page_size=1)).json
         assert combo['total'] == 2 and combo['pages'] == 2 and len(combo['items']) == 1
+        quick = dict(added_from=0, page_size=1, quick=1)
+        first_page = client.get('/api/gallery', query_string=quick).json
+        assert first_page['total'] is None and first_page['pages'] is None and len(first_page['items']) == 1
+        second_page = client.get('/api/gallery', query_string=dict(quick, page=2)).json
+        assert second_page['total'] == 2 and second_page['pages'] == 2
+        assert second_page['items'][0]['path'] != first_page['items'][0]['path']
         bounded = client.get('/api/gallery', query_string=dict(added_from=1000, added_until=1001)).json
         assert [item['name'] for item in bounded['items']] == ['distractor.png']
         assert client.get('/api/gallery?page_size=201').status_code == 400

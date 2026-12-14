@@ -173,7 +173,8 @@ def create_app(config=None):
         except ValueError as exception:
             return error(str(exception), 400)
         return jsonify(library.gallery(page, size, formats=formats, category=category_id, order=order, folder=folder,
-                                       added_from=start, added_until=end, filename=filename))
+                                       added_from=start, added_until=end, filename=filename,
+                                       quick=request.args.get('quick') == '1'))
 
     @app.get('/api/thumb/<identity>')
     def thumb(identity):
