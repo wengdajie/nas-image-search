@@ -103,6 +103,26 @@ def _shortlist(distances, size):
     return np.argpartition(distances, size - 1)[:size]
 
 
+def _edge_sample(bits):
+    # Two separated rows from each gradient, interleaved in a 32-bit word.
+    h, v = bits[..., 1], bits[..., 2]
+    return (((h >> 8) & 255) | ((h >> 32) & 65280) |
+            (((v >> 16) & 255) << 16) | (((v >> 48) & 255) << 24)).astype(np.uint32)
+
+
+def _layout(colors):
+    tone = colors.reshape(*colors.shape[:-1],16,3).sum(axis=-1,dtype=np.uint16)
+    return np.packbits(tone > tone.mean(axis=-1,keepdims=True),axis=-1).view('<u2')[...,0]
+
+
+def _quadrants(colors):
+    rgb = colors.reshape(*colors.shape[:-1],2,2,2,2,3).sum(axis=(-4,-2),dtype=np.uint16) // 4
+    return ((rgb[...,0] & 224) | ((rgb[...,1] & 224) >> 3) | (rgb[...,2] >> 6)).astype('u1')
+
+
+_PALETTE = np.array([[(i & 224)+16, ((i & 28)<<3)+16, ((i & 3)<<6)+32] for i in range(256)],dtype=np.int16)
+
+
 class BlockAssets:
     def __init__(self, metadata):
         # Chinese paths often repeat a long directory name. Keep one byte
@@ -154,6 +174,10 @@ class SignatureBlock:
         self.ratios = np.ascontiguousarray(data['ratio'].T)
         color_sum = self.colors.reshape(-1, VIEW_COUNT, 16, 3).sum(axis=2, dtype=np.uint16)
         self.means = np.ascontiguousarray((color_sum // 16).transpose(2, 1, 0), dtype=np.uint8)
+        # Ten bytes per view keep broad similarity queries off random NAS pages.
+        self.layout = _layout(self.colors)
+        self.edges = _edge_sample(data['bits'])
+        self.palette = _quadrants(self.colors)
 
     @staticmethod
     def _shape(bits, query):
@@ -177,6 +201,23 @@ class SignatureBlock:
         visual += _CROP_PENALTY[:, None]
         return visual
 
+    def compact(self, indexes, queries, penalties):
+        layout = self.layout[indexes]
+        edges = self.edges[indexes]
+        hashes = self.phashes[:, indexes].T
+        colors = _PALETTE[self.palette[indexes]]
+        ratios = self.ratios[:, indexes].T.astype(np.int32)
+        best = np.full(len(indexes),np.inf,dtype=np.float32)
+        for q, penalty in zip(queries, penalties):
+            d = np.bitwise_count(hashes ^ q['bits'][0]) * np.float32(.36 / 63)
+            d += np.bitwise_count(layout ^ _layout(q['colors'])) * np.float32(.12 / 16)
+            d += np.bitwise_count(edges ^ _edge_sample(q['bits'])) * np.float32(.20 / 32)
+            d += np.abs(colors - _PALETTE[_quadrants(q['colors'])]).mean(axis=(2,3,4),dtype=np.float32) * np.float32(.32/255)
+            d += np.minimum(np.abs(ratios - q['ratio']) * np.float32(.05/300), .05)
+            d += _CROP_PENALTY + penalty
+            np.minimum(best,d.min(axis=1),out=best)
+        return best
+
     def refine(self, indexes, queries, penalties, original):
         color = self.colors[indexes].astype(np.int16)
         ratio = self.ratios[:, indexes].T.astype(np.int32)
@@ -187,6 +228,11 @@ class SignatureBlock:
             color_gap = np.abs(color - query['colors']).mean(axis=2, dtype=np.float32)
             ratio_gap = np.abs(ratio - query['ratio'])
             distance += color_gap * np.float32(.26 / 255)
+            if not original:
+                # A consistent exposure change across patches is less significant than rearranged artwork.
+                differences = (color-query['colors']).reshape(len(indexes),VIEW_COUNT,16,3)
+                contrast = np.abs(differences-differences.mean(axis=2,keepdims=True,dtype=np.float32)).mean(axis=(2,3))
+                distance += np.maximum(contrast - 10,0) * np.float32(.0014)
             distance += np.minimum(ratio_gap * np.float32(.05 / 300), .05)
             distance += _CROP_PENALTY + penalty
             if original:
@@ -331,6 +377,9 @@ class SearchIndex:
         if (not self.blocks and not recent) or limit <= 0:
             return []
         queries, penalties = _query_views(image)
+        if not original and minimum is None:
+            # Mirrored prints are as useful as direct matches in similarity mode.
+            penalties = [min(p,.012) for p in penalties]
         blocks = self.blocks.copy()
         first_recent = max(blocks, default=-1) + 1
         changed_dirs = {path.rpartition('/')[0] for path in recent} if recent else set()
@@ -358,6 +407,7 @@ class SearchIndex:
                 if exact:
                     return [(asset, 100.) for asset in sorted(exact)[:limit]]
         count = max(limit * 8, 256)
+        compact = not original and minimum is None and len(blocks)>8 and not _mostly_solid(queries[0])
         means = [q['colors'].reshape(16,3).mean(axis=0).astype(np.int16) for q in queries]
         canvas = _search_canvas(image)
         rotations = [_describe(canvas.transpose(op)) for op in
@@ -444,7 +494,21 @@ class SearchIndex:
                 scores = np.concatenate([part[0] for part in pool])
                 indexes = np.concatenate([part[1] for part in pool])
                 selected.extend(indexes[_shortlist(scores, budget)])
-        for key, group in groupby(np.unique(selected).astype(np.int64), key=lambda row: row // BLOCK_SIZE):
+        selected = np.unique(selected).astype(np.int64)
+        if compact and len(selected) > 8:
+            distances = []
+            for key, group in groupby(selected, key=lambda row: row // BLOCK_SIZE):
+                local = np.fromiter(group, dtype=np.int64) % BLOCK_SIZE
+                distances.append(blocks[key].compact(local, queries, penalties))
+            costs = np.concatenate(distances)
+            order = np.argsort(costs,kind='stable')
+            # Re-read full gradients for a bounded shortlist, including less obvious crops.
+            exact = order[:12]
+            for pos in order[len(exact):len(exact)+limit]:
+                key, i = divmod(int(selected[pos]),BLOCK_SIZE)
+                ranked.append((blocks[key].assets[i], max(.09,float(costs[pos])+.045)))
+            selected = np.sort(selected[exact])
+        for key, group in groupby(selected, key=lambda row: row // BLOCK_SIZE):
             local = np.fromiter(group, dtype=np.int64) % BLOCK_SIZE
             ranked.extend(blocks[key].refine(local, queries, penalties, original))
         best = dict(ranked)

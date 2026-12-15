@@ -18,6 +18,15 @@ LOG = logging.getLogger(__name__)
 VC = 'Velvet Caviar'
 CS = 'Casely'
 BRANDS = {VC: 'https://velvetcaviar.com', CS: 'https://www.getcasely.com'}
+WALL_TOPICS = {'nature':'自然风光', 'flowers':'花卉', 'abstract':'抽象', 'illustration':'插画'}
+INSPIRATION = {
+    **{'wallhaven_'+q: ('wallpapers', 'Wallhaven') for q in WALL_TOPICS},
+    'patternbank': ('motifs', 'Patternbank'),
+    'wallpaperdirect': ('motifs', 'Wallpaperdirect'),
+    'designbundles': ('motifs', 'Design Bundles'),
+    'wallpaperscraft': ('wallpapers', 'WallpapersCraft'),
+    'wallpapersclan': ('wallpapers', 'Wallpapers Clan'),
+}
 COLLECTIONS = {
     'velvet': (VC, 'best-sellers', 32),
     'casely': (CS, 'best-sellers', 16),
@@ -35,12 +44,21 @@ STYLES = {
     '棋盘格': 'check|gingham', '格纹': 'plaid|tartan', '条纹': 'stripe|pinstripe',
     '玳瑁纹': 'tortoise', '鳄鱼纹': 'croc', '蝴蝶结': 'bow|ribbon', '爱心': 'hearts?|valentine',
     '蝴蝶': 'butterfl', '樱花': 'cherry blossom', '花卉': 'floral|flower|blossom|garden|daisy|rose',
-    '蕾丝': 'lace', '星辰': 'star|celestial', '海岸': 'beach|shells|seashore|coastal',
+    '蕾丝': 'lace', '星辰': r'stars?\b|celestial', '海岸': 'beach|shells|seashore|coastal',
     '小熊': 'teddy|bear', '小鸭': 'duck', '鹿纹': 'deer print', '小狗': 'dogs?|dachshund',
     '果冻色': 'jelly', '晕染': 'aura|gradient|tie dye',
     '闪粉': 'glitter|sparkle', '雪景': 'snow|winter', '圣诞': 'christmas|gingerbread|ornament|peppermint',
     '万圣': 'halloween|spooky|ghost|pumpkin', '酒红': 'burgundy', '樱桃': 'cherry',
     '针织': 'sweater|knit', '糖果': 'candy', '咖啡': 'coffee|latte',
+    '几何': 'geometr|angular|graphic grid|abstract shape', '抽象': 'abstract|brushstroke',
+    '复古': 'vintage|retro|nostalg|y2k', '手绘': 'hand.drawn|doodle|sketch|painterly',
+    '水彩': 'watercolou?r', '植物': 'foliage|botanic|leaves|leaf|palm tree|meadow',
+    '飞鸟': 'bird|macaw|parrot|swallow', '猫咪': 'cats?\\b|kitten|kitty',
+    '海浪': 'waves?\\b|ocean|seascape', '极光': 'aurora|northern lights',
+    '云朵': 'cloud', '夕阳': 'sunset|sunrise', '山景': 'mountain|alpine',
+    '星空': 'galaxy|nebula|night sky|milky way', '彩虹': 'rainbow',
+    '梦幻': 'dreamy|fantasy|pastel', '极简': 'minimal|monochrome',
+    '立体': '3d|clay style|emboss', '霓虹': 'neon|cyberpunk',
 }
 TAG_RULES = [(tag, re.compile(r'\b(?:' + expr + r')', re.I)) for tag, expr in STYLES.items()]
 SEASONAL = re.compile(r'christmas|stocking stuffer|evergreen dreams|twinkling lights|santa|holiday|gingerbread|'
@@ -72,7 +90,7 @@ def products(raw, brand, limit):
     return rows
 
 
-def pins(raw, now):
+def pins(raw, now, feed='pinterest'):
     rows = []
     for item in ElementTree.fromstring(raw).findall('./channel/item')[:30]:
         stamp = timestamp(item.findtext('pubDate'))
@@ -82,10 +100,38 @@ def pins(raw, now):
         match = re.search(r'<img[^>]+src="(https://i\.pinimg\.com/[\w/.-]+)"', unescape(item.findtext('description') or ''))
         if not match or not re.fullmatch(r'https://www\.pinterest\.com/pin/\d+/?', url):
             continue
-        title = plain(item.findtext('title'), 100)
+        title = plain(item.findtext('title'), 140)
+        if feed in INSPIRATION:
+            kind, _ = INSPIRATION[feed]
+            description = unescape(re.sub('<[^>]*>', '', item.findtext('description') or ''))
+            text = title or plain(description,140)
+            if not text or re.search(r'nsfw|nude|desktop wallpaper|pc wallpaper|room makeover|workshop|tutorial|bathroom|coupon|prizes?|giveaway|gift cards?|coming soon', text, re.I):
+                continue
+            motifs = tags(text)
+            if kind == 'motifs' and not motifs:
+                continue
+            rows.append(dict(title=text,image=match[1],source='Pinterest',url=url,time=stamp,tags=motifs))
+            continue
         if not title or re.search('power pod|power bank|charger|airpod|giveaway|wallpaper|grips?', title, re.I):
             continue
         rows.append(dict(title=title, image=match[1], source='Pinterest', url=url, time=stamp, tags=tags(title)))
+    return rows
+
+
+def wallpapers(now, topic):
+    url = 'https://wallhaven.cc/api/v1/search?sorting=toplist&topRange=1M&ratios=portrait&purity=100&categories=100'
+    rows = []
+    for entry in json.loads(fetch(url+'&q='+topic,'application/json'))['data'][:24]:
+        identity = entry['id']
+        created = timestamp(entry['created_at']+'+00:00')
+        if (not re.fullmatch('[a-z0-9]{6}',identity) or entry['purity']!='sfw' or entry['category']!='general'
+                or not created or not now-30*86400 <= created <= now or entry['dimension_y'] < 1.35 * entry['dimension_x']):
+            continue
+        palette = [c for c in entry['colors'][:5] if re.fullmatch('#[0-9a-fA-F]{6}',c)]
+        rows.append(dict(source='Wallhaven',url='https://wallhaven.cc/w/'+identity,
+                         image=f'https://th.wallhaven.cc/orig/{identity[:2]}/{identity}.jpg',
+                         title=WALL_TOPICS[topic]+' · '+entry['resolution'],tags=[],time=created,
+                         favorites=int(entry['favorites']),palette=palette))
     return rows
 
 
@@ -118,9 +164,15 @@ def collect(previous=None, now=None):
     groups = dict((previous or {}).get('groups', {}))
     failed = []
     paused = set()
-    for key in [*COLLECTIONS, 'pinterest', 'signals', 'google']:
+    for key in [*COLLECTIONS, 'pinterest', 'signals', 'google', *INSPIRATION]:
         try:
-            if key == 'pinterest':
+            if key.startswith('wallhaven_'):
+                sleep(1)
+                rows = wallpapers(now,key.split('_')[1])
+            elif key in INSPIRATION:
+                sleep(1)
+                rows = pins(fetch(f'https://www.pinterest.com/{key}/feed.rss','application/rss+xml'),now,key)
+            elif key == 'pinterest':
                 rows = pins(fetch('https://www.pinterest.com/getcasely/feed.rss', 'application/rss+xml'), now)
             elif key == 'signals':
                 rows = signals()
@@ -191,6 +243,49 @@ def event_groups(events, groups):
     return output, collections
 
 
+def inspiration(groups, keywords, evidence, now):
+    channels = dict(motifs=[],wallpapers=[])
+    seen, counts, publishers, series = set(), {}, {}, set()
+    preferred = set(tags(' '.join(keywords)))
+    for key, (kind, publisher) in INSPIRATION.items():
+        group = groups.get(key, {})
+        for row in group.get('items', []):
+            if not now-30*86400 <= row['time'] <= now or row['image'] in seen or SEASONAL.search(row['title']):
+                continue
+            edition = (key,row['title'][:55])
+            if kind=='motifs' and edition in series:
+                continue
+            series.add(edition)
+            seen.add(row['image'])
+            motifs = [WALL_TOPICS[key.split('_')[1]]] if key.startswith('wallhaven_') else tags(row['title'])
+            if kind=='motifs' and not motifs:
+                continue
+            for tag in motifs:
+                counts[tag] = counts.get(tag,0)+1
+                publishers.setdefault(tag,set()).add(publisher)
+            focused = bool(preferred.intersection(motifs)) or any(
+                word.casefold() in row['title'].casefold() for word in keywords if word)
+            channels[kind].append(dict(row, tags=motifs, kind=kind, publisher=publisher,
+                                       updated=group['updated'], focused=focused))
+    # Count unique images, not likes or sales. Cross-source recurrence beats a single publisher's series.
+    for channel, rows in channels.items():
+        for row in rows:
+            row['tags'].sort(key=lambda tag:(-len(publishers[tag]),-counts[tag]))
+            tag = next(iter(row['tags']),None)
+            row['mentions'] = counts.get(tag,0)
+            row['publishers'] = len(publishers.get(tag,()))
+            row['evidence'] = next((evidence[t] for t in row['tags'] if t in evidence),None)
+        rows.sort(key=lambda r:(r['focused'], r['publishers'] if channel=='motifs' else r.get('favorites',0),
+                                bool(r['evidence']),r['time'],r['mentions']),reverse=True)
+        repeats = {}
+        for row in rows:
+            key = next(iter(row['tags']),row['title'])
+            row['variant'] = repeats.get(key,0)
+            repeats[key] = row['variant'] + 1
+        rows.sort(key=lambda r:(not r['focused'],r['variant'],r['publisher']!='Patternbank'))
+    return channels
+
+
 def board(snapshot, events, keywords, local_news, public_terms, now):
     groups = snapshot['groups']
     evidence = {}
@@ -247,7 +342,7 @@ def board(snapshot, events, keywords, local_news, public_terms, now):
     hot.sort(key=lambda item: (not item['focused'], item['variant'], not item['shared'], not item['evidence'],
                                item['source'] == 'Pinterest'))
     holidays, collections = event_groups(events, groups)
-    return dict(hot=hot, events=holidays, collections=collections,
+    return dict(hot=hot, events=holidays, collections=collections, **inspiration(groups,keywords,evidence,now),
                 updated=max((x['updated'] for x in hot), default=None), failed=snapshot.get('failed', []))
 
 

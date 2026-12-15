@@ -5,7 +5,7 @@ from pathlib import Path
 from time import time
 from urllib.parse import urlsplit
 
-from .pattern_feed import BRANDS, COLLECTIONS, seed
+from .pattern_feed import BRANDS, COLLECTIONS, INSPIRATION, seed
 from .phone_case_feed import FEED_ERRORS, fetch
 
 MIRROR = 'https://raw.githubusercontent.com/wengdajie/nas-image-search/pinterest-data/patterns.json'
@@ -23,7 +23,7 @@ def parse_packet(raw):
     if not isinstance(packet.get('attempted'), int) or packet['attempted'] > now + 300:
         raise ValueError('Invalid refresh date')
     for name, group in packet['groups'].items():
-        if name not in (*COLLECTIONS, 'pinterest', 'signals', 'google'):
+        if name not in (*COLLECTIONS, *INSPIRATION, 'pinterest', 'signals', 'google'):
             raise ValueError('Unknown public source')
         if not isinstance(group['updated'], int) or group['updated'] > now + 300:
             raise ValueError('Invalid source time')
@@ -32,13 +32,20 @@ def parse_packet(raw):
         for row in group['items']:
             if not isinstance(row['tags'], list) or not all(isinstance(t,str) for t in row['tags']):
                 raise ValueError('Invalid tags')
-            if name in ('signals', 'google', 'pinterest') and not isinstance(row['time'], int):
+            if name in ('signals', 'google', 'pinterest', *INSPIRATION) and not isinstance(row['time'], int):
                 raise ValueError('Missing publication date')
             if name in ('signals', 'google'):
                 if not isinstance(row['source'], str) or not valid_url(row['url'], ('news.google.com','trends.google.com')):
                     raise ValueError('Unsupported topic')
                 continue
-            brand = 'Pinterest' if name == 'pinterest' else COLLECTIONS[name][0]
+            if name.startswith('wallhaven_'):
+                if (row['source']!='Wallhaven' or not isinstance(row['title'],str)
+                        or not isinstance(row['favorites'],int) or not isinstance(row['palette'],list)
+                        or not valid_url(row['url'], ('wallhaven.cc',))
+                        or not valid_url(row['image'], ('th.wallhaven.cc',))):
+                    raise ValueError('Unsupported wallpaper')
+                continue
+            brand = 'Pinterest' if name == 'pinterest' or name in INSPIRATION else COLLECTIONS[name][0]
             if (row['source'] != brand or not isinstance(row['title'], str)
                     or not valid_url(row['url'], (urlsplit(SITES[brand]).netloc,))
                     or not valid_url(row['image'], ('cdn.shopify.com', 'i.pinimg.com'))):

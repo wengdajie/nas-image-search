@@ -15,6 +15,13 @@ _workers = local()
 _BANDS = np.random.default_rng(4832).choice(256, size=22, replace=False).reshape(2, 11)
 _POWERS = 1 << np.arange(11, dtype=np.uint16)
 _SKETCH_WORDS = 64
+_FOLDED = _SKETCH_WORDS // 2
+
+
+def _fold(sketch):
+    # Fold each ORB band separately. Original sketches remain intact in SQLite.
+    halves = np.frombuffer(sketch,dtype='<u8').reshape(2,2,-1)
+    return (halves[:,0] | halves[:,1]).ravel()
 
 
 def describe(image):
@@ -44,7 +51,7 @@ def _unpack(packed):
 class RegionIndex:
     # Sketch pages live in the OS file cache and can be reclaimed under pressure.
     record = np.dtype([('id', 'u1', 32), ('row_number', '<i8'),
-                       ('matrix', '<u8', _SKETCH_WORDS), ('density', '<f4')])
+                       ('matrix', '<u8', _FOLDED), ('density', '<f4')])
 
     def __init__(self, rows, directory):
         self.file = TemporaryFile(dir=directory)
@@ -52,13 +59,13 @@ class RegionIndex:
         self._lock = Lock()
         rows = iter(rows)
         count = 0
-        frequency = np.zeros(_SKETCH_WORDS * 64, dtype=np.uint32)
+        frequency = np.zeros(_FOLDED * 64, dtype=np.uint32)
         while batch := list(islice(rows, 1024)):
             page = np.empty(len(batch), dtype=self.record)
             for i, (row_number, identity, sketch) in enumerate(batch):
                 page['row_number'][i] = row_number
                 page['id'][i] = np.frombuffer(bytes.fromhex(identity), dtype='u1')
-                page['matrix'][i] = np.frombuffer(sketch, dtype='<u8')
+                page['matrix'][i] = _fold(sketch)
             page['density'] = np.sqrt(np.bitwise_count(page['matrix']).sum(axis=1, dtype=np.uint16))
             sample = np.ascontiguousarray(page['matrix'][::32])
             frequency += np.unpackbits(sample.view('u1'), axis=1).sum(axis=0, dtype=np.uint32)
@@ -83,10 +90,11 @@ class RegionIndex:
         for blob in (sketch, secondary):
             if not blob:
                 continue
-            bits = np.unpackbits(np.frombuffer(blob, dtype='u1')).astype(bool)
+            folded = _fold(blob)
+            bits = np.unpackbits(folded.view('u1')).astype(bool)
             if bits.any():
                 infrequent = self.frequency <= np.median(self.frequency[bits])
-                queries.append((np.frombuffer(blob, dtype='<u8'), np.packbits(bits & infrequent).view('<u8')))
+                queries.append((folded, np.packbits(bits & infrequent).view('<u8')))
         if not queries:
             return {}
         if hasattr(os, 'posix_fadvise'):

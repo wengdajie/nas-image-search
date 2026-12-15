@@ -1059,7 +1059,8 @@ class Library:
                 self.region_cached_revision = self.cached_revision
             return self.search_index, self.region_index
 
-    def search(self, query, limit=60, *, analysis=None, include=None, interactive=False, crop=False, on_candidates=None):
+    def search(self, query, limit=60, *, analysis=None, include=None, interactive=False, crop=False,
+               on_candidates=None, similar=False):
         recent = None
         stable_revision = None
         if interactive:
@@ -1078,8 +1079,8 @@ class Library:
         started = monotonic()
         region_ready = (regions is not None and len(regions.rows) > 0
                         and (self.region_complete or not self.search_background))
-        ranked = index.search(query, limit, include, recent, original=analysis is not None and not crop,
-                              minimum=ORIGINAL_MIN_SCORE if region_ready and not include else None)
+        ranked = index.search(query, limit, include, recent, original=analysis is not None and not crop and not similar,
+                              minimum=ORIGINAL_MIN_SCORE if region_ready and not include and not similar else None)
         shortlist_ms = round((monotonic() - started) * 1000)
         def payload(matches):
             if matches and (stable_revision is None or stable_revision != self.search_revision
@@ -1101,7 +1102,11 @@ class Library:
             if first['items']:
                 on_candidates(first)
 
-        if on_candidates and whole:
+        if similar and (whole or regions is None or include):
+            return payload([(asset,score,'whole' if score>=ORIGINAL_MIN_SCORE else None) for asset,score in ranked])
+        if similar and on_candidates and ranked:
+            publish([(asset,score,None) for asset,score in ranked[:6]])
+        elif on_candidates and whole:
             publish(whole)
         if exact:
             regions = None
@@ -1110,6 +1115,10 @@ class Library:
         local_timing = {}
         refined = self._verify_regions(analysis, ranked, regions, limit, allowed, local_timing,
                                        publish if on_candidates else None)
+        if similar:
+            # Keep the verified design ahead of globally similar backgrounds.
+            matched = {a[1] for a,_,_ in refined}
+            refined = (refined + [(a,score,None) for a,score in ranked if a[1] not in matched])[:limit]
         result = payload(refined)
         result['timing_ms'] = dict(shortlist=shortlist_ms,
                                    local=round((monotonic() - started) * 1000) - shortlist_ms, **local_timing)
@@ -1144,7 +1153,7 @@ class Library:
                 timing['regions'] = round((monotonic() - started) * 1000)
         verifier = Verifier(packed)
         metadata = {asset[1]: asset for asset, _ in ranked}
-        batches = [candidates[:6], candidates[6:]] if publish and len(candidates) > 6 else [candidates]
+        batches = [candidates[:6], candidates[6:]] if len(candidates) > 6 else [candidates]
         def ordered():
             return sorted(results.values(), key=lambda value: (
                 -(value[1] >= 98.5 and value[2] == 'whole'), -(value[2] == 'region'), -value[1], value[0][0]))[:limit]
@@ -1167,6 +1176,8 @@ class Library:
                            for identity, score in verified.items() if identity in metadata)
             if verified and publish and index + 1 < len(batches):
                 publish(ordered())
+            if len(locations) >= 16 and any(score >= 90 for score in verified.values()):
+                break
         return ordered()
 
     def _region_rows(self, candidates, locations, timing):

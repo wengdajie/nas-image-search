@@ -123,7 +123,7 @@ def create_app(config=None):
     def headers(response):
         response.headers['X-Content-Type-Options'] = 'nosniff'
         response.headers['Content-Security-Policy'] = (
-            "default-src 'self'; img-src 'self' data: blob: https://cdn.shopify.com https://i.pinimg.com; object-src 'none'; "
+            "default-src 'self'; img-src 'self' data: blob: https://cdn.shopify.com https://i.pinimg.com https://th.wallhaven.cc; object-src 'none'; "
             "base-uri 'none'; frame-ancestors 'none'; form-action 'self' https://lens.google.com https://www.google.com"
         )
         cacheable_thumb = request.endpoint in ('thumb', 'detail_preview', 'files.file_thumbnail') and response.status_code in (200,304)
@@ -291,14 +291,13 @@ def create_app(config=None):
                     while library.search_index is None and perf_counter()-started < 90:
                         sleep(.25)
                 result = library.search(image, limit, include=include,
-                                         analysis=analysis if mode == 'original' else None, crop=bool(focus),
+                                         analysis=analysis, similar=mode == 'similar', crop=bool(focus),
                                          interactive=True, on_candidates=report if progressive else None)
                 result['elapsed_ms'] = max(1, round((perf_counter() - started)*1000))
                 if need_preview:
                     result['preview'] = 'data:image/png;base64,'+b64encode(png_bytes(preview)).decode('ascii')
                 result['mode'] = mode
-                if mode == 'original':
-                    result['region_indexing'] = library.search_background and not library.region_complete
+                result['region_indexing'] = library.search_background and not library.region_complete
                 return result
 
             def with_context():

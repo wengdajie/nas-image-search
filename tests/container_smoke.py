@@ -603,6 +603,20 @@ assert [entry['days'] for entry in selected] == [31, 365] and examples['hearts']
 ranked = board(snapshot, [], ['豹纹'], [], [], int(time()))
 assert ranked['hot'][0]['focused'] and '豹纹' in ranked['hot'][0]['tags']
 assert any(row['shared'] for row in ranked['hot'])
+stamp = int(time())
+def art_pin(n, title, age=1):
+    return dict(title=title, image=f'https://i.pinimg.com/{n}.jpg', time=stamp-age*86400,
+                url=f'https://www.pinterest.com/pin/{n}/', source='Pinterest', tags=[])
+sources = {'patternbank':[art_pin(1,'Floral garden'),art_pin(2,'Floral garden'),art_pin(3,'Dots',31)],
+           'wallpaperdirect':[art_pin(4,'Flower sketch')], 'wallpaperscraft':[art_pin(5,'Ocean waves')],
+           'wallhaven_nature':[dict(art_pin(6,'Scenery'), image='https://th.wallhaven.cc/orig/ab/abcdef.jpg',
+                                    source='Wallhaven', url='https://wallhaven.cc/w/abcdef',favorites=12,palette=['#112233'])]}
+packet = dict(groups={k:dict(items=v,updated=stamp) for k,v in sources.items()})
+ideas = board(packet, [], ['花卉'], [], [], stamp)
+assert len(ideas['wallpapers']) == 2 and len(ideas['motifs']) == 2
+assert all(p['publishers']==2 and p['focused'] for p in ideas['motifs'])
+assert not board(packet, [], [], [], [], stamp+31*86400)['wallpapers']
+assert parse_packet(json.dumps(dict(packet,attempted=stamp)))['groups']==packet['groups']
 assert not pins(b'<rss><channel><item><title>old</title><pubDate>Wed, 24 Apr 2024 12:00:00 GMT</pubDate></item></channel></rss>', 1797200000)
 product = dict(title='Floral Phone Case', handle='floral-case', images=[dict(src='https://cdn.shopify.com/s/files/1/a.webp?v=42')])
 assert products(json.dumps(dict(products=[product])), VC, 1)[0]['tags'] == ['花卉']
@@ -707,6 +721,9 @@ with TemporaryDirectory() as temp:
         result = art_library.search(scene, analysis=scene, interactive=True)
         assert [item['name'] for item in result['items']] == ['true-artwork.png'], result
         assert result['items'][0]['evidence'] == 'region'
+        similar = art_library.search(scene, analysis=scene, interactive=True, similar=True, limit=2)
+        assert similar['items'][0]['name']=='true-artwork.png' and similar['items'][0]['evidence']=='region'
+        assert similar['items'][1]['name']=='same-color-distractor.png'
         missing = Image.new('RGB', (420, 300), 'gold')
         assert art_library.search(missing, analysis=missing, interactive=True)['items'] == []
     with closing(art_library.connect()) as db, db:
