@@ -16,7 +16,7 @@ from urllib.request import Request, build_opener
 from flask import jsonify, request
 
 from .pinterest_public import NoRedirect
-from .events import SHANGHAI, gallery_today
+from .events import SHANGHAI, gallery_today, MARKETS
 
 ENDPOINTS = {
     'dingtalk': r'https://oapi\.dingtalk\.com/robot/send\?access_token=[A-Za-z0-9_-]+',
@@ -65,6 +65,8 @@ def bind_notifications(app, library):
             CREATE INDEX IF NOT EXISTS webhook_due ON webhook_deliveries(state,due);
             UPDATE webhook_deliveries SET state='failed', error='容器重启，发送结果未知' WHERE state='sending';
         """)
+        if 'markets' not in {r[1] for r in db.execute('PRAGMA table_info(webhook_channels)')}:
+            db.execute("ALTER TABLE webhook_channels ADD COLUMN markets TEXT NOT NULL DEFAULT '[\"GB\"]'")
     wake, gate = Event(), Lock()
 
     def compose(channel, current):
@@ -89,8 +91,24 @@ def bind_notifications(app, library):
                 lines.append('Pinterest 关注关键词 · ' + '、'.join(words))
             lines.append('https://trends.pinterest.com/')
         if 'radar' in topics:
-            events = app.extensions['events_calendar']('GB')['items'][:limit]
-            lines.append('英国活动与节日 · ' + '、'.join(event['date'][5:] + ' ' + event['name'] for event in events))
+            markets = json.loads(channel['markets'])
+            # Leave room for every site within the shortest platform limit.
+            prefix = '\n'.join(lines).encode()
+            if len(prefix) > 760:
+                lines = [prefix[:757].decode(errors='ignore') + '…']
+            budget = (1890 - len('\n'.join(lines).encode())) // len(markets) - 1
+            for market in markets:
+                events = app.extensions['events_calendar'](market)['items'][:limit]
+                title = MARKETS[market][0] + '活动与节日 · '
+                line = title
+                for event in events:
+                    new = line + ('、' if line != title else '') + event['date'][5:] + ' ' + event['name']
+                    if len(new.encode()) > budget:
+                        if line == title:
+                            line = new.encode()[:budget-3].decode(errors='ignore') + '…'
+                        break
+                    line = new
+                lines.append(line if events else title + '暂无活动')
         message = '\n'.join(lines).encode()
         return message.decode() if len(message) <= 1900 else message[:1897].decode(errors='ignore') + '…'
 
@@ -161,11 +179,11 @@ def bind_notifications(app, library):
     def webhooks():
         with closing(library.connect()) as db, db:
             if request.method == 'GET':
-                channels = db.execute('''SELECT id,name,platform,daily,enabled,topics,item_limit
+                channels = db.execute('''SELECT id,name,platform,daily,enabled,topics,item_limit,markets
                                          FROM webhook_channels ORDER BY id''')
                 history = db.execute('''SELECT channel,day,created,attempts,state,error FROM webhook_deliveries
                                         ORDER BY id DESC LIMIT 25''')
-                return jsonify(channels=[dict(row, topics=json.loads(row['topics'])) for row in channels],
+                return jsonify(channels=[dict(row, topics=json.loads(row['topics']), markets=json.loads(row['markets'])) for row in channels],
                                history=[dict(row) for row in history])
             data = request.get_json(silent=True)
             if not isinstance(data, dict):
@@ -181,6 +199,11 @@ def bind_notifications(app, library):
                     and isinstance(topics, list) and 1 <= len(topics) <= len(TOPICS)
                     and all(topic in TOPICS for topic in topics)):
                 return jsonify(error='请检查频道、北京时间和推送内容'), 400
+            markets = data.get('markets', ['GB'])
+            if (not isinstance(markets, list) or len(markets)>len(MARKETS)
+                    or any(not isinstance(m,str) or m not in MARKETS for m in markets)
+                    or ('radar' in topics and not markets)):
+                return jsonify(error='请至少选择一个有效的节日站点'), 400
             if key is not None:
                 previous = db.execute('SELECT platform,url,secret FROM webhook_channels WHERE id=?',
                                       (key,)).fetchone() if type(key) is int else None
@@ -190,14 +213,14 @@ def bind_notifications(app, library):
                     url, secret = previous['url'], secret or previous['secret']
             if not re.fullmatch(ENDPOINTS[platform], url) or not urlsplit(url).hostname:
                 return jsonify(error='请填写该平台的官方群机器人 Webhook 地址'), 400
-            fields = (name.strip(), platform, url, secret.strip(), daily, enabled, json.dumps(topics), limit)
+            fields = (name.strip(), platform, url, secret.strip(), daily, enabled, json.dumps(topics), limit, json.dumps(list(dict.fromkeys(markets)) or ['GB']))
             if key is None:
                 if db.execute('SELECT count(*) FROM webhook_channels').fetchone()[0] >= 12:
                     return jsonify(error='最多设置 12 个推送频道'), 400
-                key = db.execute('INSERT INTO webhook_channels VALUES (NULL,?,?,?,?,?,?,?,?)', fields).lastrowid
+                key = db.execute('INSERT INTO webhook_channels VALUES (NULL,?,?,?,?,?,?,?,?,?)', fields).lastrowid
             else:
                 db.execute('''UPDATE webhook_channels SET name=?,platform=?,url=?,secret=?,daily=?,
-                              enabled=?,topics=?,item_limit=? WHERE id=?''', (*fields, key))
+                              enabled=?,topics=?,item_limit=?,markets=? WHERE id=?''', (*fields, key))
         wake.set()
         return jsonify(id=key)
 

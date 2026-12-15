@@ -34,6 +34,10 @@ with TemporaryDirectory() as tmp:
         templates=[preview('blue'),preview('red')], x='0', y='0', width='100', height='100',
         radius='0', layer='back', fit='cover')).status_code==201
     ids=[str(t['id']) for t in client.get('/api/catalog').json['templates']]
+    prompts='/api/admin/studio-prompts'
+    assert client.post(prompts,headers=csrf,json={'score':'','product':'a'}).status_code==400
+    assert client.post(prompts,headers=csrf,json={'score':'关注色温','product':'窗边静物'}).status_code==200
+    assert client.get(prompts).json['values']['score']=='关注色温'
     def score(items):
         return client.post(endpoint,headers=csrf,data=dict(model=model,art=preview('white'),
                            ids=items,renders=[preview('green') for i in items]))
@@ -48,7 +52,7 @@ with TemporaryDirectory() as tmp:
         assert client.post('/api/catalog/straps',headers=csrf,data=dict(
             images=preview('orange'),name='橙色挂绳',mode='overlay')).status_code==400
         assert client.post('/api/catalog/straps',headers=csrf,data=dict(
-            images=preview('orange'),name='橙色挂绳',mode='side')).status_code==200
+            images=preview('orange'),name='橙色挂绳',mode='side',audience='女性')).status_code==200
         strap = str(client.get('/api/catalog').json['straps'][0]['id'])
         def combinations(accessories, versions):
             return client.post(endpoint,headers=csrf,data=dict(model=model,art=preview('white'),ids=ids[:1]*2,
@@ -58,6 +62,8 @@ with TemporaryDirectory() as tmp:
         combo = combinations(['0',strap],['1-0','1-1'])
         assert combo.status_code==200 and [r['strap_id'] for r in combo.json['items']]==[int(strap),0]
         assert json.loads(ask_score.call_args.args[3])[1]['strap']=='橙色挂绳'
+        assert json.loads(ask_score.call_args.args[3])[1]['audience']=='女性'
+        assert '关注色温' in ask_score.call_args.args[5]
         answer['items'][0]['color']=110
         ask_score.return_value=json.dumps(answer)
         assert score(ids).status_code==502
@@ -91,6 +97,19 @@ with TemporaryDirectory() as tmp:
             if not wait or row['state'] not in ('running','queued'):return row
             sleep(.03)
         raise AssertionError(row)
+    with patch('app.ai_workflows.ask',return_value='红花') as vision, \
+         patch('app.ai_workflows.draw',return_value=['stub']) as generate, \
+         patch('app.ai_workflows.image_result',return_value=(png,'.png')):
+        r=client.post('/api/ai/jobs',headers=csrf,data=dict(tool='t2i',product='1',ratio='9:16',
+                       images=[preview('red'),preview('blue')]))
+        assert r.status_code==202, r.json
+        job=get(r.json['id'])
+        assert job['state']=='done' and vision.call_count==1,job
+        args=generate.call_args.args
+        assert '窗边静物' in args[3] and '红花' in args[3] and len(args[4])==2 and args[5]=='1:1'
+        status=client.get('/api/ai/jobs/'+job['id']+'/status').json
+        with client.get(status['url']) as result:
+            assert Image.open(BytesIO(result.data)).size==(160,160)
     with patch('app.ai_workflows.draw',side_effect=[['one'],ProviderError('one rejected'),['three']]) as draw, \
          patch('app.ai_workflows.image_result',return_value=(png,'.png')):
         batch=submit('one.png','two.png','three.png')

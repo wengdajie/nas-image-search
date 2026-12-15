@@ -17,7 +17,7 @@ function renderStraps() {
     const button = element("button");
     button.type = "button";
     if (item) button.append(catalogThumb(strapUrl(item)));
-    button.append(item?.name || "不加挂绳");
+    button.append(item ? item.name+" · "+item.audience : "不加挂绳");
     button.setAttribute("aria-pressed", String(item ? studio.straps.has(item.id) : studio.plain));
     button.onclick = () => {
       if (!item) studio.plain = !studio.plain;
@@ -284,6 +284,7 @@ byId("studio-run").onclick = async () => {
         card.append(img, element("strong", "", item.name));
         card.onclick = () => viewStudioImage(url, group.name, item.name);
         registerVariant(wrapper,item,preview,small);
+        addProductAction(wrapper,blob);
         done++;
       } catch {
         if (ticket !== studio.generation) return;
@@ -295,6 +296,7 @@ byId("studio-run").onclick = async () => {
   }
   studio.pending = false;
   studioControls();
+  byId("product-bar").hidden = !done;
   byId("studio-review").hidden = !done;
   reviewControls();
   feedback("studio-status", "已合成 " + done + " 款" + (failed ? "，失败 " + failed + " 款" : "") +
@@ -353,6 +355,9 @@ async function loadReviewModels(setup) {
     if (studio.setup !== setup) return;
     const old = reviewModel.value;
     review.config = config;
+    const draw=byId("product-model"), previous=draw.value;
+    draw.replaceChildren(...config.draw.map(name=>new Option(name,name)));
+    if (config.draw.includes(previous)) draw.value=previous;
     reviewModel.replaceChildren(...config.models.map(name => new Option(name,name)));
     if (config.models.includes(old)) reviewModel.value = old;
   } catch (err) {
@@ -360,6 +365,63 @@ async function loadReviewModels(setup) {
     review.error = err.message;
   }
   reviewControls();
+}
+
+function addProductAction(wrapper,blob) {
+  const button=element("button","product-generate","生成主图 1:1");
+  button.type="button";
+  button.title="使用当前款式和图案，调用视觉及绘图模型，可能产生费用";
+  const result=element("div","product-result");
+  result.setAttribute("role","status");
+  wrapper.append(button,result);
+  const ticket=studio.generation;
+  button.onclick=async()=>{
+    if(button.disabled) return;
+    button.disabled=true;
+    let submitted=false;
+    try {
+      if(!review.config?.configured) throw new Error("请先配置 AI 接口");
+      const form=new FormData();
+      form.set("tool","t2i");
+      form.set("product","1");
+      form.set("chat_model",reviewModel.value);
+      form.set("draw_model",byId("product-model").value);
+      form.append("images",blob,"mockup.png");
+      const art=await reviewArt(studio.art);
+      if(ticket!==studio.generation) return;
+      form.append("images",art,"art.jpg");
+      result.textContent="正在提交…";
+      const {id}=await api("/api/ai/jobs",{method:"POST",headers:{"X-NAS-CSRF":workspaceAccount.csrf},body:form});
+      submitted=true;
+      for(let i=0;i<420 && ticket===studio.generation;i++){
+        await new Promise(resolve=>setTimeout(resolve,2400));
+        if(ticket!==studio.generation) return;
+        const job=await api("/api/ai/jobs/"+id+"/status");
+        if(job.url){
+          const image=element("img"),link=element("a","text-button","下载主图");
+          image.src=job.url;
+          image.alt="商品主图";
+          link.href=job.url+"?download=1";
+          const view=element("a");
+          view.href=job.url;
+          view.target="_blank";
+          view.rel="noopener";
+          view.append(image);
+          result.replaceChildren(view,link);
+          button.textContent="重新生成主图";
+          return;
+        }
+        if(!["queued","running"].includes(job.state)){
+          submitted=false;
+          throw new Error(job.problem||"任务已停止");
+        }
+        result.textContent=job.state==="queued"?"已排队":"分析与绘图中…";
+      }
+      result.textContent="请在 AI 工作区查看进度";
+    }catch(err){
+      result.textContent=submitted?"请在 AI 工作区核对任务后再试":err.message;
+    }finally{button.disabled=false;}
+  };
 }
 
 function clearScores() {
@@ -372,6 +434,7 @@ function resetReview() {
   review.running = false;
   review.variants = [];
   clearScores();
+  byId("product-bar").hidden = true;
   byId("studio-review").hidden = true;
 }
 function registerVariant(wrapper,item,preview,small) {

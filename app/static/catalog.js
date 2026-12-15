@@ -94,7 +94,7 @@ function renderCatalog() {
   }
   if (catalogState.active === "straps") byId("strap-list").replaceChildren(...catalogState.straps.map(item => {
     const li = element("li");
-    li.append(catalogThumb(strapUrl(item)),element("span","",item.name + (item.mode==="side" ? " · 并排对色" : " · 透明叠加")),
+    li.append(catalogThumb(strapUrl(item)),element("span","",item.name + " · " + item.audience + (item.mode==="side" ? " · 并排对色" : " · 透明叠加")),
       catalogButton("编辑",()=>editStrap(item)),removeCatalogItem("/straps/"+item.id,item.name));
     return li;
   }));
@@ -117,6 +117,7 @@ function editStrap(item) {
   strapForm.elements.images.multiple = !item;
   byId("strap-cancel").hidden = !item;
   strapForm.elements.namedItem("name").value = item?.name || "";
+  strapForm.elements.audience.value = item?.audience || "中性";
   strapForm.elements.mode.value = item?.mode || "side";
   if (item) strapForm.elements.namedItem("name").focus();
 }
@@ -212,6 +213,14 @@ function setTemplateEdit(items = null) {
   if (items) templateForm.elements.product_group.focus();
 }
 
+const promptForm=byId("studio-prompts");
+function fillStudioPrompts(values) {
+  for (const key of ["product","score"]) promptForm.elements[key].value=values[key];
+}
+catalogAction(promptForm,async data=>{
+  await adminChange("/api/admin/studio-prompts","POST",Object.fromEntries(data));
+  feedback("catalog-feedback","主图和搭配评分提示词已保存。");
+});
 async function selectSettings(section) {
   catalogState.active = section;
   const ticket = ++catalogState.ticket;
@@ -221,7 +230,12 @@ async function selectSettings(section) {
   if (["sizes","mockups","straps"].includes(section) && catalogState.loaded) renderCatalog();
   else feedback("catalog-feedback", "正在读取当前设置…");
   try {
-    if (section === "webhooks") await loadWebhooks();
+    if (section === "studio-prompts") {
+      const config=await api("/api/admin/studio-prompts");
+      if(ticket!==catalogState.ticket) return;
+      fillStudioPrompts(config.values);
+      byId("reset-prompts").onclick=()=>fillStudioPrompts(config.defaults);
+    } else if (section === "webhooks") await loadWebhooks();
     else if (section === "users") await loadMembers();
     else if (section === "ai") await loadAiSettings();
     else await (section === "trends" ? loadMarketSettings() : refreshCatalog());

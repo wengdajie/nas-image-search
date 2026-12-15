@@ -5,6 +5,8 @@ import logging
 import os
 import re
 import stat
+from urllib.parse import quote
+from zipfile import ZipFile
 from contextlib import closing
 from pathlib import Path, PurePosixPath
 from threading import Lock, Thread
@@ -193,6 +195,59 @@ def bind_details(app, library):
                                           if labels.get(g['name']) in g['options']}))
         return jsonify(items=items, page=page, total=total, page_size=PAGE_SIZE, groups=groups,
                        configured=bool(cfg['folder']), scope=key)
+
+    @app.get('/api/detail/archive')
+    def detail_archive():
+        template = request.args.get('template')
+        group = request.args.get('group', '')
+        kind = request.args.get('kind', 'psd')
+        with closing(library.connect()) as db:
+            cfg = config(db)
+            root, key = current_scope(cfg)
+            row = db.execute('SELECT files FROM detail_templates WHERE scope=? AND path=?',
+                             (key, template)).fetchone()
+        if not row or key != request.args.get('scope') or kind not in ('psd', 'lens'):
+            return jsonify(error='模板已更改，请刷新列表'), 404
+        if kind == 'lens' and '镜头' not in item_name(template, cfg['folder']):
+            return jsonify(error='仅镜头素材支持全格式下载'), 400
+        files = [name for name in json.loads(row[0])
+                 if (kind == 'lens' or Path(name).suffix.lower() == '.psd')
+                 and (not group or (name.rpartition('/')[0] or '.') == group)
+                 and not any(c in name for c in ('\\', ':')) and '..' not in PurePosixPath(name).parts]
+        if not files:
+            return jsonify(error='所选分类没有可下载的文件'), 404
+        base = Path(cfg['folder']) / template
+        # A non-seekable sink emits ZIP64 data descriptors. Never spool large PSDs to RAM or NAS.
+        class Sink:
+            def __init__(self):
+                self.data = bytearray()
+
+            def write(self, data):
+                self.data.extend(data)
+                return len(data)
+
+            def flush(self):
+                pass
+
+            def take(self):
+                chunk = bytes(self.data)
+                self.data.clear()
+                return chunk
+
+        def generate():
+            sink = Sink()
+            with ZipFile(sink, 'w') as archive:
+                for name in files:
+                    with open_scoped_file(root, base / name) as source, archive.open(name, 'w', force_zip64=True) as target:
+                        while chunk := source.read(256 * 1024):
+                            target.write(chunk)
+                            yield sink.take()
+            yield sink.take()
+
+        name = item_name(template, cfg['folder']) + '-' + (group.replace('/', '-') if group else kind) + '.zip'
+        response = app.response_class(generate(), mimetype='application/zip')
+        response.headers['Content-Disposition'] = "attachment; filename=templates.zip; filename*=UTF-8''" + quote(name, safe='')
+        return response
 
     @app.get('/api/detail/preview')
     def detail_preview():

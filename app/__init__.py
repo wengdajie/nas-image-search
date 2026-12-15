@@ -1,6 +1,8 @@
 """HTTP entry points for the local NAS gallery."""
 
 import io
+from datetime import datetime, timedelta
+from .events import SHANGHAI
 import os
 import secrets
 import json
@@ -153,6 +155,19 @@ def create_app(config=None):
     @lru_cache(maxsize=32)
     def recent_codes(revision, filename, size, order):
         return library.gallery(1, size, filename=filename, name_mode='prefix', order=order, quick=True)
+
+    @app.get('/api/gallery/arrivals')
+    def arrivals():
+        day = datetime.now(SHANGHAI).replace(hour=0,minute=0,second=0,microsecond=0)
+        slides = []
+        for offset in range(7):
+            date = day - timedelta(days=offset)
+            start = int(date.timestamp()) * 1000
+            results = library.gallery(1, 12, added_from=start, added_until=start+86400000, quick=True)
+            for i in range(0, len(results['items']), 6):
+                slides.append(dict(date=date.date().isoformat(),folder=results['folder'],
+                                   items=results['items'][i:i+6]))
+        return jsonify(slides=slides)
 
     @app.get('/api/gallery')
     def gallery():

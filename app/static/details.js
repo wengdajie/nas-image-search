@@ -24,6 +24,36 @@ function detailBadges(item) {
   return [...Object.values(item.labels), ...item.tags].map(name => element("span", "detail-badge", name));
 }
 
+// Match the NAS's single render slot. Native browser formats still load directly.
+const detailQueue = new Set();
+let detailRendering = false;
+function pumpDetailQueue() {
+  if (detailRendering) return;
+  for (const image of detailQueue) {
+    detailQueue.delete(image);
+    if (!image.isConnected) continue;
+    detailObserver.unobserve(image);
+    detailRendering=true;
+    const release=()=>{
+      image.removeEventListener("load",release);
+      image.removeEventListener("error",release);
+      detailRendering=false;
+      pumpDetailQueue();
+    };
+    image.addEventListener("load",release);
+    image.addEventListener("error",release);
+    image.loading="eager";
+    image.src=image.dataset.preview;
+    return;
+  }
+}
+const detailObserver=new IntersectionObserver(entries=>{
+  for(const {target,isIntersecting} of entries){
+    if(isIntersecting && target.isConnected) detailQueue.add(target);
+    else detailQueue.delete(target);
+  }
+  pumpDetailQueue();
+},{rootMargin:"120px"});
 function detailImage(scope, item, filename, linkToOriginal) {
   const params = new URLSearchParams({scope, template: item.id, file: filename});
   const src = "/api/detail/preview?" + params;
@@ -38,11 +68,18 @@ function detailImage(scope, item, filename, linkToOriginal) {
   image.alt = filename;
   image.loading = "lazy";
   image.decoding = "async";
+  const requestPreview=()=>{
+    if(/\.(png|jpe?g|webp|gif|bmp|ico)$/i.test(filename)) image.src=src;
+    else {
+      image.dataset.preview=src;
+      detailObserver.observe(image);
+    }
+  };
   let attempts = 0;
   image.onerror = () => {
     if (!image.isConnected) return;
     if (++attempts <= 4) {
-      setTimeout(() => { if (image.isConnected) image.src = src; }, attempts * 1800 + Math.random() * 600);
+      setTimeout(() => { if (image.isConnected) requestPreview(); }, attempts * 1800 + Math.random() * 600);
       return;
     }
     const retry = element("button", "text-button", "重新载入预览");
@@ -51,16 +88,40 @@ function detailImage(scope, item, filename, linkToOriginal) {
       event.preventDefault();
       attempts = 0;
       retry.replaceWith(image);
-      image.src = src;
+      requestPreview();
     };
     image.replaceWith(retry);
   };
-  image.src = src;
+  requestPreview();
   frame.append(image);
   return frame;
 }
 
-function openDetail(item) {
+function detailTools(item,scope,tools,render,initial="") {
+  const lens=item.name.includes("镜头");
+  const parent=name=>name.includes("/") ? name.slice(0,name.lastIndexOf("/")) : ".";
+  const groups=new Map();
+  if(lens) for(const file of item.files) groups.set(parent(file),(groups.get(parent(file))||0)+1);
+  const select=element("select");
+  select.setAttribute("aria-label","镜头素材分类");
+  select.append(new Option("全部镜头 · "+item.files.length,""));
+  for(const [path,count] of groups) select.append(new Option((path==="."?"根目录":path)+" · "+count,path));
+  select.value=initial;
+  const link=element("a","button secondary");
+  tools.replaceChildren();
+  if(groups.size) tools.append(select);
+  tools.append(link);
+  select.onchange=()=>{
+    const files=select.value ? item.files.filter(f=>parent(f)===select.value) : item.files;
+    const count=lens ? files.length : files.filter(f=>/\.psd$/i.test(f)).length;
+    link.textContent=lens ? "打包下载 · "+count : count ? "打包下载 PSD · "+count : "暂无 PSD";
+    link.href="/api/detail/archive?"+new URLSearchParams({scope,template:item.id,kind:lens?"lens":"psd",group:select.value});
+    if(!count) link.removeAttribute("href");
+    render(files,select.value);
+  };
+  select.onchange();
+}
+function openDetail(item,group="") {
   const scope = detailState.scope;
   detailState.editing = {item, scope};
   label("detail-preview-title", item.name);
@@ -73,11 +134,14 @@ function openDetail(item) {
     detailLabelForm.elements.tags.value = item.tags.join("，");
     feedback("detail-label-status", "");
   }
-  byId("detail-preview-images").replaceChildren(...item.files.map(filename => {
-    const li = element("li");
-    li.append(detailImage(scope, item, filename, true), element("span", "detail-filename", filename));
-    return li;
-  }));
+  detailTools(item,scope,byId("detail-downloads"),files=>{
+    label("detail-preview-meta",files.length+" 张图片 · 点击查看原尺寸预览");
+    byId("detail-preview-images").replaceChildren(...files.map(filename => {
+      const li = element("li");
+      li.append(detailImage(scope, item, filename, true), element("span", "detail-filename", filename));
+      return li;
+    }));
+  },group);
   byId("detail-preview-dialog").showModal();
 }
 
@@ -85,16 +149,20 @@ function detailCard(item, scope) {
   const card = element("li", "detail-card");
   const title = element("button", "detail-title-link", item.name);
   title.type = "button";
-  title.onclick = () => openDetail(item);
   const head = element("header", "detail-card-head");
   head.append(title, element("span", "detail-count", item.files.length + " 张"));
   const mosaic = element("div", "detail-mosaic");
   mosaic.tabIndex = 0;
   mosaic.setAttribute("aria-label", item.name + "组合预览");
-  for (const filename of item.files) mosaic.append(detailImage(scope, item, filename, false));
+  const tools=element("div","detail-tools");
+  detailTools(item,scope,tools,(files,group)=>{
+    title.onclick=()=>openDetail(item,group);
+    mosaic.replaceChildren(...files.slice(0,12).map(filename=>detailImage(scope,item,filename,false)));
+    if (files.length>12) mosaic.append(catalogButton("查看全部 "+files.length+" 张",title.onclick));
+  });
   const badges = element("div", "detail-badges");
   badges.append(...detailBadges(item));
-  card.append(head, mosaic, badges);
+  card.append(head, tools, mosaic, badges);
   return card;
 }
 

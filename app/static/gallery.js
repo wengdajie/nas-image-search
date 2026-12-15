@@ -201,6 +201,9 @@ function stopThumbs() {
     image.removeAttribute("src");
   }
   activeThumbs.clear();
+  if(state.view==="gallery") for(const img of document.querySelectorAll(".arrival-images img")) {
+    if(!img.naturalWidth) thumbObserver.observe(img);
+  }
 }
 
 function makeCard(item, folder, first, downloadOnly) {
@@ -306,6 +309,66 @@ function displayGalleryOptions() {
   grid.style.setProperty("--thumbnail-size", byId("gallery-scale").value + "px");
   grid.style.setProperty("--thumbnail-column", (Number(byId("gallery-scale").value) + 24) + "px");
 }
+
+const arrivals={slides:[],index:0,paused:matchMedia("(prefers-reduced-motion: reduce)").matches,loaded:0};
+function showArrival(step=0) {
+  const box=byId("arrival-banner"), n=arrivals.slides.length;
+  if(!n || state.view!=="gallery") return;
+  arrivals.index=(arrivals.index+step+n)%n;
+  const slide=arrivals.slides[arrivals.index];
+  const title=element("div","arrival-copy");
+  const date=slide.date.slice(5).replace("-"," / ");
+  const open=element("button","arrival-link","查看当日新增 →");
+  open.onclick=()=>{
+    byId("gallery-from").value=byId("gallery-until").value=slide.date;
+    applyGalleryFilters();
+  };
+  title.append(element("small","","每日新增  /  近七日"),element("strong","",date),open);
+  const photos=element("div","arrival-images");
+  for(const item of slide.items){
+    const button=element("button"),img=element("img");
+    img.dataset.thumb=item.thumbnail;
+    img.alt=item.name;
+    thumbObserver.observe(img);
+    button.onclick=()=>openAsset(item,slide.folder);
+    button.append(img);
+    photos.append(button);
+  }
+  const controls=element("div","arrival-controls");
+  for(const [name,text,action] of [["上一组","‹",()=>showArrival(-1)],["下一组","›",()=>showArrival(1)]]){
+    const button=element("button","",text);
+    button.setAttribute("aria-label",name);
+    button.onclick=action;
+    controls.append(button);
+  }
+  const pause=element("button","",arrivals.paused?"播放":"暂停");
+  pause.onclick=()=>{arrivals.paused=!arrivals.paused;pause.textContent=arrivals.paused?"播放":"暂停";};
+  controls.append(pause);
+  controls.hidden=n<2;
+  for(const old of box.querySelectorAll("img")) thumbObserver.unobserve(old);
+  box.replaceChildren(title,photos,controls);
+}
+async function loadArrivals() {
+  const now=Date.now();
+  if(now-arrivals.loaded<180000) {
+    if(arrivals.slides.length && !byId("arrival-banner").childElementCount) showArrival();
+    return;
+  }
+  arrivals.loaded=now;
+  try{
+    const {slides}=await api("/api/gallery/arrivals");
+    arrivals.slides=slides;
+    arrivals.index=0;
+    if(!slides.length) byId("arrival-banner").replaceChildren();
+    else showArrival();
+  }catch{arrivals.loaded=0;}
+}
+setInterval(()=>{
+  const box=byId("arrival-banner");
+  if(state.view!=="gallery" || document.hidden || !box.offsetParent) return;
+  loadArrivals();
+  if(!arrivals.paused && arrivals.slides.length>1 && !box.matches(":hover,:focus-within")) showArrival(1);
+},6500);
 
 function renderGalleryDays() {
   const box = byId("gallery-days");
@@ -635,6 +698,7 @@ function openView(view) {
   if (!catalogState.loaded) refreshCatalog().catch(() => {});
   resetReference();
   if (view === "gallery") {
+    loadArrivals();
     try {
       state.galleryFilters = readGalleryFilters();
       feedback("gallery-filter-feedback", "");

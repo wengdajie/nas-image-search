@@ -40,6 +40,8 @@ def bind_catalog(app, library):
             db.execute('BEGIN IMMEDIATE')
             db.execute("""INSERT INTO size_options SELECT id,width,height FROM size_categories c
                           WHERE NOT EXISTS (SELECT 1 FROM size_options WHERE category=c.id)""")
+            if 'audience' not in {r[1] for r in db.execute('PRAGMA table_info(mockup_straps)')}:
+                db.execute("ALTER TABLE mockup_straps ADD COLUMN audience TEXT NOT NULL DEFAULT '中性'")
             columns = {row['name'] for row in db.execute('PRAGMA table_info(mockup_templates)')}
             if 'product_group' not in columns:
                 db.execute("ALTER TABLE mockup_templates ADD COLUMN product_group TEXT NOT NULL DEFAULT ''")
@@ -74,7 +76,7 @@ def bind_catalog(app, library):
                 'FROM mockup_templates ORDER BY id')]
             for item in templates:
                 item['print_area'] = json.loads(item['print_area'] or '{}')
-            straps = [dict(row) for row in db.execute('SELECT id,name,mode,revision FROM mockup_straps ORDER BY id')]
+            straps = [dict(row) for row in db.execute('SELECT id,name,mode,audience,revision FROM mockup_straps ORDER BY id')]
         return jsonify(categories=list(categories.values()), templates=templates, straps=straps)
 
     @routes.post('/sizes')
@@ -229,6 +231,9 @@ def bind_catalog(app, library):
     @routes.post('/straps/<int:identity>')
     def save_straps(identity=None):
         request.max_content_length = 48 * 1024**2
+        audience = request.form.get('audience','中性')
+        if audience not in ('女性','中性','男性'):
+            return jsonify(error='挂绳人群标签无效'), 400
         mode = request.form.get('mode','side')
         label = request.form.get('name','').strip()
         uploads = [f for f in request.files.getlist('images') if f]
@@ -265,10 +270,10 @@ def bind_catalog(app, library):
                 name,image = rows[0]
                 if not image and mode=='overlay' and existing[identity]['mode']!='overlay':
                     return jsonify(error='改为叠加模式时请重新上传透明图层'), 400
-                db.execute('UPDATE mockup_straps SET name=?,mode=?,image=coalesce(?,image),revision=revision+1 WHERE id=?',
-                           (name,mode,image,identity))
+                db.execute('UPDATE mockup_straps SET name=?,mode=?,audience=?,image=coalesce(?,image),revision=revision+1 WHERE id=?',
+                           (name,mode,audience,image,identity))
             else:
-                db.executemany('INSERT INTO mockup_straps(name,image,mode) VALUES (?,?,?)',[(n,b,mode) for n,b in rows])
+                db.executemany('INSERT INTO mockup_straps(name,image,mode,audience) VALUES (?,?,?,?)',[(n,b,mode,audience) for n,b in rows])
         return jsonify(count=len(rows))
 
     @routes.delete('/straps/<int:identity>')

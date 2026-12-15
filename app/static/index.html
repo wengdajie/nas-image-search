@@ -206,12 +206,15 @@
         <button type="button" class="button primary" id="studio-run" disabled>合成预览</button>
       </div>
       <p id="studio-status" class="feedback" role="status"></p>
+      <div id="product-bar" hidden><label>主图模型 <select id="product-model"></select></label>
+        <small>每张 1:1 主图会将图案和效果图发送至 AI 接口，调用一次视觉分析和一次绘图，可能产生费用。</small>
+      </div>
       <div id="studio-results">
       <div id="studio-output"></div>
       <section id="studio-review" hidden aria-labelledby="review-heading">
         <div class="review-bar">
           <div><h2 id="review-heading">AI 搭配评分</h2>
-            <p class="feedback">评分将发送缩小的图案、底壳、所选挂绳和效果图到 AI 接口，可能产生费用。</p></div>
+            <p class="feedback">评分将发送图案、底壳、挂绳与效果图至 AI 接口，可能产生费用。</p></div>
           <label>视觉模型<select id="review-model"></select></label>
           <button type="button" class="button primary" id="review-start" disabled>开始评分</button>
         </div>
@@ -389,6 +392,7 @@
           <label data-gallery-only>入库截止<input id="gallery-until" type="date"></label>
           <button class="button secondary" type="submit">搜索 / 筛选</button>
         </form>
+        <section id="arrival-banner" data-gallery-only hidden aria-label="近七日新增轮播"></section>
         <div id="gallery-days" data-gallery-only hidden role="group" aria-label="每日新增"></div>
         <p id="gallery-filter-feedback" class="feedback" role="status"></p>
 
@@ -476,6 +480,7 @@
         <nav class="settings-nav" aria-label="设置分类">
           <button type="button" data-setting="sizes" aria-pressed="true">尺寸分类</button>
           <button type="button" data-setting="mockups" aria-pressed="false">样机模板</button>
+          <button type="button" data-setting="studio-prompts" aria-pressed="false">主图与评分提示词</button>
           <button type="button" data-setting="straps" aria-pressed="false">挂绳配件</button>
           <button type="button" data-setting="ai" aria-pressed="false">AI 接口与存档</button>
           <button type="button" data-setting="trends" aria-pressed="false">趋势关键词</button>
@@ -533,9 +538,10 @@
               <fieldset class="webhook-topics"><legend>推送内容</legend>
                 <label><input name="topics" type="checkbox" value="gallery" checked>今日新入库</label>
                 <label><input name="topics" type="checkbox" value="pinterest" checked>Pinterest 趋势</label>
-                <label><input name="topics" type="checkbox" value="radar" checked>英国活动与节日</label>
+                <label><input name="topics" type="checkbox" value="radar" checked>活动与节日</label>
                 <label><input name="enabled" type="checkbox">启用定时推送</label>
               </fieldset>
+              <fieldset class="webhook-topics radar-wide" id="webhook-markets"><legend>节日站点 · 可多选</legend></fieldset>
               <button class="button primary" type="submit">保存频道</button>
               <button class="button secondary" type="button" id="webhook-reset" hidden>取消编辑</button>
             </form>
@@ -580,10 +586,20 @@
         </form>
         <ul id="template-list" class="catalog-list"></ul>
       </section>
+      <section class="catalog-section" data-settings-panel="studio-prompts" hidden>
+        <h2>主图与评分提示词</h2>
+        <form id="studio-prompts">
+          <label>商品主图 · 1:1<textarea name="product" rows="5" required maxlength="4000"></textarea></label>
+          <label>搭配评分<textarea name="score" rows="6" required maxlength="4000"></textarea></label>
+          <small>自动附加图案、产品和挂绳信息。评分格式及四项权重由系统保留。</small>
+          <div><button type="submit" class="button primary">保存提示词</button> <button class="button secondary" type="button" id="reset-prompts">填入默认值</button></div>
+        </form>
+      </section>
       <section class="catalog-section" data-settings-panel="straps" hidden>
         <h2>挂绳配件</h2>
         <p class="feedback">单张可自定义款式和颜色名，多张沿用文件名。并排模式适合商品图，叠加模式请用与底壳同一画布、已定位的透明 PNG 或 WebP。</p>
         <form id="strap-form" class="catalog-entry">
+          <label>人群风格<select name="audience"><option>中性</option><option>女性</option><option>男性</option></select></label>
           <label>挂绳名称<input name="name" maxlength="60" placeholder="例如，编织绳 · 雾蓝"></label>
           <label>展示方式<select name="mode"><option value="side">并排对色</option><option value="overlay">透明叠加</option></select></label>
           <label>配件图 · 最多 12 张<input type="file" name="images" accept=".jpg,.jpeg,.png,.webp" multiple required></label>
@@ -698,6 +714,7 @@
   <dialog id="detail-preview-dialog" class="catalog-dialog detail-preview-dialog" aria-labelledby="detail-preview-title">
     <div class="dialog-top"><h2 id="detail-preview-title"></h2>
       <form method="dialog"><button class="button secondary">关闭</button></form></div>
+    <div id="detail-downloads" class="detail-tools"></div>
     <p id="detail-preview-meta" class="feedback"></p>
     <form id="detail-label-form" class="detail-form" hidden>
       <div id="detail-label-groups"></div>

@@ -109,6 +109,10 @@ with TemporaryDirectory() as temp:
 
         assert not scan_details('/volume1/detail/详情','library')['error']
         templates = member.get('/api/detail').json
+        archive_url = dict(scope=templates['scope'],template='款式 2',kind='psd')
+        assert member.get('/api/detail/archive',query_string=archive_url).status_code==404
+        assert member.get('/api/detail/archive',query_string=dict(archive_url,kind='lens')).status_code==400
+        assert member.get('/api/gallery/arrivals').status_code==200
         scope = templates['scope']
         template, = templates['items']
         assert template['name'] == '款式 2' and template['files'] == ['SKU/图 2.png', 'SKU/图 10.tif']
@@ -487,7 +491,7 @@ with TemporaryDirectory() as temp:
         assert any(row['source'] == 'Apple' for row in overview['phone_history'])
         assert client.get('/api/operations?market=BR').json['news'] == [duplicate]
         settings = dict(name='设计组', platform='feishu', daily='00:00', enabled=True,
-                        topics=['gallery', 'pinterest', 'radar'], item_limit=6, secret='secret')
+                        topics=['gallery', 'pinterest', 'radar'], markets=['GB','US','MX','BR','DE','FR','CA','JP'], item_limit=6, secret='secret')
         hook_path = '/api/admin/webhooks'
         assert client.post(hook_path, json=dict(settings, url='https://localhost/hook'),
                            headers=admin_headers).status_code == 400
@@ -504,7 +508,8 @@ with TemporaryDirectory() as temp:
                 writer.rollback()
             assert deliver.call_count == 1
             message = deliver.call_args.args[1]
-            assert all(term in message for term in ('今日入库图片', '手机壁纸', '英国活动与节日'))
+            assert all(term in message for term in ('今日入库图片', '手机壁纸', '英国活动与节日','美国活动与节日','日本活动与节日'))
+            assert len(message.encode())<=1900
             assert client.post(f'{hook_path}/{hook}', headers=admin_headers).status_code == 202
             tick()
             assert deliver.call_count == 2
@@ -746,3 +751,46 @@ with TemporaryDirectory() as temp:
         assert db.execute('SELECT count(*) FROM region_sketches').fetchone()[0] == 1
     assert art_library.region_backfill_done
     art_library.region_index = None
+
+
+# Legacy scan dates must not count a delayed historical import as today's upload.
+with TemporaryDirectory() as scratch:
+    base = Path(scratch)
+    share = base / 'share'
+    share.mkdir()
+    Image.new('RGB',(50,80),'orange').save(share/'arrival.png')
+    app = create_app(dict(LIBRARY_ROOT=share,LIBRARY_SUBDIR='.',DATA_DIR=base/'data',
+                          START_SCANNER=False,SCAN_INTERVAL_SECONDS=0))
+    lib = app.extensions['library']
+    recent = int(time() - 2 * 86400) * 10**9
+    with patch('app.library._arrival',return_value=recent):
+        lib._run_scan(False)
+        assert lib.gallery(1)['items'][0]['added_ms']==recent//10**6
+        with closing(lib.connect()) as db,db:
+            db.execute("DELETE FROM settings WHERE name='nas_arrivals_v1'")
+            db.execute('UPDATE assets SET added_at=?',(int(time()) * 10**9,))
+        lib._run_scan(False)
+        assert lib.gallery(1)['items'][0]['added_ms']==recent//10**6
+    c=app.test_client()
+    auth=c.post('/api/account/login',json=dict(username='admin',password='adminadmin')).json
+    assert c.get('/api/gallery/arrivals').json['slides'][0]['items'][0]['added_ms']==recent//10**6
+    for folder in ('款式','镜头素材/A','镜头素材/B'):
+        path=share/'详情'/folder
+        path.mkdir(parents=True)
+        (path/'a.psd').write_bytes(b'original')
+        (path/'b.png').write_bytes(b'preview')
+    assert c.post('/api/admin/detail/scan',json=dict(source='library',folder='详情'),
+                  headers={'X-NAS-CSRF':auth['csrf']}).status_code==202
+    for _ in range(100):
+        response=c.get('/api/detail').json
+        if response['total']==2:
+            break
+        sleep(.03)
+    params=dict(scope=response['scope'],template='款式',kind='psd')
+    for query,expected in [(params,['a.psd']),
+                           (dict(params,template='镜头素材',kind='lens',group='A'),['A/a.psd','A/b.png'])]:
+        with c.get('/api/detail/archive',query_string=query) as result:
+            with ZipFile(BytesIO(result.data)) as bundle:
+                assert bundle.namelist()==expected and bundle.testzip() is None
+    for invalid in [dict(params,scope='stale'),dict(params,template='..'),dict(params,group='../')]:
+        assert c.get('/api/detail/archive',query_string=invalid).status_code==404

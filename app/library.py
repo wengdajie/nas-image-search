@@ -157,6 +157,37 @@ def _stamp(metadata):
     return metadata.st_mtime_ns, change_time, metadata.st_size
 
 
+def _linux_birth():
+    # Linux statx exposes birth time even where Python's stat_result does not.
+    import sys
+    if sys.platform != 'linux':
+        return None
+    import ctypes
+    import struct
+    statx = getattr(ctypes.CDLL(None), 'statx', None)
+    if statx is None:
+        return None
+    def read(directory, name):
+        buffer = ctypes.create_string_buffer(256)
+        if statx(directory, os.fsencode(name), 0x100, 0x800, buffer) == 0:
+            if struct.unpack_from('=I',buffer)[0] & 0x800:
+                seconds, nanos = struct.unpack_from('=qI',buffer,80)
+                return seconds * 10**9 + nanos
+        return None
+    return read
+
+
+_birth_time = _linux_birth()
+
+
+def _arrival(directory, name, metadata):
+    birth = getattr(metadata, 'st_birthtime_ns', None)
+    if not birth and _birth_time:
+        birth = _birth_time(directory, name)
+    # On older Linux kernels ctime is metadata change time, never scan time.
+    return birth or metadata.st_ctime_ns or metadata.st_mtime_ns
+
+
 def render_error_message(error):
     if isinstance(error, ImageRenderError):
         return str(error)
@@ -577,13 +608,37 @@ class Library:
                             path.encode('utf-8')
                             metadata = item.stat(follow_symlinks=False)
                             if not _linked(metadata) and stat.S_ISREG(metadata.st_mode):
-                                yield path, suffix, _stamp(metadata)
+                                yield path, suffix, (*_stamp(metadata), _arrival(directory, item.name, metadata))
                         except FileNotFoundError:
                             continue
                         except (OSError, UnicodeError) as error:
                             on_error(error, path)
             except (OSError, ValueError) as error:
                 on_error(error, folder)
+
+    def _repair_arrivals(self, db):
+        # One-time correction limited to the legacy daily view, no image decoding.
+        if db.execute("SELECT 1 FROM settings WHERE name='nas_arrivals_v1'").fetchone():
+            return
+        cutoff = time_ns() - 8 * 86400 * 10**9
+        with self._yield_during_reads(db):
+            db.execute("""CREATE TEMP TABLE repair_dates AS
+                SELECT min(s.arrived,a.added_at) AS stamp,a.path,a.id FROM asset_catalog a
+                CROSS JOIN scan_seen s ON s.path=a.path
+                WHERE a.error IS NULL AND COALESCE(a.added_at,a.mtime)>=?
+                AND s.arrived>0 AND s.arrived<a.added_at AND s.ctime=a.ctime
+                AND (a.added_at+28800000000000)/86400000000000 != (s.arrived+28800000000000)/86400000000000""",
+                       (cutoff,))
+        last = 0
+        while rows := db.execute('SELECT rowid,* FROM repair_dates WHERE rowid>? ORDER BY rowid LIMIT 64',
+                                 (last,)).fetchall():
+            self._wait_for_search()
+            with db:
+                db.executemany('UPDATE assets SET added_at=? WHERE path=? AND id=?',(r[1:] for r in rows))
+            last = rows[-1][0]
+        with db:
+            db.execute("INSERT OR REPLACE INTO settings VALUES ('nas_arrivals_v1','done')")
+            db.execute('DROP TABLE repair_dates')
 
     @staticmethod
     def _scan_work(db):
@@ -631,7 +686,7 @@ class Library:
             db.execute('PRAGMA temp_store=FILE')
             db.execute('PRAGMA temp.cache_size=-12288')
             db.execute("""CREATE TEMP TABLE scan_seen(
-                          path TEXT PRIMARY KEY,suffix TEXT,mtime INTEGER,ctime INTEGER,size INTEGER) WITHOUT ROWID""")
+                          path TEXT PRIMARY KEY,suffix TEXT,mtime INTEGER,ctime INTEGER,size INTEGER,arrived INTEGER) WITHOUT ROWID""")
             db.execute("""CREATE TEMP TABLE scan_previous(
                           path TEXT PRIMARY KEY,mtime INTEGER,ctime INTEGER,size INTEGER,error TEXT,
                           added_at INTEGER,id TEXT) WITHOUT ROWID""")
@@ -645,7 +700,7 @@ class Library:
                 if not batch:
                     break
                 with db:
-                    db.executemany('INSERT OR IGNORE INTO scan_seen VALUES (?,?,?,?,?)',
+                    db.executemany('INSERT OR IGNORE INTO scan_seen VALUES (?,?,?,?,?,?)',
                                    ((path, suffix, *stamp) for path, suffix, stamp in batch))
                 discovered += len(batch)
                 with self.lock:
@@ -662,13 +717,15 @@ class Library:
                 db.execute("""CREATE TEMP TABLE scan_work AS
                     SELECT s.path,s.suffix,s.mtime,s.ctime,s.size,p.added_at,p.mtime AS old_mtime,p.id,
                            p.id IS NOT NULL AND p.added_at IS NULL AND p.mtime=s.mtime AND p.ctime=s.ctime
-                           AND p.size=s.size AND p.error IS NULL AS metadata_only
+                           AND p.size=s.size AND p.error IS NULL AS metadata_only,s.arrived
                     FROM scan_seen s LEFT JOIN scan_previous p USING(path)
                     WHERE p.id IS NULL OR p.mtime IS NOT s.mtime OR p.ctime IS NOT s.ctime
                        OR p.size IS NOT s.size OR p.added_at IS NULL
                        OR (? AND (p.error IS NOT NULL OR NOT EXISTS(SELECT 1 FROM regions WHERE id=p.id)))""",
                            (manual,))
                 db.execute('DROP TABLE scan_previous')
+            if not upload_only and not incomplete:
+                self._repair_arrivals(db)
             work_total = db.execute('SELECT count(*) FROM scan_work').fetchone()[0]
             writer = stack.enter_context(closing(self.connect()))
             # Retain frequently modified B-tree pages across batches without
@@ -763,15 +820,15 @@ class Library:
                             on_walk_error(exc, path)
                             continue
                         with db:
-                            db.execute('INSERT OR REPLACE INTO scan_seen VALUES (?,?,?,?,?)',
-                                       (path, Path(path).suffix.lower(), *stamp))
-                        yield (path, Path(path).suffix.lower(), *stamp, None, None, None, False), uploaded
+                            db.execute('INSERT OR REPLACE INTO scan_seen VALUES (?,?,?,?,?,?)',
+                                       (path, Path(path).suffix.lower(), *stamp, uploaded))
+                        yield (path, Path(path).suffix.lower(), *stamp, None, None, None, False, uploaded), uploaded
                     if row is not None:
                         yield row, None
 
             priority = set()
             for row, uploaded in work():
-                path, suffix, mtime, ctime, size, old_added, old_mtime, identity, metadata_only = row
+                path, suffix, mtime, ctime, size, old_added, old_mtime, identity, metadata_only, arrived = row
                 if path in priority:
                     continue
                 if uploaded is not None:
@@ -779,8 +836,8 @@ class Library:
                 self._wait_for_search()
                 stamp = (mtime, ctime, size)
                 if not metadata_only:
-                    # Long imports can cross several midnights.
-                    added_at = (old_added or old_mtime) if identity else uploaded or time_ns()
+                    # Edits to an existing NAS file do not turn it into a new arrival.
+                    added_at = old_added or arrived
                     if identity and self.thumbnails:
                         replaced[path] = identity
                     job = pool.submit(self._convert, folder, path, suffix[1:].upper(), stamp, added_at, decoder)
@@ -795,7 +852,7 @@ class Library:
                     except OSError as error:
                         on_walk_error(error, path)
                     else:
-                        details.append((*dimensions, old_mtime, identity))
+                        details.append((*dimensions, arrived, identity))
                 processed += 1
                 if len(changes) >= BATCH or len(details) >= BATCH or monotonic() - last_write >= 10:
                     flush()

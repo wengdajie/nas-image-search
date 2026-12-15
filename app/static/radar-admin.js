@@ -363,10 +363,25 @@ catalogAction(byId("member-form"), async data => {
 const webhookForm = byId("webhook-form");
 const webhookPlatforms = {dingtalk:"钉钉", wecom:"企业微信", feishu:"飞书"};
 let editingWebhook = null;
+const webhookMarkets=byId("webhook-markets");
+for (const market of byId("event-market").options) {
+  const label=element("label"), input=element("input");
+  input.type="checkbox";
+  input.name="markets";
+  input.value=market.value;
+  input.defaultChecked=true;
+  label.append(input,market.text);
+  webhookMarkets.append(label);
+}
+function toggleMarkets(){
+  webhookMarkets.hidden=!webhookForm.querySelector('[value="radar"]').checked;
+}
+webhookForm.onchange=toggleMarkets;
 
 function resetWebhook(item = null) {
   editingWebhook = item?.id || null;
   webhookForm.reset();
+  toggleMarkets();
   webhookForm.elements.url.required = !item;
   webhookForm.elements.url.placeholder = item ? "留空保留现有地址" : "";
   webhookForm.elements.secret.placeholder = item ? "留空保留，填写新地址可清除" : "";
@@ -375,6 +390,8 @@ function resetWebhook(item = null) {
   for (const key of ["name", "platform", "daily", "item_limit"]) webhookForm.elements[key].value = item[key];
   webhookForm.elements.enabled.checked = !!item.enabled;
   for (const checkbox of webhookForm.querySelectorAll('[name="topics"]')) checkbox.checked = item.topics.includes(checkbox.value);
+  for (const input of webhookMarkets.querySelectorAll("input")) input.checked=item.markets.includes(input.value);
+  toggleMarkets();
   webhookForm.elements.name.focus();
 }
 byId("webhook-reset").onclick = () => resetWebhook();
@@ -384,7 +401,7 @@ async function loadWebhooks() {
   byId("webhook-list").replaceChildren(...channels.map(item => {
     const li = element("li");
     const path = "/api/admin/webhooks/" + item.id;
-    li.append(element("span", "", [item.name, webhookPlatforms[item.platform], item.enabled ? item.daily : "已暂停"].join(" · ")),
+    li.append(element("span", "", [item.name, webhookPlatforms[item.platform], item.enabled ? item.daily : "已暂停", ...(item.topics.includes("radar") ? [item.markets.join(" / ")] : [])].join(" · ")),
       settingsButton("编辑", () => resetWebhook(item)),
       settingsButton("发送测试", async () => {
         await adminChange(path, "POST");
@@ -409,7 +426,7 @@ byId("webhook-reload").onclick = () => loadWebhooks().catch(error => feedback("c
 catalogAction(webhookForm, async data => {
   const values = Object.fromEntries(data);
   await adminChange("/api/admin/webhooks", "POST", {...values, id:editingWebhook,
-    enabled:data.has("enabled"), topics:data.getAll("topics"), item_limit:Number(values.item_limit)});
+    enabled:data.has("enabled"), topics:data.getAll("topics"), markets:data.getAll("markets"), item_limit:Number(values.item_limit)});
   resetWebhook();
   await loadWebhooks();
   feedback("catalog-feedback", "推送频道已保存。");
