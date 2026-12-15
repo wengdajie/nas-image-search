@@ -380,7 +380,9 @@ class Library:
 
     def _initial_scan(self):
         # Stagger cache warmup and image decoding on memory-limited NAS hosts.
-        deadline = monotonic() + 120
+        # On rotational disks an existing large index can take several minutes
+        # to read. Don't start a competing full directory walk partway through.
+        deadline = monotonic() + min(1200, 120 + self.progress['indexed'] / 650)
         while self.region_index is None and monotonic() < deadline:
             sleep(.5)
         if not self.format_index_ready:
@@ -409,7 +411,7 @@ class Library:
                 if (finished or self.region_index is None or now - last_update >= refresh_after) and (
                         finished or published_revision != self.search_revision or not self.region_complete):
                     revision = self.search_revision
-                    with closing(self.connect()) as db:
+                    with closing(self.connect()) as db, self._yield_during_reads(db):
                         rows = db.execute('SELECT row_number,identity,sketch FROM region_sketches ORDER BY row_number')
                         self.region_index = RegionIndex(rows, self.db_path.parent)
                     self.region_loaded = len(self.region_index.rows)
@@ -453,6 +455,20 @@ class Library:
         # Release the disk to interactive searches between scan batches.
         while self.search_active.is_set():
             sleep(.05)
+
+    @contextmanager
+    def _yield_during_reads(self, db):
+        # Long SELECTs and TEMP-only writes can run for minutes without
+        # returning to Python. Never pause a writer of the main database.
+        def checkpoint():
+            self._wait_for_search()
+            return 0
+
+        db.set_progress_handler(checkpoint, 8192)
+        try:
+            yield
+        finally:
+            db.set_progress_handler(None, 0)
 
     def note_upload(self, folder, name):
         path = (Path(folder) / name).as_posix()
@@ -639,7 +655,7 @@ class Library:
             # Keep comparison I/O in a path-ordered temporary table. Reading
             # the compact catalog once avoids random lookups for every source entry.
             self._wait_for_search()
-            with db:
+            with db, self._yield_during_reads(db):
                 if not upload_only:
                     db.execute("""INSERT INTO scan_previous SELECT path,mtime,ctime,size,error,added_at,id
                                   FROM asset_catalog NOT INDEXED""")

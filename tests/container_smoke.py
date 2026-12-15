@@ -674,6 +674,18 @@ with TemporaryDirectory() as temp:
         writer.execute('CREATE TEMP TABLE scan_work AS SELECT 0 AS entry')
         writer.executemany('INSERT INTO scan_work VALUES (?)', ((n,) for n in range(1, 601)))
         assert list(art_library._scan_work(writer)) == [(n,) for n in range(601)]
+        # A single large scan statement yields to the search worker, resumes
+        # without losing rows and does not leave a callback on the connection.
+        bulk = 'SELECT count(*) FROM scan_work a CROSS JOIN scan_work b'
+        with patch('app.library.sleep', side_effect=lambda _: art_library.search_active.clear()) as pause:
+            art_library.search_active.set()
+            with art_library._yield_during_reads(writer):
+                assert writer.execute(bulk).fetchone()[0] == 601**2
+            assert pause.call_count == 1
+            art_library.search_active.set()
+            assert writer.execute(bulk).fetchone()[0] == 601**2
+            assert pause.call_count == 1
+            art_library.search_active.clear()
     art_library._run_scan(False)
     assert other_cache.is_file()
     index = art_library._current_search_index(need_regions=True)[0]
