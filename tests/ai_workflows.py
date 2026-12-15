@@ -18,7 +18,36 @@ with TemporaryDirectory() as tmp:
     session=client.post('/api/account/login',json=dict(username='admin',password='adminadmin')).json
     csrf={'X-NAS-CSRF':session['csrf']}
     cfg=client.get('/api/admin/ai').json
+    endpoint = '/api/ai/mockup-score'
+    assert client.post(endpoint).status_code == 403
+    assert client.post(endpoint, headers=csrf).status_code == 409
     assert client.post('/api/admin/ai',json=dict(node=cfg['node'],folders=cfg['folders'],token='test-only'),headers=csrf).status_code==200
+    options = client.get(endpoint).json
+    model = options['models'][0]
+    assert options['configured'] and sum(options['weights'].values()) == 100
+    def preview(color):
+        buf=BytesIO()
+        Image.new('RGB',(50,80),color).save(buf,'PNG')
+        buf.seek(0)
+        return buf, 'sample.png'
+    assert client.post('/api/catalog/templates', headers=csrf, data=dict(
+        templates=[preview('blue'),preview('red')], x='0', y='0', width='100', height='100',
+        radius='0', layer='back', fit='cover')).status_code==201
+    ids=[str(t['id']) for t in client.get('/api/catalog').json['templates']]
+    def score(items):
+        return client.post(endpoint,headers=csrf,data=dict(model=model,art=preview('white'),
+                           ids=items,renders=[preview('green') for i in items]))
+    answer=dict(motif='绿叶',style='清新',audience='通勤',items=[
+        dict(index=i,color=90,style=80,layout=70,audience=60,reason='冷色协调',suggestion='降低饱和度') for i in (2,1)])
+    with patch('app.mockup_review.ask',return_value=json.dumps(answer)) as ask_score:
+        assert score(ids*3).status_code==400 and score(ids[:1]*2).status_code==400
+        assert score(['9999']).status_code==409 and not ask_score.called
+        result=score(ids)
+        assert result.status_code==200 and result.json['items'][0]['id']==int(ids[1])
+        assert result.json['items'][0]['score']==79 and ask_score.call_args.args[4].startswith('data:image/jpeg;base64,')
+        answer['items'][0]['color']=110
+        ask_score.return_value=json.dumps(answer)
+        assert score(ids).status_code==502
     seed=json.loads(Path('app/ai_models_seed.json').read_text('utf8'))
     seed['test-model']=dict(type='draw',maintenance=False,sizes=['1K','2K'],credits=10)
     def synced():

@@ -186,7 +186,7 @@
     </section>
     <section id="mockups-workspace" hidden aria-labelledby="studio-title">
       <header class="module-heading">
-        <div><h1 id="studio-title">样机效果</h1><p class="feedback">图案仅在本机合成，不写入图库。</p></div>
+        <div><h1 id="studio-title">样机效果</h1><p class="feedback">本机合成，不写入图库。标准壳按固定印刷区居中铺满，镜头与边框由蒙版保护。</p></div>
         <button type="button" class="button secondary" id="studio-reset">清空</button>
       </header>
       <div class="studio-controls">
@@ -202,6 +202,17 @@
         <button type="button" class="button primary" id="studio-run" disabled>合成预览</button>
       </div>
       <p id="studio-status" class="feedback" role="status"></p>
+      <section id="studio-review" hidden aria-labelledby="review-heading">
+        <div class="review-bar">
+          <div><h2 id="review-heading">AI 搭配评分</h2>
+            <p class="feedback">点击评分会将图案、底图和效果图的缩小版发送到已配置的 AI 接口，可能产生费用。</p></div>
+          <label>视觉模型<select id="review-model"></select></label>
+          <button type="button" class="button primary" id="review-start" disabled>开始评分</button>
+        </div>
+        <p id="review-status" class="feedback" role="status"></p>
+        <div id="review-profile"></div>
+        <div id="review-list"></div>
+      </section>
       <div id="studio-output"></div>
     </section>
     <section id="details-workspace" hidden aria-labelledby="detail-title">
@@ -351,7 +362,12 @@
     <p id="scan-feedback" class="feedback scan-feedback" hidden role="status"></p>
 
         <form id="search-filters" class="catalog-filters" hidden aria-label="图库筛选">
-          <label>文件名<input id="gallery-filename" type="search" maxlength="255" placeholder="输入名称、编号或扩展名"></label>
+          <div class="filename-filter">
+            <select id="name-mode" aria-label="文件名匹配方式" title="自动识别编号并匹配开头，编号在中间时选任意位置">
+              <option value="auto">文件名 · 自动</option><option value="prefix">编号前缀</option><option value="contains">任意位置</option>
+            </select>
+            <input id="gallery-filename" aria-label="文件名" type="search" maxlength="255" placeholder="名称、编号或扩展名">
+          </div>
           <label>目录<input id="search-folder" aria-label="子目录" maxlength="1024" placeholder="全部子目录"></label>
           <label>格式<select id="search-format" aria-label="文件格式">
             <option value="">全部格式</option>
@@ -535,7 +551,7 @@
       </section>
       <section class="catalog-section" data-settings-panel="mockups" hidden>
         <h2>样机模板</h2>
-        <p class="feedback">底图和蒙版使用相同画布尺寸。蒙版的透明区域露出图案，图案等比居中填满画布。</p>
+        <p class="feedback">标准底图与透明蒙版均为 500 × 800 px，贴图左上角 (77, 35)，宽 349、高 733 px。5∶8 画布按比例定位，其他比例沿用整画布居中铺满。镜头与边框应保留在蒙版上。</p>
         <form id="template-form" class="catalog-entry">
           <label>产品组<input name="product_group" list="mockup-group-names" maxlength="60" placeholder="例如，彩银壳"><datalist id="mockup-group-names"></datalist></label>
           <div id="template-rows" class="catalog-rows"></div>

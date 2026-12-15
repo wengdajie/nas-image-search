@@ -6,6 +6,7 @@ import io
 import logging
 import math
 import os
+import re
 import sqlite3
 import stat
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
@@ -912,7 +913,7 @@ class Library:
                 'SELECT path, error FROM asset_catalog WHERE error IS NOT NULL ORDER BY path LIMIT 100')]
 
     def gallery(self, page, size=24, *, formats=(), category=None, order='newest', folder='.',
-                added_from=None, added_until=None, filename='', quick=False):
+                added_from=None, added_until=None, filename='', quick=False, name_mode='auto'):
         sort = {
             'newest': 'COALESCE(added_at,mtime) DESC, mtime DESC',
             'oldest': 'COALESCE(added_at,mtime) ASC, mtime ASC',
@@ -921,12 +922,18 @@ class Library:
         source = 'asset_catalog a'
         conditions = ['a.error IS NULL']
         parameters = []
+        prefix = bool(filename) and (name_mode == 'prefix' or
+                 (name_mode == 'auto' and re.fullmatch(r'(?=.*[0-9])[A-Za-z0-9][A-Za-z0-9_-]{2,}', filename) is not None))
         if filename:
-            # Search only the compact index, then retrieve matching catalog rows.
-            filename_query = f'''SELECT rowid FROM asset_catalog INDEXED BY gallery_filename
-                                 WHERE error IS NULL AND instr({FILENAME_SQL},lower(?)) > 0'''
+            # Match SQLite's ASCII lower() and BINARY collation on the existing expression index.
+            filename_query = 'SELECT rowid FROM asset_catalog INDEXED BY gallery_filename WHERE error IS NULL AND '
+            if prefix:
+                filename_query += f'{FILENAME_SQL} >= lower(?) AND {FILENAME_SQL} < lower(?)'
+                parameters.extend((filename, filename + chr(0x10ffff)))
+            else:
+                filename_query += f'instr({FILENAME_SQL},lower(?)) > 0'
+                parameters.append(filename)
             conditions.append(f'a.rowid IN ({filename_query})')
-            parameters.append(filename)
         if folder != '.':
             conditions.append('path >= ? AND path < ?')
             parameters.extend((folder + '/', folder + '0'))
@@ -935,7 +942,8 @@ class Library:
             conditions.append(format_condition)
             parameters.extend(formats)
         if category is not None:
-            source = 'size_options s CROSS JOIN asset_catalog a INDEXED BY gallery_dimensions'
+            source = ('asset_catalog a NOT INDEXED CROSS JOIN size_options s' if prefix else
+                      'size_options s CROSS JOIN asset_catalog a INDEXED BY gallery_dimensions')
             conditions.extend(('s.category=?', 'a.width=s.width', 'a.height=s.height'))
             parameters.append(category)
         if added_from is not None:
@@ -953,7 +961,13 @@ class Library:
                 # thousands of catalog rows just to sort and discard them.
                 db.execute('CREATE TEMP TABLE filename_hits(id INTEGER PRIMARY KEY)')
                 hits = f'SELECT a.rowid FROM {source} WHERE {where}'
-                if folder == '.' and category is None and added_from is None and added_until is None:
+                if prefix:
+                    if len(conditions) == 2:
+                        hits = filename_query
+                    elif category is None:
+                        # Resolve other filters only on matching rowids, without a full format-index scan.
+                        hits = f'SELECT a.rowid FROM asset_catalog a NOT INDEXED WHERE {where}'
+                elif folder == '.' and category is None and added_from is None and added_until is None:
                     hits = filename_query
                     if formats:
                         hits += f' INTERSECT SELECT rowid FROM asset_catalog WHERE error IS NULL AND {format_condition}'
@@ -997,6 +1011,7 @@ class Library:
             return dict(items=[dict(_asset(path, identity, file_format), width=width, height=height,
                                     added_ms=added_at // 1_000_000)
                                for path, identity, file_format, width, height, added_at in rows[:size]], total=total, page=page,
+                        prefix=prefix,
                         pages=pages, folder=self.folder)
 
     def thumb(self, identity):

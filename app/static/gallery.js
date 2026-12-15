@@ -228,7 +228,13 @@ function render(payload, search) {
     ? payload.items.length + " 个结果 · " + (payload.mode === "original" ? "仅显示可信匹配" : "按相似度排序") +
       " · 匹配 " + payload.elapsed_ms + " ms" + (payload.region_indexing ? " · 局部索引补建中" : "")
     : payload.total == null ? "本页 " + payload.items.length + " 张 · 还有更多素材"
-    : payload.total + (filtered ? " 个匹配素材" : " 个已索引素材"));
+    : payload.total + (filtered ? " 个匹配素材" : " 个已索引素材") + (payload.prefix ? " · 按编号前缀匹配" : ""));
+  if (!search && payload.prefix) {
+    const more = element("button", "text-button", "查找任意位置");
+    more.type = "button";
+    more.onclick = () => { byId("name-mode").value = "contains"; applyGalleryFilters(); };
+    byId("results-summary").append("　", more);
+  }
   byId("gallery-display").hidden = search;
   const grid = byId("grid");
   const paint = ++state.paint;
@@ -293,6 +299,7 @@ function readGalleryFilters() {
   const last = byId("gallery-until").value;
   const query = searchFilters();
   query.filename = byId("gallery-filename").value.trim();
+  if (query.filename) query.name_mode = byId("name-mode").value;
   if (first && last && first > last) throw new Error("入库截止日期不能早于起始日期。");
   if (first) query.added_from = Date.parse(first + "T00:00:00+08:00");
   if (last) query.added_until = Date.parse(last + "T00:00:00+08:00") + 86400000;

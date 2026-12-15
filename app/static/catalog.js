@@ -209,10 +209,22 @@ function drawMockup(canvas, template, art, options, mask) {
   const height = canvas.height = template.height;
   const ctx = canvas.getContext("2d");
   if (mask) {
-    const scale = Math.max(width / art.width, height / art.height);
+    // The 500 × 800 shell uses one print frame across every lens and color.
+    // Nonstandard legacy canvases keep their original full-bleed placement.
+    const fixed = width * 8 === height * 5;
+    const x = fixed ? 77 * width / 500 : 0;
+    const y = fixed ? 35 * height / 800 : 0;
+    const w = fixed ? 349 * width / 500 : width;
+    const h = fixed ? 733 * height / 800 : height;
+    const scale = Math.max(w / art.width, h / art.height);
     const artWidth = art.width * scale, artHeight = art.height * scale;
     ctx.drawImage(template, 0, 0);
-    ctx.drawImage(art, (width - artWidth) / 2, (height - artHeight) / 2, artWidth, artHeight);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x,y,w,h);
+    ctx.clip();
+    ctx.drawImage(art, x + (w - artWidth) / 2, y + (h - artHeight) / 2, artWidth, artHeight);
+    ctx.restore();
     ctx.drawImage(mask, 0, 0);
     return;
   }

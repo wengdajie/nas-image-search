@@ -20,6 +20,7 @@ from flask import jsonify, request, send_file, session
 from PIL import Image, ImageOps
 
 from .ai_models import ModelCatalog
+from .mockup_review import bind_review
 from .ai_provider import API_NODES, RATIOS, ProviderError, ask, draw, image_result
 from .library import open_scoped_file
 
@@ -278,6 +279,8 @@ def bind_ai_workflows(app, library):
     def config():
         with closing(library.connect()) as db:
             return db.execute('SELECT token,node,folders FROM ai_settings WHERE id=1').fetchone()
+
+    bind_review(app, library, catalog, config)
 
     def normalize_path(value):
         path = PurePosixPath(value)

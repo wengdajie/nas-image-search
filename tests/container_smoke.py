@@ -156,6 +156,20 @@ with TemporaryDirectory() as temp:
         assert find_name('彩虹_100%')['items'][0]['name'] == '彩虹_100%.png'
         assert find_name('目录')['total'] == 0
         with closing(app.extensions['library'].connect()) as db, db:
+            db.execute("UPDATE asset_catalog SET path='目录/BLK1180彩虹.png' WHERE path='目录/彩虹_100%.png'")
+            db.execute("UPDATE asset_catalog SET path='前缀-blk1180.tif' WHERE path='sample.tif'")
+        code = find_name('bLk1180')
+        assert code['prefix'] and code['total'] == 1 and code['items'][0]['name'] == 'BLK1180彩虹.png'
+        assert find_name('BLK1180',name_mode='contains')['total'] == 2
+        assert find_name('blk1180',format='png',folder='目录',added_from=0)['total'] == 1
+        assert find_name('blk1180',format='tif')['total'] == 0
+        assert find_name('BLK1179')['total'] == 0
+        assert find_name('BLK',name_mode='prefix')['total'] == 1
+        assert client.get('/api/gallery?name_mode=unknown').status_code == 400
+        with closing(app.extensions['library'].connect()) as db, db:
+            db.execute("UPDATE asset_catalog SET path='目录/彩虹_100%.png' WHERE path='目录/BLK1180彩虹.png'")
+            db.execute("UPDATE asset_catalog SET path='sample.tif' WHERE path='前缀-blk1180.tif'")
+        with closing(app.extensions['library'].connect()) as db, db:
             db.execute("UPDATE asset_catalog SET path='distractor.png' WHERE path='目录/彩虹_100%.png'")
         assert client.get('/api/gallery', query_string={'filename':'x'*256}).status_code == 400
         previews = list((base / 'thumbnails').glob('*.png'))

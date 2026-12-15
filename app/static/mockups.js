@@ -20,6 +20,7 @@ function studioControls() {
 
 function clearStudioOutput() {
   studio.generation++;
+  resetReview();
   studio.pending = false;
   if (studioBox.open) studioBox.close();
   byId("studio-output").replaceChildren();
@@ -33,6 +34,7 @@ function clearStudioOutput() {
 
 async function openMockupStudio() {
   const setup = ++studio.setup;
+  loadReviewModels(setup);
   feedback("studio-status", "正在读取产品组…");
   byId("studio-run").disabled = true;
   try {
@@ -159,7 +161,9 @@ byId("studio-run").onclick = async () => {
       feedback("studio-status", "正在合成 " + (done + failed + 1) + " / " + total + " · " + item.name);
       const card = element("button", "studio-variant");
       card.type = "button";
-      grid.append(card);
+      const wrapper = element("div","studio-option");
+      wrapper.append(card);
+      grid.append(wrapper);
       try {
         const {blob, preview} = await composeVariant(item, studio.art);
         if (ticket !== studio.generation) return;
@@ -172,6 +176,7 @@ byId("studio-run").onclick = async () => {
         img.src = small;
         card.append(img, element("strong", "", item.name));
         card.onclick = () => viewStudioImage(url, group.name, item.name);
+        registerVariant(wrapper,item,preview,small);
         done++;
       } catch {
         if (ticket !== studio.generation) return;
@@ -183,6 +188,8 @@ byId("studio-run").onclick = async () => {
   }
   studio.pending = false;
   studioControls();
+  byId("studio-review").hidden = !done;
+  reviewControls();
   feedback("studio-status", "已合成 " + done + " 款" + (failed ? "，失败 " + failed + " 款" : "") +
     (done ? " · 点击图片可放大或下载" : ""), !!failed);
 };
@@ -226,3 +233,149 @@ for (const button of studioBox.querySelectorAll("[data-transform]")) button.oncl
 };
 window.addEventListener("resize", () => { if (studioBox.open) transformStudioImage(); });
 studioBox.onclose = () => byId("studio-large").removeAttribute("src");
+
+const review = {variants:[], running:false, config:null, error:"", scores:[]};
+const reviewModel = byId("review-model");
+const reviewStart = byId("review-start");
+
+async function loadReviewModels(setup) {
+  review.config = null;
+  review.error = "";
+  try {
+    const config = await api("/api/ai/mockup-score");
+    if (studio.setup !== setup) return;
+    const old = reviewModel.value;
+    review.config = config;
+    reviewModel.replaceChildren(...config.models.map(name => new Option(name,name)));
+    if (config.models.includes(old)) reviewModel.value = old;
+  } catch (err) {
+    if (studio.setup !== setup) return;
+    review.error = err.message;
+  }
+  reviewControls();
+}
+
+function clearScores() {
+  review.scores = [];
+  byId("review-profile").replaceChildren();
+  byId("review-list").replaceChildren();
+  for (const v of review.variants) v.score.textContent = "";
+}
+function resetReview() {
+  review.running = false;
+  review.variants = [];
+  clearScores();
+  byId("studio-review").hidden = true;
+}
+function registerVariant(wrapper,item,preview,small) {
+  const option = element("label","variant-check");
+  const check = element("input");
+  check.type = "checkbox";
+  check.checked = true;
+  check.onchange = () => { clearScores(); reviewControls(); };
+  const score = element("strong");
+  option.append(check,"参与评分",score);
+  wrapper.append(option);
+  review.variants.push({item,preview,small,check,score});
+}
+function reviewControls() {
+  const count = review.variants.filter(v => v.check.checked).length;
+  const issue = review.error || (!review.config ? "正在读取模型…" :
+    !review.config.configured ? "请管理员先在「AI 接口与存档」配置 API Key。" :
+    !reviewModel.value ? "暂无可用模型。" : "");
+  reviewStart.disabled = review.running || !count || !!issue;
+  reviewModel.disabled = review.running;
+  for (const v of review.variants) v.check.disabled = review.running;
+  reviewStart.textContent = review.running ? "评分中…" : "评分 · " + count + " 款";
+  if (!review.running) feedback("review-status",issue || (count ?
+    "下方勾选款式 · 每批最多 4 款 · 预计调用 " + Math.ceil(count/4) + " 次" : "请在下方勾选参与评分的款式。"),!!issue);
+}
+reviewModel.onchange = () => { clearScores(); reviewControls(); };
+
+function reviewArt(art) {
+  const canvas = document.createElement("canvas");
+  const scale = Math.min(1,1024 / Math.max(art.width,art.height));
+  canvas.width = Math.max(1,Math.round(art.width * scale));
+  canvas.height = Math.max(1,Math.round(art.height * scale));
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#e9e9e9";
+  ctx.fillRect(0,0,canvas.width,canvas.height);
+  ctx.drawImage(art,0,0,canvas.width,canvas.height);
+  return new Promise(resolve => canvas.toBlob(resolve,"image/jpeg",.91));
+}
+
+function renderReview(result) {
+  if (!review.scores.length) {
+    for (const [key,name] of Object.entries({motif:"图案与主色",style:"视觉风格",audience:"潜在人群与场景"})) {
+      const block = element("div");
+      block.append(element("strong","",name),element("p","",result.profile[key]));
+      byId("review-profile").append(block);
+    }
+  }
+  review.scores.push(...result.items);
+  const ordered = review.scores.slice().sort((a,b) => b.score-a.score);
+  const axes = {color:"配色",style:"材质风格",layout:"构图",audience:"人群"};
+  byId("review-list").replaceChildren(...ordered.map(row => {
+    const variant = review.variants.find(v => v.item.id === row.id);
+    const group = variant.item.product_group;
+    const name = [group,variant.item.name].filter(Boolean).join(" · ");
+    variant.score.textContent = row.score + " 分";
+    const container = element("article","review-result");
+    const photo = element("button");
+    photo.type = "button";
+    photo.onclick = () => variant.check.closest(".studio-option").querySelector(".studio-variant").click();
+    const img = element("img");
+    img.src = variant.small;
+    img.alt = "放大 " + name;
+    photo.append(img);
+    const number = element("div","review-total");
+    number.append(element("strong","",String(row.score)),element("small",""," / 100"));
+    const body = element("div");
+    const metrics = element("div","review-metrics");
+    for (const [key,axis] of Object.entries(axes)) {
+      const metric = element("span","",axis + " " + row.scores[key]);
+      metric.title = "权重 " + review.config.weights[key] + "%";
+      metrics.append(metric);
+    }
+    body.append(element("strong","",name),metrics,element("p","",row.reason),
+      element("p","review-advice","建议 · " + row.suggestion));
+    container.append(photo,number,body);
+    return container;
+  }));
+}
+
+reviewStart.onclick = async () => {
+  if (reviewStart.disabled) return;
+  const ticket = studio.generation;
+  const selected = review.variants.filter(v => v.check.checked);
+  clearScores();
+  review.running = true;
+  reviewControls();
+  let issue = "";
+  try {
+    const art = await reviewArt(studio.art);
+    if (!art) throw new Error("图案处理失败，请重新上传。");
+    for (let n=0; n<selected.length; n+=4) {
+      if (ticket !== studio.generation || state.view !== "mockups") return;
+      const form = new FormData();
+      form.set("model",reviewModel.value);
+      form.set("art",art,"art.jpg");
+      for (const v of selected.slice(n,n+4)) {
+        form.append("ids",v.item.id);
+        form.append("renders",v.preview,"preview.png");
+      }
+      feedback("review-status","正在分析图案与样机 · 第 " + (n/4+1) + " / " + Math.ceil(selected.length/4) + " 批");
+      const result = await api("/api/ai/mockup-score",{method:"POST",body:form,
+        headers:{"X-NAS-CSRF":workspaceAccount.csrf}});
+      if (ticket !== studio.generation) return;
+      renderReview(result);
+    }
+  } catch (err) { issue = err.message; }
+  finally {
+    if (ticket === studio.generation) {
+      review.running = false;
+      reviewControls();
+      feedback("review-status",issue || ("已评 " + review.scores.length + " 款 · 按总分排序 · 配色 35% / 材质风格 30% / 构图 20% / 人群 15%"),!!issue);
+    }
+  }
+};
