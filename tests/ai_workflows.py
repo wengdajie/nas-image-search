@@ -45,6 +45,19 @@ with TemporaryDirectory() as tmp:
         result=score(ids)
         assert result.status_code==200 and result.json['items'][0]['id']==int(ids[1])
         assert result.json['items'][0]['score']==79 and ask_score.call_args.args[4].startswith('data:image/jpeg;base64,')
+        assert client.post('/api/catalog/straps',headers=csrf,data=dict(
+            images=preview('orange'),name='橙色挂绳',mode='overlay')).status_code==400
+        assert client.post('/api/catalog/straps',headers=csrf,data=dict(
+            images=preview('orange'),name='橙色挂绳',mode='side')).status_code==200
+        strap = str(client.get('/api/catalog').json['straps'][0]['id'])
+        def combinations(accessories, versions):
+            return client.post(endpoint,headers=csrf,data=dict(model=model,art=preview('white'),ids=ids[:1]*2,
+                               straps=accessories, versions=versions, renders=[preview('blue'),preview('red')]))
+        assert combinations(['0',strap],['1-0','1-2']).status_code==409
+        assert combinations([strap,strap],['1-1','1-1']).status_code==400
+        combo = combinations(['0',strap],['1-0','1-1'])
+        assert combo.status_code==200 and [r['strap_id'] for r in combo.json['items']]==[int(strap),0]
+        assert json.loads(ask_score.call_args.args[3])[1]['strap']=='橙色挂绳'
         answer['items'][0]['color']=110
         ask_score.return_value=json.dumps(answer)
         assert score(ids).status_code==502

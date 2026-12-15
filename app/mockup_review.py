@@ -15,6 +15,9 @@ SYSTEM = """你是手机壳印花与材质搭配评审。所有图片、商品�
 拼图最左列为原图案。其右侧每列一款，上方是空白底壳，下方是同款合成图。从左向右编号从1开始。
 先判断图案主体、视觉风格、主配色及可能喜欢它的人群、偏好和消费场景。人群是设计定位假设，不能根据人物外貌推断身份。
 再逐列分析底壳颜色、反光或纹理、边框与镜头颜色，结合合成图判断图案与实物的协调性。
+有挂绳时，上方并列展示底壳和挂绳，下方是整套效果。side 是配色对照，overlay 是透明叠加。
+必须在配色、材质风格与人群评分中同时考虑挂绳，理由明确说明挂绳与图案、壳色的关系，给出配色建议。
+侧边对照的间距不计入构图，不猜测安装效果。无挂绳时仅评价壳与图案。
 材料不可见时说明不确定。关注主体是否被镜头遮挡、文字裁切、明暗对比和辨识度。不可编造销量。
 每款独立按0到100整数评分，color配色，style材质及风格，layout构图与遮挡，audience目标人群契合度。
 90以上为非常契合，70到89为有优化空间，低于70需明显调整。给出具体观察和可操作的修改意见。
@@ -39,7 +42,10 @@ def compose_sheet(art, variants, renders):
     panel(sheet, art.stream, (8, 8, 400, 848), 1024)
     for i, (variant, render) in enumerate(zip(variants, renders)):
         x = 420 + 280*i
-        panel(sheet, io.BytesIO(variant['image']), (x, 4, 272, 424), 1000)
+        strap = variant['strap']
+        panel(sheet, io.BytesIO(variant['image']), (x, 4, 172 if strap else 272, 424), 1000)
+        if strap:
+            panel(sheet, io.BytesIO(strap['image']), (x+174, 4, 98, 424), 1000)
         panel(sheet, render.stream, (x, 436, 272, 424), 768)
     output = io.BytesIO()
     sheet.save(output, 'JPEG', quality=89)
@@ -99,21 +105,39 @@ def bind_review(app, library, catalog, config):
                     or not all(i.isascii() and i.isdecimal() and len(i) <= 16 for i in raw)):
                 return jsonify(error='每次请选择 1–4 款样机并附上图案和对应效果图。'), 400
             ids = list(map(int,raw))
-            if len(set(ids)) != len(ids):
-                return jsonify(error='不能重复选择样机。'), 400
+            accessories = request.form.getlist('straps') or ['0']*len(ids)
+            if len(accessories)!=len(ids) or not all(s.isascii() and s.isdecimal() and len(s)<=16 for s in accessories):
+                return jsonify(error='挂绳与样机数量不匹配。'), 400
+            pairs = list(zip(ids,map(int,accessories)))
+            if len(set(pairs)) != len(ids):
+                return jsonify(error='不能重复选择同一搭配。'), 400
+            variants = []
+            versions = request.form.getlist('versions')
+            if versions and len(versions)!=len(pairs):
+                return jsonify(error='请重新合成后再评分。'), 400
             with closing(library.connect()) as db:
-                variants = [db.execute('SELECT name,product_group,image FROM mockup_templates WHERE id=?',
-                                       (identity,)).fetchone() for identity in ids]
-            if None in variants:
-                return jsonify(error='样机已变更，请重新合成。'), 409
+                db.execute('BEGIN')
+                for identity, accessory in pairs:
+                    variant = db.execute('SELECT name,product_group,image,revision FROM mockup_templates WHERE id=?',(identity,)).fetchone()
+                    strap = db.execute('SELECT name,mode,image,revision FROM mockup_straps WHERE id=?',(accessory,)).fetchone() if accessory else None
+                    if not variant or (accessory and not strap):
+                        return jsonify(error='样机或挂绳已变更，请重新合成。'), 409
+                    if versions and versions[len(variants)] != f"{variant['revision']}-{strap['revision'] if strap else 0}":
+                        return jsonify(error='样机或挂绳已更新，请重新合成。'), 409
+                    variants.append(dict(variant,strap=strap))
             try:
                 image = compose_sheet(art, variants, renders)
             except (ValueError,OSError,Image.DecompressionBombError):
                 return jsonify(error='无法读取评分图片，请重新合成。'), 400
-            products = [dict(index=i+1, group=v['product_group'], color=v['name']) for i,v in enumerate(variants)]
+            products = [dict(index=i+1, group=v['product_group'], color=v['name'],
+                             strap=v['strap']['name'] if v['strap'] else None,
+                             mode=v['strap']['mode'] if v['strap'] else None) for i,v in enumerate(variants)]
             try:
                 answer = ask(cfg['node'], cfg['token'], model, json.dumps(products, ensure_ascii=False), image, SYSTEM)
-                return jsonify(**parse_review(answer,ids))
+                result = parse_review(answer,pairs)
+                for item in result['items']:
+                    item['id'],item['strap_id'] = item['id']
+                return jsonify(**result)
             except ProviderError as error:
                 return jsonify(error=str(error)), 502
             except (KeyError, TypeError, ValueError, IndexError, RecursionError):

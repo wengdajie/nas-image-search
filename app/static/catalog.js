@@ -8,8 +8,7 @@ async function refreshCatalog() {
   catalogState.loaded = true;
   catalogState.categories = data.categories;
   catalogState.templates = data.templates;
-  const groups = [...new Set(data.templates.map(item => item.product_group).filter(Boolean))];
-  byId("mockup-group-names").replaceChildren(...groups.map(name => new Option(name, name)));
+  catalogState.straps = data.straps || [];
   const select = byId("search-size");
   const current = select.value;
   select.replaceChildren(new Option("全部尺寸", ""), ...data.categories.map(category =>
@@ -68,17 +67,67 @@ function renderCatalog() {
       catalogButton("编辑", () => setSizeEdit(item)), removeCatalogItem("/sizes/" + item.id, item.name));
     return li;
   }));
-  if (catalogState.active === "mockups") byId("template-list").replaceChildren(...catalogState.templates.map(item => {
+  if (catalogState.active === "mockups") {
+    const groups = new Map();
+    for (const item of catalogState.templates) {
+      const key = item.product_group || item.id;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(item);
+    }
+    byId("template-list").replaceChildren(...Array.from(groups.values(), items => {
+      const li = element("li");
+      const area = items[0].print_area || {};
+      const info = element("span");
+      info.append(element("strong","", (items[0].product_group || items[0].name) + " · " + items.length + " 色"),
+        element("small","", (area.width || 349) + " × " + (area.height || 733) + " px"));
+      const colors = element("div","group-colors");
+      for (const item of items) {
+        const color = element("figure");
+        color.append(catalogThumb(templateUrl(item.id)), element("figcaption","",item.name));
+        colors.append(color);
+      }
+      info.append(colors);
+      li.append(info, catalogButton("编辑整组", () => setTemplateEdit(items)));
+      if (items.length === 1) li.append(removeCatalogItem("/templates/"+items[0].id,items[0].name));
+      return li;
+    }));
+  }
+  if (catalogState.active === "straps") byId("strap-list").replaceChildren(...catalogState.straps.map(item => {
     const li = element("li");
-    const thumb = element("img", "template-thumb");
-    thumb.src = templateUrl(item.id);
-    thumb.loading = "lazy";
-    thumb.alt = "";
-    li.append(thumb, element("span", "", (item.product_group ? item.product_group + " / " : "") + item.name + (item.layered ? "" : " · 旧模板")),
-      catalogButton("编辑", () => setTemplateEdit(item)), removeCatalogItem("/templates/" + item.id, item.name));
+    li.append(catalogThumb(strapUrl(item)),element("span","",item.name + (item.mode==="side" ? " · 并排对色" : " · 透明叠加")),
+      catalogButton("编辑",()=>editStrap(item)),removeCatalogItem("/straps/"+item.id,item.name));
     return li;
   }));
 }
+
+function catalogThumb(url) {
+  const image = element("img","template-thumb");
+  image.src = url;
+  image.loading = "lazy";
+  image.alt = "";
+  return image;
+}
+
+const strapForm = byId("strap-form");
+const strapUrl = item => "/api/catalog/straps/"+item.id+"/image?v="+item.revision;
+function editStrap(item) {
+  strapForm.reset();
+  strapForm.dataset.edit = item?.id || "";
+  strapForm.elements.images.required = !item;
+  strapForm.elements.images.multiple = !item;
+  byId("strap-cancel").hidden = !item;
+  strapForm.elements.namedItem("name").value = item?.name || "";
+  strapForm.elements.mode.value = item?.mode || "side";
+  if (item) strapForm.elements.namedItem("name").focus();
+}
+byId("strap-cancel").onclick = () => editStrap();
+catalogAction(strapForm,async data => {
+  const id = strapForm.dataset.edit;
+  await catalogWrite("/straps"+(id?"/"+id:""),"POST",data);
+  editStrap();
+  await refreshCatalog();
+  feedback("catalog-feedback","挂绳配件已保存。");
+});
 
 const sizeForm = byId("size-form");
 const templateForm = byId("template-form");
@@ -118,26 +167,49 @@ function setSizeEdit(item = null) {
 
 function addTemplateRow(item = null) {
   const rows = byId("template-rows");
-  if (rows.children.length >= 8) return;
-  const row = element("div", "catalog-option-row template-option-row");
-  const name = rowInput(row, "颜色或款式名称", item ? "name" : "names", {maxLength:60, required:Boolean(item), value:item?.name || ""});
-  rowInput(row, "底图", "backgrounds", {type:"file", accept:".png,.jpg,.jpeg,.webp", required:!item});
-  rowInput(row, "透明蒙版", "masks", {type:"file", accept:".png,.webp", required:!item});
-  if (!item) row.append(catalogButton("移除", () => {
-    if (rows.children.length > 1) row.remove();
+  if (rows.children.length >= 40) return feedback("catalog-feedback","最多 40 个颜色。",true);
+  const row = element("div","catalog-option-row template-option-row");
+  row.dataset.id = item?.id || 0;
+  if (item) row.append(catalogThumb(templateUrl(item.id)));
+  else row.append(element("small","","新色"));
+  rowInput(row, "颜色名称", "names", {maxLength:60, required:true, value:item?.name || ""});
+  rowInput(row, item ? "替换底图" : "底图", "backgrounds", {type:"file", accept:".png,.jpg,.jpeg,.webp", required:!item});
+  rowInput(row, item ? "替换蒙版" : "透明蒙版", "masks", {type:"file", accept:".png,.webp", required:!item});
+  row.append(catalogButton("移除", () => {
+    if (rows.children.length < 2) return feedback("catalog-feedback","组内至少保留一个颜色。",true);
+    row.remove();
   }));
   rows.append(row);
-  if (item) name.focus();
 }
 
-function setTemplateEdit(item = null) {
-  catalogState.edit = item;
-  templateForm.elements.product_group.value = item?.product_group || "";
+const areaFields = ["width","height","x","y"];
+function updateArea() {
+  const [w,h,x,y] = areaFields.map((key,i) => {
+    const value = templateForm.elements["print_"+key].value;
+    return value ? Number(value) : [349,733][i];
+  });
+  const left = x ?? (500-w)/2, top = y ?? (800-h)/2;
+  const frame = templateForm.querySelector(".area-sample i");
+  frame.classList.toggle("outside",left+w>500 || top+h>800);
+  Object.assign(frame.style,{width:w/5+"%",height:h/8+"%",left:left/5+"%",top:top/8+"%"});
+}
+templateForm.addEventListener("input", updateArea);
+byId("area-default").onclick = () => {
+  for (const key of areaFields) templateForm.elements["print_"+key].value = "";
+  updateArea();
+};
+function setTemplateEdit(items = null) {
+  catalogState.edit = items;
+  const area = items?.[0].print_area || {};
+  templateForm.elements.product_group.value = items?.[0].product_group || items?.[0].name || "";
+  for (const key of areaFields) templateForm.elements["print_"+key].value = area[key] ?? "";
+  templateForm.elements.print_fit.value = area.fit || "stretch";
+  updateArea();
   byId("template-rows").replaceChildren();
-  addTemplateRow(item);
-  byId("template-add").hidden = Boolean(item);
-  byId("template-cancel").hidden = !item;
-  label("template-save", item ? "保存修改" : "保存样机");
+  (items || [null]).forEach(addTemplateRow);
+  byId("template-cancel").hidden = !items;
+  label("template-save", items ? "保存整组" : "保存样机");
+  if (items) templateForm.elements.product_group.focus();
 }
 
 async function selectSettings(section) {
@@ -146,7 +218,7 @@ async function selectSettings(section) {
   for (const panel of document.querySelectorAll("[data-settings-panel]")) panel.hidden = panel.dataset.settingsPanel !== section;
   for (const button of document.querySelectorAll("[data-setting]")) button.setAttribute("aria-pressed", String(button.dataset.setting === section));
   feedback("catalog-feedback", "");
-  if (["sizes","mockups"].includes(section) && catalogState.loaded) renderCatalog();
+  if (["sizes","mockups","straps"].includes(section) && catalogState.loaded) renderCatalog();
   else feedback("catalog-feedback", "正在读取当前设置…");
   try {
     if (section === "webhooks") await loadWebhooks();
@@ -190,8 +262,22 @@ catalogAction(sizeForm, async data => {
   feedback("catalog-feedback", "尺寸分类已保存。");
 });
 catalogAction(templateForm, async data => {
-  const editing = catalogState.edit;
-  await catalogWrite(editing ? "/templates/" + editing.id : "/templates", "POST", data);
+  const editing = catalogState.edit || [];
+  data.set("original",editing[0]?.product_group || "");
+  data.delete("backgrounds");
+  data.delete("masks");
+  const rows = [...byId("template-rows").children];
+  const removed = editing.filter(item => !rows.some(row => Number(row.dataset.id) === item.id));
+  if (removed.length && !confirm("保存时移除颜色「" + removed.map(item=>item.name).join("、")+"」？")) return;
+  for (const item of removed) data.append("removed",item.id);
+  for (const item of editing) data.append("versions",item.revision);
+  rows.forEach((row,i)=>{
+    data.append("ids",row.dataset.id);
+    const [base,mask] = [...row.querySelectorAll("input[type=file]")].map(f=>f.files[0]);
+    if (base) data.append("base"+i,base);
+    if (mask) data.append("mask"+i,mask);
+  });
+  await catalogWrite("/template-groups","POST",data);
   setTemplateEdit();
   await refreshCatalog();
   feedback("catalog-feedback", "样机模板已保存。");
@@ -209,15 +295,15 @@ function drawMockup(canvas, template, art, options, mask) {
   const height = canvas.height = template.height;
   const ctx = canvas.getContext("2d");
   if (mask) {
-    // The 500 × 800 shell uses one print frame across every lens and color.
-    // Nonstandard legacy canvases keep their original full-bleed placement.
-    const fixed = width * 8 === height * 5;
-    const x = fixed ? 77 * width / 500 : 0;
-    const y = fixed ? 35 * height / 800 : 0;
-    const w = fixed ? 349 * width / 500 : width;
-    const h = fixed ? 733 * height / 800 : height;
-    const scale = Math.max(w / art.width, h / art.height);
-    const artWidth = art.width * scale, artHeight = art.height * scale;
+    const area = options.print_area || {};
+    const w = (area.width ?? 349) * width / 500;
+    const h = (area.height ?? 733) * height / 800;
+    const x = area.x == null ? (width-w)/2 : area.x * width / 500;
+    const y = area.y == null ? (height-h)/2 : area.y * height / 800;
+    // Scale the entire source canvas, including transparent margins. Never trim alpha.
+    const scale = (area.fit==="contain" ? Math.min : Math.max)(w/art.width,h/art.height);
+    const stretch = !area.fit || area.fit==="stretch";
+    const artWidth = stretch ? w : art.width*scale, artHeight = stretch ? h : art.height*scale;
     ctx.drawImage(template, 0, 0);
     ctx.save();
     ctx.beginPath();

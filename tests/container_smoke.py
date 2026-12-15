@@ -351,6 +351,20 @@ with TemporaryDirectory() as temp:
         assert client.post(f"/api/catalog/templates/{legacy['id']}", headers=catalog_headers,
                            data=dict(name='红色', product_group='保护壳')).status_code == 200
         assert sum(t['product_group'] == '保护壳' for t in client.get('/api/catalog').json['templates']) == 2
+        group_url = '/api/catalog/template-groups'
+        members = [t for t in client.get('/api/catalog').json['templates'] if t['product_group']=='保护壳']
+        change = dict(original='保护壳',product_group='彩银壳',versions=[str(t['revision']) for t in members],
+                      ids=[str(t['id']) for t in members],names=['黑','蓝'],print_width='330',print_y='0')
+        assert client.post(group_url,headers=catalog_headers,data=dict(change,print_x='190')).status_code==400
+        assert client.post(group_url,headers=catalog_headers,data=dict(change,mask1=(BytesIO(overlay.getvalue()),'mask.png'))).status_code==400
+        assert client.post(group_url,headers=catalog_headers,data=dict(change,ids=change['ids']+['0'],names=['黑','蓝','白'],
+            mask2=(BytesIO(overlay.getvalue()),'mask.png'),base2=(BytesIO(bottom.getvalue()),'base.png'))).status_code==200
+        assert client.post(group_url,headers=catalog_headers,data=change).status_code==409
+        updated = [t for t in client.get('/api/catalog').json['templates'] if t['product_group']=='彩银壳']
+        assert [t['name'] for t in updated]==['黑','蓝','白']
+        assert all(t['print_area']==dict(width=330,y=0,fit='stretch') for t in updated)
+        assert client.post(group_url,headers=catalog_headers,data=dict(change,original='彩银壳',
+            versions=[str(t['revision']) for t in updated],removed=[str(updated[-1]['id'])])).status_code==200
         with client.get(f"/api/catalog/templates/{new_template['id']}/mask") as response:
             assert Image.open(BytesIO(response.data)).getpixel((80,80))[3] == 0
         for template in settings['templates']:

@@ -2,6 +2,7 @@
 
 import hmac
 import io
+import json
 from contextlib import closing
 from pathlib import Path
 
@@ -24,6 +25,10 @@ CREATE TABLE IF NOT EXISTS mockup_templates (
     x INTEGER NOT NULL, y INTEGER NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL,
     radius INTEGER NOT NULL, layer TEXT NOT NULL, fit TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS mockup_straps (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, image BLOB NOT NULL,
+    mode TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1
+);
 """
 
 
@@ -40,6 +45,10 @@ def bind_catalog(app, library):
                 db.execute("ALTER TABLE mockup_templates ADD COLUMN product_group TEXT NOT NULL DEFAULT ''")
             if 'mask' not in columns:
                 db.execute('ALTER TABLE mockup_templates ADD COLUMN mask BLOB')
+            if 'print_area' not in columns:
+                db.execute('ALTER TABLE mockup_templates ADD COLUMN print_area TEXT')
+            if 'revision' not in columns:
+                db.execute('ALTER TABLE mockup_templates ADD COLUMN revision INTEGER NOT NULL DEFAULT 1')
 
     @routes.before_request
     def guard():
@@ -61,9 +70,12 @@ def bind_catalog(app, library):
             for row in db.execute('SELECT category,width,height FROM size_options ORDER BY width,height'):
                 categories[row['category']]['sizes'].append(dict(width=row['width'], height=row['height']))
             templates = [dict(row) for row in db.execute(
-                'SELECT id, name, product_group, x, y, width, height, radius, layer, fit, mask IS NOT NULL AS layered '
+                'SELECT id, name, product_group, x, y, width, height, radius, layer, fit, revision, print_area, mask IS NOT NULL AS layered '
                 'FROM mockup_templates ORDER BY id')]
-        return jsonify(categories=list(categories.values()), templates=templates)
+            for item in templates:
+                item['print_area'] = json.loads(item['print_area'] or '{}')
+            straps = [dict(row) for row in db.execute('SELECT id,name,mode,revision FROM mockup_straps ORDER BY id')]
+        return jsonify(categories=list(categories.values()), templates=templates, straps=straps)
 
     @routes.post('/sizes')
     @routes.post('/sizes/<int:identity>')
@@ -145,6 +157,134 @@ def bind_catalog(app, library):
         overlay.thumbnail((1000, 1000))
         return png_bytes(base), png_bytes(overlay)
 
+    def print_area(form):
+        area = {}
+        for key, limit in [('width',500), ('height',800), ('x',500), ('y',800)]:
+            value = form.get('print_' + key, '').strip()
+            if value:
+                if not value.isascii() or not value.isdigit() or len(value)>3 or int(value)>limit:
+                    raise ValueError('请按 500 × 800 标准画布填写整数坐标及尺寸')
+                area[key] = int(value)
+        w, h = area.get('width',349), area.get('height',733)
+        if not w or not h or area.get('x',0)+w > 500 or area.get('y',0)+h > 800:
+            raise ValueError('贴图区必须在画布内，宽高不能为零')
+        area['fit'] = form.get('print_fit','stretch')
+        if area['fit'] not in ('stretch','cover','contain'):
+            raise ValueError('请选择有效的图案填充方式')
+        return json.dumps(area)
+
+    @routes.post('/template-groups')
+    def save_group():
+        request.max_content_length = 48 * 1024**2
+        group = request.form.get('product_group','').strip()
+        names = [s.strip() for s in request.form.getlist('names')]
+        if not group or len(group)>60 or not 1 <= len(names) <= 40:
+            return jsonify(error='请填写产品组名称和 1–40 个颜色'), 400
+        if any(not name or len(name)>60 for name in names) or len(set(names))!=len(names):
+            return jsonify(error='组内颜色名称不能为空或重复，最多 60 字'), 400
+        try:
+            area = print_area(request.form)
+            original = request.form.get('original','')
+            ids = [int(v) for v in request.form.getlist('ids')]
+            versions = [int(v) for v in request.form.getlist('versions')]
+            removed = [int(v) for v in request.form.getlist('removed')]
+            kept = [i for i in ids if i]
+            if (len(ids)!=len(names) or len(kept+removed)!=len(set(kept+removed))
+                    or any(i<0 or i>2**63-1 for i in ids+removed)):
+                raise ValueError('颜色记录无效，请刷新后重试')
+            rows = []
+            for i, (identity, name) in enumerate(zip(ids,names)):
+                base, mask = request.files.get(f'base{i}'), request.files.get(f'mask{i}')
+                if bool(base)!=bool(mask) or (not identity and not base):
+                    raise ValueError(f'请为「{name}」同时上传底图与透明蒙版')
+                rows.append((identity, name, upload_layers(base,mask) if base else None))
+        except (OSError, Image.DecompressionBombError):
+            return jsonify(error='图片无法读取，请检查底图和透明蒙版'), 422
+        except ValueError as error:
+            return jsonify(error=str(error)), 400
+        with closing(library.connect()) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            entries = db.execute('SELECT id,product_group,revision FROM mockup_templates ORDER BY id').fetchall()
+            members = set(kept+removed)
+            previous = [r for r in entries if r['product_group']==original and (original or r['id'] in members)]
+            if ({r['id'] for r in previous} != members or [r['revision'] for r in previous] != versions
+                    or (not original and len(members)>1)):
+                return jsonify(error='该组已变更，请刷新后重新编辑'), 409
+            if any(r['product_group']==group and r['id'] not in members for r in entries):
+                return jsonify(error='该产品组已存在，请在列表中编辑并新增颜色'), 409
+            if len(entries)-len(members)+len(rows)>40:
+                return jsonify(error='最多可保存 40 个模板'), 409
+            for identity,name,layers in rows:
+                if not identity:
+                    db.execute("""INSERT INTO mockup_templates(product_group,name,image,mask,print_area,x,y,width,height,radius,layer,fit)
+                                  VALUES (?,?,?,?,?,0,0,100,100,0,'back','cover')""",(group,name,*layers,area))
+                else:
+                    fields = ',image=?,mask=?' if layers else ''
+                    db.execute('UPDATE mockup_templates SET product_group=?,name=?,print_area=?,revision=revision+1'
+                               + fields + ' WHERE id=?',(group,name,area,*(layers or ()),identity))
+            db.executemany('DELETE FROM mockup_templates WHERE id=?', [(i,) for i in removed])
+        return jsonify(count=len(rows))
+
+    @routes.post('/straps')
+    @routes.post('/straps/<int:identity>')
+    def save_straps(identity=None):
+        request.max_content_length = 48 * 1024**2
+        mode = request.form.get('mode','side')
+        label = request.form.get('name','').strip()
+        uploads = [f for f in request.files.getlist('images') if f]
+        if mode not in ('side','overlay') or (not identity and not uploads) or len(uploads)>(1 if identity else 12):
+            return jsonify(error='一次可添加 1–12 张挂绳图片，编辑时仅限一张'), 400
+        rows = []
+        try:
+            for upload in uploads:
+                image = layer_image(upload, ('PNG','JPEG','WEBP'))
+                if mode=='overlay' and image.getchannel('A').getextrema()[0]==255:
+                    raise ValueError('叠加模式请上传有透明区域的挂绳图层')
+                image.thumbnail((1000,1000))
+                name = label if len(uploads)==1 and label else Path(upload.filename).stem.strip()
+                rows.append((name, png_bytes(image)))
+        except (OSError, Image.DecompressionBombError):
+            return jsonify(error='挂绳图片无法读取'), 422
+        except ValueError as error:
+            return jsonify(error=str(error)), 400
+        if not rows:
+            rows.append((label,None))
+        if any(not n or len(n)>60 for n,_ in rows):
+            return jsonify(error='挂绳名称应为 1–60 字'), 400
+        with closing(library.connect()) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            existing = {r['id']:r for r in db.execute('SELECT id,name,mode FROM mockup_straps')}
+            if identity and identity not in existing:
+                return jsonify(error='挂绳已移除'), 404
+            if not identity and len(existing)+len(rows)>100:
+                return jsonify(error='最多保存 100 个挂绳配件'), 409
+            names = [r['name'] for i,r in existing.items() if i!=identity] + [n for n,_ in rows]
+            if len(set(names))!=len(names):
+                return jsonify(error='挂绳名称重复，请使用不同的款式或颜色名'), 409
+            if identity:
+                name,image = rows[0]
+                if not image and mode=='overlay' and existing[identity]['mode']!='overlay':
+                    return jsonify(error='改为叠加模式时请重新上传透明图层'), 400
+                db.execute('UPDATE mockup_straps SET name=?,mode=?,image=coalesce(?,image),revision=revision+1 WHERE id=?',
+                           (name,mode,image,identity))
+            else:
+                db.executemany('INSERT INTO mockup_straps(name,image,mode) VALUES (?,?,?)',[(n,b,mode) for n,b in rows])
+        return jsonify(count=len(rows))
+
+    @routes.delete('/straps/<int:identity>')
+    def remove_strap(identity):
+        with closing(library.connect()) as db, db:
+            db.execute('DELETE FROM mockup_straps WHERE id=?',(identity,))
+        return jsonify(ok=True)
+
+    @routes.get('/straps/<int:identity>/image')
+    def strap_image(identity):
+        with closing(library.connect()) as db:
+            row = db.execute('SELECT image FROM mockup_straps WHERE id=?',(identity,)).fetchone()
+        if not row:
+            return jsonify(error='挂绳已移除'), 404
+        return send_file(io.BytesIO(row[0]), mimetype='image/png')
+
     @routes.post('/templates')
     def add_templates():
         request.max_content_length = 48 * 1024**2
@@ -220,10 +360,10 @@ def bind_catalog(app, library):
                 if group is not None:
                     db.execute('UPDATE mockup_templates SET product_group=? WHERE id=?', (group.strip(), identity))
                 if layers:
-                    result = db.execute('UPDATE mockup_templates SET name=?, image=?, mask=? WHERE id=?',
+                    result = db.execute('UPDATE mockup_templates SET revision=revision+1,name=?, image=?, mask=? WHERE id=?',
                                         (name.strip(), *layers, identity))
                 else:
-                    result = db.execute('UPDATE mockup_templates SET name=? WHERE id=?', (name.strip(), identity))
+                    result = db.execute('UPDATE mockup_templates SET revision=revision+1,name=? WHERE id=?', (name.strip(), identity))
                 if not result.rowcount:
                     return jsonify(error='找不到此模板'), 404
             return jsonify(ok=True)
@@ -232,7 +372,7 @@ def bind_catalog(app, library):
         except ValueError as error:
             return jsonify(error=str(error)), 400
         with closing(library.connect()) as db, db:
-            result = db.execute("""UPDATE mockup_templates SET name=?,x=?,y=?,width=?,height=?,radius=?,layer=?,fit=?
+            result = db.execute("""UPDATE mockup_templates SET revision=revision+1,name=?,x=?,y=?,width=?,height=?,radius=?,layer=?,fit=?
                                    WHERE id=?""", (name.strip(), *position, identity))
             if not result.rowcount:
                 return jsonify(error='找不到此模板'), 404

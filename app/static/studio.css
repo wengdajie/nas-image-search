@@ -427,7 +427,55 @@ main.frame:has(> #ai-workspace:not([hidden])) { width:min(100% - 48px,1840px); }
 .studio-drop span { overflow-wrap:anywhere; }
 .studio-drop small { display:block; margin-top:6px; color:var(--muted); }
 #studio-thumb { width:64px; height:88px; object-fit:contain; }
-#studio-status { margin:16px 0; }
+#studio-status { margin:10px 0; }
+.print-area {
+  display:grid; grid-template-columns:repeat(4,minmax(0,1fr)) auto 38px;
+  width:100%; min-width:0; align-items:center; gap:12px; border:1px solid var(--line);
+  border-radius:12px; padding:10px 14px; background:var(--studio-soft);
+}
+.print-area legend { font-size:.84rem; font-weight:600; }
+.print-area input,#strap-form input,#template-form input,#template-form select { width:100%; }
+.area-sample { position:relative; aspect-ratio:5/8; background:white; outline:1px solid var(--line); border-radius:5px; overflow:hidden; }
+.area-sample i { position:absolute; background:#bed5af; border:1px solid #486e50; }
+.area-sample i.outside { background:#ffe2d9; border-color:#a13a24; }
+#template-rows .template-option-row { grid-template-columns:40px minmax(110px,.75fr) repeat(2,minmax(0,1fr)) auto; align-items:center; }
+#template-list li { border-top:1px solid var(--line); padding:12px 0; }
+#template-list small { color:var(--muted); margin-left:10px; }
+.group-colors,#studio-straps { display:flex; gap:7px; flex-wrap:wrap; }
+.group-colors figure { margin:9px 0 0; display:flex; align-items:center; gap:6px; padding:3px 9px; background:var(--studio-soft); border-radius:8px; font-size:.8rem; }
+.group-colors img,#studio-straps img { width:26px; height:36px; object-fit:contain; }
+#studio-straps button { display:flex; align-items:center; gap:6px; padding:4px 10px; border:1px solid var(--line); border-radius:10px; font-size:.85rem; background:var(--surface); overflow-wrap:anywhere; }
+#studio-straps button[aria-pressed=true] { background:var(--studio-accent); border-color:var(--studio-dark); }
+#studio-straps small { align-self:center; color:var(--muted); }
+.studio-options .section-top.strap-heading { margin:14px 0 8px; }
+#studio-colors>div { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; font-size:.8rem; margin-top:9px; }
+#studio-colors label { display:flex; align-items:center; gap:4px; overflow-wrap:anywhere; cursor:pointer; }
+#studio-colors input { margin:0; accent-color:var(--studio-dark); }
+#studio-results { display:grid; grid-template-columns:minmax(0,1fr); align-items:start; gap:12px; }
+#studio-results .studio-group { grid-template-columns:minmax(0,1fr); gap:10px; padding:14px; margin:0 0 10px; }
+#studio-results #studio-review { padding:14px; margin:0; }
+#studio-results .review-bar { gap:9px; }
+#studio-results .review-bar>div { flex:1 1 280px; }
+#studio-results .review-bar p,#review-status { font-size:.78rem; }
+#studio-results #review-profile:not(:empty) { gap:9px; margin:10px 0; padding:10px; }
+#studio-results .review-result { padding:10px 0; gap:12px; }
+#studio-results #review-list,#studio-results #review-profile { font-size:.83rem; line-height:1.45; }
+@media(min-width:980px) {
+  #studio-results.compact { grid-template-columns:minmax(0,43fr) minmax(0,57fr); gap:16px; }
+  .compact .studio-cards { grid-template-columns:repeat(auto-fit,minmax(min(28%,140px),1fr)); gap:8px; }
+  #studio-results .review-result { grid-template-columns:64px 66px minmax(0,1fr); }
+  #studio-results .review-result img { height:95px; }
+  #studio-results .review-total strong { font-size:1.55rem; }
+  #studio-results:not(.compact) #review-list { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); column-gap:22px; }
+}
+@media(max-width:850px) {
+  .print-area { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .area-sample { width:36px; justify-self:end; }
+  #template-rows .template-option-row { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  #template-list li { flex-wrap:wrap; }
+  #template-list li span { flex-basis:100%; }
+  #template-form>label,#strap-form>label { flex-basis:100%; }
+}
 .filename-filter { flex:1 1 136px; min-width:0; display:grid; gap:5px; }
 .filename-filter input { width:100%; min-width:0; }
 #name-mode { min-height:0; border:0; padding:0; width:126px; background:transparent; color:var(--blue); font-size:.8rem; }

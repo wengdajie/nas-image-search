@@ -1,15 +1,78 @@
 "use strict";
 
 const studio = {
-  groups: new Map(), selected: new Set(), art: null, name: "", generation: 0,
+  straps: new Set(), plain: true, skipped: new Set(), groups: new Map(), selected: new Set(), art: null, name: "", generation: 0,
   pending: false, zoom: 1, angle: 0, urls: [], setup: 0, reading: 0
 };
 const studioFile = byId("studio-file");
 const studioBox = byId("studio-lightbox");
 
+function selectedStraps() {
+  const choices = (catalogState.straps || []).filter(item => studio.straps.has(item.id));
+  return studio.plain || !choices.length ? [null,...choices] : choices;
+}
+function renderStraps() {
+  const box = byId("studio-straps");
+  box.replaceChildren(...[null,...catalogState.straps].map(item => {
+    const button = element("button");
+    button.type = "button";
+    if (item) button.append(catalogThumb(strapUrl(item)));
+    button.append(item?.name || "不加挂绳");
+    button.setAttribute("aria-pressed", String(item ? studio.straps.has(item.id) : studio.plain));
+    button.onclick = () => {
+      if (!item) studio.plain = !studio.plain;
+      else if (studio.straps.has(item.id)) studio.straps.delete(item.id);
+      else {
+        if (!studio.straps.size) studio.plain = false;
+        studio.straps.add(item.id);
+      }
+      if (!studio.straps.size) studio.plain = true;
+      renderStraps();
+      clearStudioOutput();
+    };
+    return button;
+  }));
+  if (!catalogState.straps.length) box.append(element("small","","可在管理设置中添加挂绳"));
+}
+byId("strap-clear").onclick = () => {
+  studio.straps.clear();
+  studio.plain = true;
+  renderStraps();
+  clearStudioOutput();
+};
+function chosenGroups() {
+  return [...studio.selected].map(key => studio.groups.get(key))
+    .map(group => ({name:group.name, items:group.items.filter(item=>!studio.skipped.has(item.id))}))
+    .filter(group => group.items.length);
+}
+function colorChoices() {
+  const box = byId("studio-colors");
+  box.replaceChildren();
+  for (const key of studio.selected) {
+    const group = studio.groups.get(key);
+    if (group.items.length < 2) continue;
+    const line = element("div");
+    line.append(element("strong","",group.name));
+    for (const item of group.items) {
+      const opt = element("label"), check = element("input");
+      check.type = "checkbox";
+      check.checked = !studio.skipped.has(item.id);
+      check.onchange = () => {
+        if (check.checked) studio.skipped.delete(item.id);
+        else studio.skipped.add(item.id);
+        clearStudioOutput();
+      };
+      opt.append(check,item.name);
+      line.append(opt);
+    }
+    box.append(line);
+  }
+}
 function studioControls() {
-  const count = [...studio.selected].reduce((n, key) => n + studio.groups.get(key).items.length, 0);
-  byId("studio-run").disabled = !studio.art || !count || studio.pending || !!studio.reading;
+  const count = selectedStraps().length * chosenGroups().reduce((n, group) => n + group.items.length, 0);
+  byId("studio-run").disabled = !studio.art || !count || count > 64 || studio.pending || !!studio.reading;
+  if (count>64) feedback("studio-status","当前共 "+count+" 个组合，每次最多合成 64 款，请减少材质或挂绳。",true);
+  if (!count && studio.selected.size) feedback("studio-status","请至少选择一个颜色。");
   label("studio-run", studio.reading ? "读取中…" : studio.pending ? "正在合成…" : count ? "合成 " + count + " 款" : "合成预览");
   label("studio-all", studio.selected.size && studio.selected.size === studio.groups.size ? "取消全选" : "全选");
   byId("studio-all").disabled = !studio.groups.size;
@@ -47,6 +110,9 @@ async function openMockupStudio() {
       groups.get(key).items.push(item);
     }
     studio.groups = groups;
+    studio.straps = new Set([...studio.straps].filter(id=>catalogState.straps.some(item=>item.id===id)));
+    if (!studio.straps.size) studio.plain = true;
+    renderStraps();
     studio.selected = new Set([...studio.selected].filter(key => groups.has(key)));
     byId("studio-groups").replaceChildren(...Array.from(groups, ([key, group]) => {
       const button = element("button", "", group.name + " · " + group.items.length + " 款");
@@ -55,15 +121,21 @@ async function openMockupStudio() {
       button.onclick = () => {
         if (studio.selected.has(key)) studio.selected.delete(key);
         else studio.selected.add(key);
+        for (const item of group.items) studio.skipped.delete(item.id);
+        colorChoices();
         clearStudioOutput();
       };
       return button;
     }));
+    studio.skipped.clear();
+    colorChoices();
     clearStudioOutput();
   } catch (error) { feedback("studio-status", error.message, true); }
 }
 byId("studio-all").onclick = () => {
   studio.selected = studio.selected.size === studio.groups.size ? new Set() : new Set(studio.groups.keys());
+  studio.skipped.clear();
+  colorChoices();
   clearStudioOutput();
 };
 
@@ -111,6 +183,11 @@ byId("studio-reset").onclick = () => {
   studio.art?.close();
   studio.art = null;
   studio.selected.clear();
+  studio.skipped.clear();
+  colorChoices();
+  studio.straps.clear();
+  studio.plain = true;
+  renderStraps();
   const thumb = byId("studio-thumb");
   if (thumb.src) URL.revokeObjectURL(thumb.src);
   thumb.removeAttribute("src");
@@ -119,13 +196,38 @@ byId("studio-reset").onclick = () => {
   clearStudioOutput();
 };
 
-async function composeVariant(item, art) {
-  const canvas = document.createElement("canvas");
+function addStrap(canvas, strap, image) {
+  const w = canvas.width, h = canvas.height;
+  if (strap.mode==="overlay") {
+    canvas.getContext("2d").drawImage(image,0,0,w,h);
+    return canvas;
+  }
+  const sheet = document.createElement("canvas");
+  const side = Math.round(w*.56);
+  sheet.width = w + side;
+  sheet.height = h;
+  const ctx = sheet.getContext("2d");
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(0,0,sheet.width,h);
+  ctx.drawImage(canvas,0,0);
+  const k = Math.min(side*.94/image.width,h*.94/image.height);
+  ctx.drawImage(image,w+(side-image.width*k)/2,(h-image.height*k)/2,image.width*k,image.height*k);
+  canvas.width = canvas.height = 0;
+  return sheet;
+}
+
+async function composeVariant(item, art, strap) {
+  let canvas = document.createElement("canvas");
+  let accessory;
   const base = await loadBitmap(templateUrl(item.id));
   let mask;
   try {
     if (item.layered) mask = await loadBitmap("/api/catalog/templates/" + item.id + "/mask");
     drawMockup(canvas, base, art, item, mask);
+    if (strap) {
+      accessory = await loadBitmap(strapUrl(strap));
+      canvas = addStrap(canvas,strap,accessory);
+    }
     const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
     if (!blob) throw new Error("无法生成图片");
     const thumb = document.createElement("canvas");
@@ -137,6 +239,7 @@ async function composeVariant(item, art) {
     thumb.width = thumb.height = 0;
     return {blob, preview:preview || blob};
   } finally {
+    accessory?.close();
     base.close();
     mask?.close();
     canvas.width = canvas.height = 0;
@@ -148,8 +251,10 @@ byId("studio-run").onclick = async () => {
   const ticket = studio.generation;
   studio.pending = true;
   studioControls();
-  const groups = [...studio.selected].map(key => studio.groups.get(key));
-  const total = groups.reduce((count, g) => count + g.items.length, 0);
+  const groups = chosenGroups();
+  const straps = selectedStraps();
+  const total = straps.length * groups.reduce((count, g) => count + g.items.length, 0);
+  byId("studio-results").classList.toggle("compact",total/straps.length<=3);
   let done = 0, failed = 0;
   // Release both template bitmaps and the full canvas before decoding the next color.
   for (const group of groups) {
@@ -157,7 +262,9 @@ byId("studio-run").onclick = async () => {
     const grid = element("div", "studio-cards");
     row.append(element("h2","", group.name), grid);
     byId("studio-output").append(row);
-    for (const item of group.items) {
+    for (const color of group.items) for (const strap of straps) {
+      const item = {...color, strapId:strap?.id || 0, strapRevision:strap?.revision || 0,
+        name:color.name+(strap?" · "+strap.name : straps.length>1?" · 裸壳":"")};
       feedback("studio-status", "正在合成 " + (done + failed + 1) + " / " + total + " · " + item.name);
       const card = element("button", "studio-variant");
       card.type = "button";
@@ -165,7 +272,7 @@ byId("studio-run").onclick = async () => {
       wrapper.append(card);
       grid.append(wrapper);
       try {
-        const {blob, preview} = await composeVariant(item, studio.art);
+        const {blob, preview} = await composeVariant(item, studio.art, strap);
         if (ticket !== studio.generation) return;
         const url = URL.createObjectURL(blob);
         const small = URL.createObjectURL(preview);
@@ -288,7 +395,7 @@ function reviewControls() {
   for (const v of review.variants) v.check.disabled = review.running;
   reviewStart.textContent = review.running ? "评分中…" : "评分 · " + count + " 款";
   if (!review.running) feedback("review-status",issue || (count ?
-    "下方勾选款式 · 每批最多 4 款 · 预计调用 " + Math.ceil(count/4) + " 次" : "请在下方勾选参与评分的款式。"),!!issue);
+    "勾选款式 · 每批最多 4 款 · 预计调用 " + Math.ceil(count/4) + " 次" : "请在下方勾选参与评分的款式。"),!!issue);
 }
 reviewModel.onchange = () => { clearScores(); reviewControls(); };
 
@@ -316,7 +423,7 @@ function renderReview(result) {
   const ordered = review.scores.slice().sort((a,b) => b.score-a.score);
   const axes = {color:"配色",style:"材质风格",layout:"构图",audience:"人群"};
   byId("review-list").replaceChildren(...ordered.map(row => {
-    const variant = review.variants.find(v => v.item.id === row.id);
+    const variant = review.variants.find(v => v.item.id === row.id && v.item.strapId === (row.strap_id || 0));
     const group = variant.item.product_group;
     const name = [group,variant.item.name].filter(Boolean).join(" · ");
     variant.score.textContent = row.score + " 分";
@@ -362,6 +469,8 @@ reviewStart.onclick = async () => {
       form.set("art",art,"art.jpg");
       for (const v of selected.slice(n,n+4)) {
         form.append("ids",v.item.id);
+        form.append("straps",v.item.strapId);
+        form.append("versions",v.item.revision+"-"+v.item.strapRevision);
         form.append("renders",v.preview,"preview.png");
       }
       feedback("review-status","正在分析图案与样机 · 第 " + (n/4+1) + " / " + Math.ceil(selected.length/4) + " 批");

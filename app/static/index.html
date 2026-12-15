@@ -186,7 +186,7 @@
     </section>
     <section id="mockups-workspace" hidden aria-labelledby="studio-title">
       <header class="module-heading">
-        <div><h1 id="studio-title">样机效果</h1><p class="feedback">本机合成，不写入图库。标准壳按固定印刷区居中铺满，镜头与边框由蒙版保护。</p></div>
+        <div><h1 id="studio-title">样机效果</h1><p class="feedback">图案连同透明边距一起合成。选好材质和挂绳，即可对比各款配色。</p></div>
         <button type="button" class="button secondary" id="studio-reset">清空</button>
       </header>
       <div class="studio-controls">
@@ -198,14 +198,19 @@
         <div class="studio-options">
           <div class="section-top"><h2>产品 / 材质</h2><button class="text-button" id="studio-all" type="button">全选</button></div>
           <div id="studio-groups" role="group" aria-label="产品组"></div>
+          <div id="studio-colors"></div>
+          <div class="section-top strap-heading"><h2>挂绳搭配</h2><button type="button" class="text-button" id="strap-clear">仅看裸壳</button></div>
+          <div id="studio-straps" role="group" aria-label="挂绳搭配"></div>
         </div>
         <button type="button" class="button primary" id="studio-run" disabled>合成预览</button>
       </div>
       <p id="studio-status" class="feedback" role="status"></p>
+      <div id="studio-results">
+      <div id="studio-output"></div>
       <section id="studio-review" hidden aria-labelledby="review-heading">
         <div class="review-bar">
           <div><h2 id="review-heading">AI 搭配评分</h2>
-            <p class="feedback">点击评分会将图案、底图和效果图的缩小版发送到已配置的 AI 接口，可能产生费用。</p></div>
+            <p class="feedback">评分将发送缩小的图案、底壳、所选挂绳和效果图到 AI 接口，可能产生费用。</p></div>
           <label>视觉模型<select id="review-model"></select></label>
           <button type="button" class="button primary" id="review-start" disabled>开始评分</button>
         </div>
@@ -213,7 +218,7 @@
         <div id="review-profile"></div>
         <div id="review-list"></div>
       </section>
-      <div id="studio-output"></div>
+      </div>
     </section>
     <section id="details-workspace" hidden aria-labelledby="detail-title">
       <header class="module-heading">
@@ -470,6 +475,7 @@
         <nav class="settings-nav" aria-label="设置分类">
           <button type="button" data-setting="sizes" aria-pressed="true">尺寸分类</button>
           <button type="button" data-setting="mockups" aria-pressed="false">样机模板</button>
+          <button type="button" data-setting="straps" aria-pressed="false">挂绳配件</button>
           <button type="button" data-setting="ai" aria-pressed="false">AI 接口与存档</button>
           <button type="button" data-setting="trends" aria-pressed="false">趋势关键词</button>
           <button type="button" data-setting="webhooks" aria-pressed="false">消息推送</button>
@@ -551,9 +557,19 @@
       </section>
       <section class="catalog-section" data-settings-panel="mockups" hidden>
         <h2>样机模板</h2>
-        <p class="feedback">标准底图与透明蒙版均为 500 × 800 px，贴图左上角 (77, 35)，宽 349、高 733 px。5∶8 画布按比例定位，其他比例沿用整画布居中铺满。镜头与边框应保留在蒙版上。</p>
+        <p class="feedback">同材质的不同颜色共用一个贴图区。编辑时保留原图，替换时请同时选择等大的底图和透明蒙版。</p>
         <form id="template-form" class="catalog-entry">
-          <label>产品组<input name="product_group" list="mockup-group-names" maxlength="60" placeholder="例如，彩银壳"><datalist id="mockup-group-names"></datalist></label>
+          <label>材质组名称<input name="product_group" required maxlength="60" placeholder="例如，彩银壳"></label>
+          <label>图案适配<select name="print_fit"><option value="stretch">完整画布铺满（含透明边距）</option><option value="contain">等比完整显示</option><option value="cover">等比铺满并裁切</option></select></label>
+          <fieldset class="print-area">
+            <legend>透明贴图区 · 标准画布 500 × 800 px</legend>
+            <label>宽度<input type="number" name="print_width" min="1" max="500" placeholder="349"></label>
+            <label>高度<input type="number" name="print_height" min="1" max="800" placeholder="733"></label>
+            <label>距左<input type="number" name="print_x" min="0" max="499" placeholder="居中"></label>
+            <label>距顶<input type="number" name="print_y" min="0" max="799" placeholder="居中"></label>
+            <button class="text-button" type="button" id="area-default">恢复默认</button>
+            <div class="area-sample" aria-hidden="true"><i></i></div>
+          </fieldset>
           <div id="template-rows" class="catalog-rows"></div>
           <div class="file-inline">
             <button id="template-add" class="button secondary" type="button">添加一个颜色</button>
@@ -562,6 +578,18 @@
           </div>
         </form>
         <ul id="template-list" class="catalog-list"></ul>
+      </section>
+      <section class="catalog-section" data-settings-panel="straps" hidden>
+        <h2>挂绳配件</h2>
+        <p class="feedback">单张可自定义款式和颜色名，多张沿用文件名。并排模式适合商品图，叠加模式请用与底壳同一画布、已定位的透明 PNG 或 WebP。</p>
+        <form id="strap-form" class="catalog-entry">
+          <label>挂绳名称<input name="name" maxlength="60" placeholder="例如，编织绳 · 雾蓝"></label>
+          <label>展示方式<select name="mode"><option value="side">并排对色</option><option value="overlay">透明叠加</option></select></label>
+          <label>配件图 · 最多 12 张<input type="file" name="images" accept=".jpg,.jpeg,.png,.webp" multiple required></label>
+          <button class="button primary" type="submit">保存挂绳</button>
+          <button class="text-button" id="strap-cancel" type="button" hidden>取消编辑</button>
+        </form>
+        <ul id="strap-list" class="catalog-list"></ul>
       </section>
         </div>
       </div>
