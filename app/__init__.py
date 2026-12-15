@@ -5,6 +5,7 @@ import os
 import secrets
 import json
 from base64 import b64encode
+from functools import lru_cache
 from pathlib import Path
 from contextlib import closing
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as SearchTimeout
@@ -147,6 +148,12 @@ def create_app(config=None):
     def errors():
         return jsonify(items=library.errors(), scan=library.scan_errors())
 
+    # Only the small first page of unfiltered SKU lookups is shared. Each
+    # committed scan batch or deletion advances the revision in the cache key.
+    @lru_cache(maxsize=32)
+    def recent_codes(revision, filename, size, order):
+        return library.gallery(1, size, filename=filename, name_mode='prefix', order=order, quick=True)
+
     @app.get('/api/gallery')
     def gallery():
         page = request.args.get('page', 1, type=int)
@@ -175,9 +182,13 @@ def create_app(config=None):
                 raise ValueError('请选择有效的入库时间范围')
         except ValueError as exception:
             return error(str(exception), 400)
+        quick = request.args.get('quick') == '1'
+        if (quick and page == 1 and size <= 50 and folder == '.' and not formats and category_id is None
+                and start is None and end is None and filename.isascii() and library.is_prefix(filename, name_mode)):
+            return jsonify(recent_codes(library.search_revision, filename.lower(), size, order))
         return jsonify(library.gallery(page, size, formats=formats, category=category_id, order=order, folder=folder,
                                        added_from=start, added_until=end, filename=filename,
-                                       quick=request.args.get('quick') == '1', name_mode=name_mode))
+                                       quick=quick, name_mode=name_mode))
 
     @app.get('/api/thumb/<identity>')
     def thumb(identity):

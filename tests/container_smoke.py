@@ -161,6 +161,14 @@ with TemporaryDirectory() as temp:
         code = find_name('bLk1180')
         assert code['prefix'] and code['total'] == 1 and code['items'][0]['name'] == 'BLK1180彩虹.png'
         assert find_name('BLK1180',name_mode='contains')['total'] == 2
+        library = app.extensions['library']
+        with patch.object(library, 'gallery', wraps=library.gallery) as lookup:
+            assert find_name('BLK1180', quick=1) == code
+            assert find_name('blk1180', quick=1) == code and lookup.call_count == 1
+            assert find_name('blk1180', quick=1, format='tif')['total'] == 0
+            assert find_name('BLK1180', quick=1, name_mode='contains')['total'] == 2
+            library.search_revision += 1
+            assert find_name('BLK1180', quick=1) == code and lookup.call_count == 4
         assert find_name('blk1180',format='png',folder='目录',added_from=0)['total'] == 1
         assert find_name('blk1180',format='tif')['total'] == 0
         assert find_name('BLK1179')['total'] == 0

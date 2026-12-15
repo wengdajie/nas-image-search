@@ -912,6 +912,11 @@ class Library:
             return [dict(row) for row in db.execute(
                 'SELECT path, error FROM asset_catalog WHERE error IS NOT NULL ORDER BY path LIMIT 100')]
 
+    @staticmethod
+    def is_prefix(filename, name_mode):
+        return bool(filename) and (name_mode == 'prefix' or
+                (name_mode == 'auto' and re.fullmatch(r'(?=.*[0-9])[A-Za-z0-9][A-Za-z0-9_-]{2,}', filename) is not None))
+
     def gallery(self, page, size=24, *, formats=(), category=None, order='newest', folder='.',
                 added_from=None, added_until=None, filename='', quick=False, name_mode='auto'):
         sort = {
@@ -922,8 +927,7 @@ class Library:
         source = 'asset_catalog a'
         conditions = ['a.error IS NULL']
         parameters = []
-        prefix = bool(filename) and (name_mode == 'prefix' or
-                 (name_mode == 'auto' and re.fullmatch(r'(?=.*[0-9])[A-Za-z0-9][A-Za-z0-9_-]{2,}', filename) is not None))
+        prefix = self.is_prefix(filename, name_mode)
         if filename:
             # Match SQLite's ASCII lower() and BINARY collation on the existing expression index.
             filename_query = 'SELECT rowid FROM asset_catalog INDEXED BY gallery_filename WHERE error IS NULL AND '

@@ -157,23 +157,62 @@ byId("asset-dialog").addEventListener("close", () => {
   byId("asset-stage").replaceChildren();
 });
 
+// Keep connections and Waitress workers available for searches while NAS disks are busy.
+const pendingThumbs = new Set();
+const activeThumbs = new Set();
+const thumbObserver = new IntersectionObserver(entries => {
+  for (const {target, isIntersecting} of entries) {
+    if (isIntersecting && target.isConnected) pendingThumbs.add(target);
+    else pendingThumbs.delete(target);
+  }
+  pumpThumbs();
+}, { rootMargin: "240px" });
+
+function pumpThumbs() {
+  for (const image of pendingThumbs) {
+    if (activeThumbs.size >= 2) break;
+    pendingThumbs.delete(image);
+    if (!image.isConnected) continue;
+    thumbObserver.unobserve(image);
+    activeThumbs.add(image);
+    const attempt = Number(image.dataset.attempt || 0);
+    image.onload = image.onerror = event => {
+      activeThumbs.delete(image);
+      if (event.type === "error" && attempt < 4) {
+        image.dataset.attempt = attempt + 1;
+        const paint = state.paint;
+        setTimeout(() => {
+          if (image.isConnected && paint === state.paint) thumbObserver.observe(image);
+        }, 900 * 2 ** attempt + Math.random() * 350);
+      }
+      pumpThumbs();
+    };
+    image.src = image.dataset.thumb + (attempt ? "?retry=" + attempt : "");
+  }
+}
+
+function stopThumbs() {
+  state.paint++;
+  thumbObserver.disconnect();
+  thumbObserver.takeRecords();
+  pendingThumbs.clear();
+  for (const image of activeThumbs) {
+    image.onload = image.onerror = null;
+    image.removeAttribute("src");
+  }
+  activeThumbs.clear();
+}
+
 function makeCard(item, folder, first, downloadOnly) {
   const path = fullPath(folder, item.path);
   const card = element("li", "card");
   const figure = element("figure");
   const image = element("img");
-  image.loading = "lazy";
+  image.fetchPriority = "low";
   image.decoding = "async";
   image.alt = "";
-  let retries = 0;
-  image.onerror = () => {
-    if (retries >= 4 || !image.isConnected) return;
-    const attempt = ++retries;
-    setTimeout(() => {
-      if (image.isConnected) image.src = item.thumbnail + "?retry=" + attempt;
-    }, 450 * 2 ** attempt + Math.random() * 350);
-  };
-  image.src = item.thumbnail;
+  image.dataset.thumb = item.thumbnail;
+  thumbObserver.observe(image);
   const preview = element("button", "card-preview");
   preview.type = "button";
   preview.setAttribute("aria-label", "查看 " + item.name);
@@ -237,7 +276,8 @@ function render(payload, search) {
   }
   byId("gallery-display").hidden = search;
   const grid = byId("grid");
-  const paint = ++state.paint;
+  stopThumbs();
+  const paint = state.paint;
   grid.replaceChildren();
   const batch = search ? 12 : payload.items.length || 1;
   function append(offset) {
@@ -320,7 +360,7 @@ async function showGallery(page = 1) {
   try {
     const query = new URLSearchParams({...state.galleryFilters, quick:1, page, order: byId("gallery-order").value,
       page_size: byId("gallery-page-size").value});
-    const payload = await api("/api/gallery?" + query, { signal: controller.signal });
+    const payload = await api("/api/gallery?" + query, { signal: controller.signal, priority: "high" });
     if (revision !== state.revision || (state.folder !== null && payload.folder !== state.folder)) return;
     state.folder = payload.folder;
     if (payload.pages != null && page > payload.pages) {
@@ -372,6 +412,7 @@ function applyStatus(value) {
     state.page = 1;
     state.revision++;
     state.galleryRequest?.abort();
+    stopThumbs();
     byId("grid").replaceChildren();
     byId("pager").hidden = true;
     byId("empty").hidden = true;
@@ -572,7 +613,7 @@ function openView(view) {
   byId("library-heading").hidden = view !== "gallery";
   byId("drop-zone").hidden = view !== "image";
   for (const control of ["gallery-source","search-filters","scan-feedback"]) byId(control).hidden = view !== "gallery";
-  state.paint++;
+  stopThumbs();
   byId("file-workspace").hidden = view !== "files";
   state.searchRequest?.abort();
   state.galleryRequest?.abort();
@@ -622,6 +663,7 @@ function applyGalleryFilters() {
     state.page = 1;
     feedback("gallery-filter-feedback", "");
     results.setAttribute("aria-busy", "true");
+    stopThumbs();
     byId("grid").replaceChildren();
     byId("empty").hidden = byId("pager").hidden = true;
     label("results-summary", "正在筛选…");
