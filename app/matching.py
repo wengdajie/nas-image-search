@@ -411,7 +411,7 @@ class SearchIndex:
                 costs[j] = (delta.mean(axis=1) + tone + .45*texture + .7*shape).min()
         # Keep strong geometry-only candidates for recolored or occluded designs.
         by_color = [ids[i] for i in np.argsort(costs,kind='stable') if np.isfinite(costs[i])]
-        return list(dict.fromkeys(ids[:2]+by_color[:5]+ids[:8]+by_color[:12]+ids))
+        return list(dict.fromkeys(by_color[:3]+ids[:2]+by_color[:7]+ids[:8]+by_color[:12]+ids))
 
     def search(self, image, limit, include=None, recent=None, *, original=False, minimum=None):
         if (not self.blocks and not recent) or limit <= 0:

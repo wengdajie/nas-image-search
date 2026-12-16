@@ -280,6 +280,7 @@ class Library:
         self.search_background = False
         self.search_index = None
         self.region_features = OrderedDict()
+        self.verified_regions = OrderedDict()
         self.region_features_lock = Lock()
         self.region_index = None
         self.region_cached_revision = -1
@@ -1214,6 +1215,24 @@ class Library:
         candidates = [asset[1] for asset, score in ranked[:12] if score >= 80]
         locations = {}
         metadata = {asset[1]: asset for asset, _ in ranked}
+        verifier = Verifier(packed)
+        # Try only previously verified *library* descriptors on repeat crops.
+        # No uploaded pixels or user-specific results are stored. Require a
+        # current index and a new geometric verification before returning.
+        reuse = (allowed is None and index is not None and regions is not None
+                 and len(regions.rows) >= 4096 and index is self.search_index
+                 and self.cached_revision == self.search_revision)
+        if reuse:
+            with self.region_features_lock:
+                warm = [(asset,self.region_features.get(key))
+                        for key,(revision,asset) in self.verified_regions.items()
+                        if revision==self.cached_revision]
+            for asset,features in warm:
+                score = verifier.score(features) if features else 0
+                if score >= 90 and asset[1] not in results:
+                    results[asset[1]] = (asset,score,'region')
+            if any(evidence=='region' for _,_,evidence in results.values()):
+                return sorted(results.values(),key=lambda row:(row[2]!='region',-row[1],row[0][0]))[:limit]
         alternates = []
         if regions is not None:
             started = monotonic()
@@ -1234,13 +1253,14 @@ class Library:
             candidates = list(dict.fromkeys(local[:5] + candidates[:3] + local + candidates))
             if timing is not None:
                 timing['regions'] = round((monotonic() - started) * 1000)
-        verifier = Verifier(packed)
-        batches = [candidates[i:i+6] for i in range(0,len(candidates),6)]
+        # Start with the best palette matches, then widen to independent
+        # shape candidates if their feature positions do not agree.
+        batches = [candidates[:4]] + [candidates[i:i+8] for i in range(4,len(candidates),8)] if candidates else []
         def ordered():
             return sorted(results.values(), key=lambda value: (
                 -(value[1] >= 98.5 and value[2] == 'whole'), -(value[2] == 'region'), -value[1], value[0][0]))[:limit]
 
-        for index, batch in enumerate(batches):
+        for step, batch in enumerate(batches):
             verified = {}
             for identity, features in self._region_rows(batch, locations, timing):
                 score = verifier.score(features) if features else 0
@@ -1258,9 +1278,17 @@ class Library:
                         f'SELECT path,id,format FROM assets WHERE id IN ({marks})', tuple(extra)))
             results.update((identity, (metadata[identity], score, 'region'))
                            for identity, score in verified.items() if identity in metadata)
+            if reuse and verified and index is self.search_index:
+                with self.region_features_lock:
+                    for key,score in verified.items():
+                        if key in metadata and score >= 90:
+                            self.verified_regions[key] = (self.cached_revision, metadata[key])
+                            self.verified_regions.move_to_end(key)
+                    while len(self.verified_regions)>16:
+                        self.verified_regions.popitem(last=False)
             if len(locations) >= 16 and any(score >= 90 for score in verified.values()):
                 break
-            if verified and publish and index + 1 < len(batches):
+            if verified and publish and step + 1 < len(batches):
                 publish(ordered())
         return ordered()
 

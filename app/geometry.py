@@ -1,6 +1,7 @@
 """Shortlist detailed image regions and verify a shared geometric transform."""
 
 from collections import OrderedDict
+import mmap
 import os
 from tempfile import NamedTemporaryFile, TemporaryFile
 from itertools import islice
@@ -140,6 +141,21 @@ class RegionIndex:
         self.frequency = frequency
         self.blocks = {0:(None,self.rows)}
 
+    def _prefetched(self):
+        # A small sliding window overlaps the next sequential read with scoring.
+        # The kernel remains free to evict these pages on memory-limited hosts.
+        blocks = [part for _,part in self.blocks.values() if len(part)]
+        advance = 3
+        for i,block in enumerate(blocks):
+            if hasattr(mmap, 'MADV_WILLNEED'):
+                for next_block in blocks[0 if i == 0 else i+advance:i+advance+1]:
+                    try:
+                        if isinstance(next_block, np.memmap):
+                            next_block._mmap.madvise(mmap.MADV_WILLNEED)
+                    except (OSError,ValueError,AttributeError):
+                        pass
+            yield block
+
     def candidates(self, sketch, limit=50, allowed=None, secondary=b''):
         if not sketch or limit <= 0:
             return {}
@@ -167,7 +183,7 @@ class RegionIndex:
         # Preserve raw overlap as an independent vote. A rare-only ranking loses
         # crops containing common repeated details (gems, petals, outlines).
         depth = max(limit * 2, 96)
-        for _, block in self.blocks.values():
+        for block in self._prefetched():
             for offset in range(0,len(block),4096):
                 page = block[offset:offset+4096]
                 eligible = (np.flatnonzero([k.tobytes().hex() in allowed for k in page['id']])
@@ -187,7 +203,7 @@ class RegionIndex:
                     if eligible is not None:
                         ids = eligible[ids]
                     # Copy only candidates that can still enter the global list.
-                    if pool:
+                    if pool and len(pool[0]) == depth:
                         mask = values >= pool[0][-1]
                         ids, values = ids[mask], values[mask]
                     if not len(ids):
@@ -208,7 +224,7 @@ class RegionIndex:
             rankings.extend((rows,rows[np.argsort(-weighted,kind='stable')]))
         result = {}
         seen = set()
-        # Interleave both scales. Duplicate exports must not consume the whole
+        # Interleave scales. Duplicate exports must not consume the whole
         # disk budget; retain the original order for small libraries.
         large = len(self.rows) >= 4096
         if not rankings:
