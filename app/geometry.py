@@ -145,14 +145,15 @@ class RegionIndex:
             return {}
         # Each immutable snapshot owns its own cache. Filtered searches
         # have a different eligibility set and must never use this shortcut.
-        key = (sketch, secondary, limit)
+        scales = secondary if isinstance(secondary,tuple) else (secondary,)
+        key = (sketch, scales, limit)
         if allowed is None:
             with self._lock:
                 if key in self._recent:
                     self._recent.move_to_end(key)
                     return self._recent[key].copy()
         queries = []
-        for blob in (sketch, secondary):
+        for blob in (sketch, *scales):
             if not blob:
                 continue
             folded = _fold(blob)
@@ -165,7 +166,7 @@ class RegionIndex:
         pools = [[] for _ in queries]
         # Preserve raw overlap as an independent vote. A rare-only ranking loses
         # crops containing common repeated details (gems, petals, outlines).
-        depth = max(limit * 5, 96)
+        depth = max(limit * 2, 96)
         for _, block in self.blocks.values():
             for offset in range(0,len(block),4096):
                 page = block[offset:offset+4096]
@@ -210,7 +211,10 @@ class RegionIndex:
         # Interleave both scales. Duplicate exports must not consume the whole
         # disk budget; retain the original order for small libraries.
         large = len(self.rows) >= 4096
-        order = ([0,2,2,0,1,3] if len(rankings)==4 else [0,0,1]) if large else [1]
+        if not rankings:
+            return {}
+        raw = list(range(0,len(rankings),2))
+        order = raw + raw + [i+1 for i in raw] if large else [1]
         positions = [0] * len(rankings)
         while rankings and len(result) < limit:
             before = len(result)

@@ -377,7 +377,7 @@ class SearchIndex:
         if progress:
             progress(sum(len(b.assets) for b in self.blocks.values()))
 
-    def local_order(self, image, ids):
+    def local_order(self, image, ids, metadata=None):
         """Use resident thumbnail palettes to prioritize geometrically plausible crops."""
         if len(ids) < 12:
             return ids
@@ -397,8 +397,11 @@ class SearchIndex:
                 continue
             rows = block.id_order[pos[mask]]
             for j,i in zip(mask,rows):
-                if block.assets[int(i)][1] != ids[j]:
+                asset = block.assets[int(i)]
+                if asset[1] != ids[j]:
                     continue
+                if metadata is not None:
+                    metadata[ids[j]] = asset
                 rgb = _PALETTE[block.palette[i]].reshape(VIEW_COUNT,4,3)
                 delta = np.abs(block.means[:,:,i].T - mean)
                 chroma = block.means[:,:,i].T - mean

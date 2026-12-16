@@ -22,7 +22,7 @@ WALL_TOPICS = {'nature':'自然风光', 'flowers':'花卉', 'abstract':'抽象',
 SCENES = {'neon':'霓虹街景','minimalism':'极简构图','watercolor':'水彩插画',
           'architecture':'建筑线条','macro':'微距纹理','pastel':'柔和色系'}
 SEASONS = {
-    'hearts':('hearts','心形装饰'), 'flowers':('cherry blossoms','春日花园'),
+    'hearts':("valentine's day",'情人节布景'), 'flowers':('cherry blossoms','春日花园'),
     'green':('forest','林间光影'), 'summer':('beach','海岸度假'),
     'check':('books','书桌与校园'), 'autumn':('autumn','秋叶与暖光'),
     'spooky':('halloween','南瓜与夜色'), 'winter':('christmas','圣诞布景'),

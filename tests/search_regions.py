@@ -15,5 +15,8 @@ with tempfile.TemporaryDirectory() as d:
  obj=RegionIndex(((i,r['id'],data[i].tobytes()) for i,r in enumerate(rows)),d)
  ids=obj.candidates(data[4500].tobytes(),96,secondary=data[20].tobytes())
  assert len(ids)==96 and list(ids.values())[:2]==[4500,20]
- assert set(idx.local_order(image,list(ids)))==set(ids)
+ meta={}
+ assert set(idx.local_order(image,list(ids),meta))==set(ids)==set(meta)
+ mixed=obj.candidates(data[4500].tobytes(),192,secondary=tuple(data[k].tobytes() for k in (20,175,99)))
+ assert list(mixed.values())[:4]==[4500,20,175,99]
  del obj

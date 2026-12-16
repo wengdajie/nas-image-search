@@ -92,11 +92,20 @@ def normalize_cases(snapshot):
 
 
 def mirror_cases():
-    try:
-        payload = fetch(CASE_MIRROR, 'application/json', 512_000)
-    except FEED_ERRORS:
-        payload = fetch(CASE_CONTENTS, 'application/vnd.github.raw+json', 512_000)
-    snapshot = json.loads(payload)
+    for url, accept in ((CASE_MIRROR, 'application/json'),
+                        (CASE_CONTENTS, 'application/vnd.github.raw+json'),
+                        ('https://cdn.jsdelivr.net/gh/wengdajie/nas-image-search@operations-data/phone-cases.json',
+                         'application/json')):
+        try:
+            snapshot = json.loads(fetch(url, accept, 512_000))
+            if 0 <= time() - snapshot['updated'] <= 6*3600:
+                return regional_packet(snapshot)
+        except FEED_ERRORS:
+            continue
+    raise ValueError('No recent operations snapshot')
+
+
+def regional_packet(snapshot):
     updated, cases = normalize_cases(snapshot)
     result = {'case:' + market: rows for market, rows in cases.items()}
     if time() - updated < 6*3600:
@@ -164,7 +173,11 @@ def bind_operations(app, library):
         db.execute('''CREATE TABLE IF NOT EXISTS operations_feeds (
                      id TEXT PRIMARY KEY,items TEXT NOT NULL,updated INTEGER,attempted INTEGER NOT NULL)''')
         try:
-            updated, seed = normalize_cases(json.loads(Path(__file__).with_name('phone_case_seed.json').read_text(encoding='utf-8')))
+            snapshot = json.loads(Path(__file__).with_name('phone_case_seed.json').read_bytes())
+            updated, cases = normalize_cases(snapshot)
+            seed = {'case:'+m:items for m,items in cases.items()}
+            if app.config['START_SCANNER']:
+                seed.update(regional_packet(snapshot))
         except FEED_ERRORS:
             pass
         else:
@@ -173,17 +186,19 @@ def bind_operations(app, library):
                     db.execute("""INSERT INTO operations_feeds VALUES (?,?,?,0)
                                   ON CONFLICT(id) DO UPDATE SET items=excluded.items,updated=excluded.updated
                                   WHERE operations_feeds.updated IS NULL""",
-                               ('case:' + market, json.dumps(items, ensure_ascii=False), updated))
+                               (market, json.dumps(items, ensure_ascii=False), updated))
 
     def refresh():
         mirrored = None
+        next_try = 0
         def regional(market, kind):
-            nonlocal mirrored
-            if mirrored is None:
+            nonlocal mirrored, next_try
+            if mirrored is None or (not mirrored and time() >= next_try):
                 try:
                     mirrored = mirror_cases()
                 except FEED_ERRORS:
                     mirrored = {}
+                    next_try = time()+60
             cached = mirrored.get(kind + ':' + market)
             if cached:
                 return cached
@@ -196,6 +211,9 @@ def bind_operations(app, library):
             row for row in rss(u, b) if MODEL_SIGNAL.search(row['title']) and RELEASE_SIGNAL.search(row['title'])
         ]) for brand,url in PHONE_FEEDS.items()],
                 *[(f'case:{market}', lambda m=market: regional(m, 'case')) for market in MARKETS]]
+        # Complete regional feeds from a single public snapshot before
+        # attempting slower independent RSS endpoints.
+        jobs.sort(key=lambda item: not item[0].startswith(('shop:','trade:','official:','case:')))
         for key, job in jobs:
             now = int(time())
             with closing(library.connect()) as db:

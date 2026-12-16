@@ -1164,7 +1164,7 @@ class Library:
         shortlist_ms = round((monotonic() - started) * 1000)
         def payload(matches):
             if matches and (stable_revision is None or stable_revision != self.search_revision
-                            or any(evidence == 'region' for _, _, evidence in matches)):
+                            or (not interactive and any(evidence == 'region' for _, _, evidence in matches))):
                 marks = ','.join('?' for _ in matches)
                 with closing(self.connect()) as db:
                     live = dict(db.execute(f'SELECT path,id FROM asset_catalog WHERE path IN ({marks}) AND error IS NULL',
@@ -1213,25 +1213,28 @@ class Library:
             return list(results.values())[:limit]
         candidates = [asset[1] for asset, score in ranked[:12] if score >= 80]
         locations = {}
-        alternate = None
+        metadata = {asset[1]: asset for asset, _ in ranked}
+        alternates = []
         if regions is not None:
             started = monotonic()
             local_budget = 36 if len(regions.rows) >= 4096 else 12
-            secondary = b''
+            secondary = []
             if min(query.size) >= 120:
-                smaller = query.resize(tuple(round(n * .8) for n in query.size), Image.Resampling.LANCZOS)
-                other, secondary = describe(smaller)
-                if other:
-                    alternate = Verifier(other)
-            locations = regions.candidates(sketch, limit=96 if local_budget==36 else local_budget, allowed=allowed, secondary=secondary)
+                for scale in ((.8,.7,.75) if local_budget==36 else (.8,)):
+                    smaller = query.resize(tuple(round(n * scale) for n in query.size), Image.Resampling.LANCZOS)
+                    other, extra_sketch = describe(smaller)
+                    if other:
+                        secondary.append(extra_sketch)
+                        alternates.append(Verifier(other))
+            depth = 192 if local_budget==36 else local_budget
+            locations = regions.candidates(sketch, limit=depth, allowed=allowed, secondary=tuple(secondary))
             local = list(locations)
             if index is not None and len(local) > local_budget:
-                local = index.local_order(query, local)[:local_budget]
+                local = index.local_order(query, local, metadata)[:local_budget]
             candidates = list(dict.fromkeys(local[:5] + candidates[:3] + local + candidates))
             if timing is not None:
                 timing['regions'] = round((monotonic() - started) * 1000)
         verifier = Verifier(packed)
-        metadata = {asset[1]: asset for asset, _ in ranked}
         batches = [candidates[i:i+6] for i in range(0,len(candidates),6)]
         def ordered():
             return sorted(results.values(), key=lambda value: (
@@ -1241,7 +1244,9 @@ class Library:
             verified = {}
             for identity, features in self._region_rows(batch, locations, timing):
                 score = verifier.score(features) if features else 0
-                if features and alternate and score < LOCAL_MIN_SCORE:
+                for alternate in alternates:
+                    if not features or score >= LOCAL_MIN_SCORE:
+                        break
                     score = alternate.score(features)
                 if score >= LOCAL_MIN_SCORE and (identity not in results or results[identity][1] < 98.5):
                     verified[identity] = score
@@ -1253,10 +1258,10 @@ class Library:
                         f'SELECT path,id,format FROM assets WHERE id IN ({marks})', tuple(extra)))
             results.update((identity, (metadata[identity], score, 'region'))
                            for identity, score in verified.items() if identity in metadata)
-            if verified and publish and index + 1 < len(batches):
-                publish(ordered())
             if len(locations) >= 16 and any(score >= 90 for score in verified.values()):
                 break
+            if verified and publish and index + 1 < len(batches):
+                publish(ordered())
         return ordered()
 
     def _region_rows(self, candidates, locations, timing):
