@@ -465,7 +465,9 @@ with TemporaryDirectory() as temp:
         trend = dict(time=now-90, title='手机壁纸 phone case benchmark',
                      url='https://example.com/cases', source='Test')
         shop = dict(time=now-30, title='TikTok Shop México', source='Example', url='https://news.google.com/rss/articles/a')
-        with patch('app.operations.shop_news', return_value=[]), \
+        official = dict(shop,url='https://newsroom.tiktok.com/story?lang=es-419')
+        with patch('app.operations.newsroom',return_value=[official]), patch('app.operations.trade_news',return_value=[shop]), \
+             patch('app.operations.shop_news', return_value=[]), \
              patch('app.operations.crossborder', return_value=[story, duplicate, expired]), \
              patch('app.operations.case_news', return_value=[trend]), patch('app.operations.rss', return_value=[]), \
              patch('app.operations.mirror_cases', return_value={'shop:MX': [
@@ -480,7 +482,12 @@ with TemporaryDirectory() as temp:
                        for item in patterns['events'])
             assert len({r['image'] for r in patterns['hot']}) == len(patterns['hot'])
             assert all('圣诞' not in r['tags'] for r in patterns['hot'])
+            assert patterns['scenes']
+            assert all(any(item.get('kind') == 'season' for item in group)
+                       for group in patterns['collections'].values())
         assert [r['fresh'] for r in mx['shop']] == [True, False] and mx['shop_updated']
+        assert mx['sources']['official']['rows'][0]['url'] == official['url']
+        assert mx['sources']['trade']['rows'][0]['fresh']
         assert mx['shop_guide']['url'].startswith('https://newsroom.tiktok.com/')
         overview = client.get('/api/operations?market=US').json
         assert overview['shop'] == []
@@ -749,6 +756,19 @@ with TemporaryDirectory() as temp:
     art_library._backfill_region_sketches()
     with closing(art_library.connect()) as db:
         assert db.execute('SELECT count(*) FROM region_sketches').fetchone()[0] == 1
+        from app.geometry import RegionIndex
+        folder = art_library.db_path.parent / 'test-geometry'
+        before = RegionIndex.cached(db,folder,'test')
+        assert before.candidates(sketch,12)==locations
+        number = next(iter(locations.values()))
+        k = number // RegionIndex.block_size
+        db.execute('INSERT INTO region_sketches VALUES (?,?,?)',
+                   ((k+2)*RegionIndex.block_size,'a'*64,sketch))
+        after = RegionIndex.cached(db,folder,'test',before)
+        assert after.blocks[k][1] is before.blocks[k][1]
+        assert len(after.rows)==2 and len(after.candidates(sketch,12))==2
+        db.rollback()
+        del before, after
     assert art_library.region_backfill_done
     art_library.region_index = None
 

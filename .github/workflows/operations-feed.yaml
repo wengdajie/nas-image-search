@@ -2,7 +2,7 @@ name: Refresh TikTok Shop and phone case news
 
 on:
   schedule:
-    - cron: '37 */3 * * *'
+    - cron: '37 * * * *'
   push:
     branches: [main]
     paths: ['.github/workflows/operations-feed.yaml', 'app/phone_case_feed.py']
@@ -42,7 +42,7 @@ jobs:
               for market, rows in seed['markets'].items():
                   if rows and not packet['markets'].get(market):
                       packet['markets'][market] = rows
-          if not packet['markets'] and not packet['shop']:
+          if not any(packet.get(k) for k in ('markets','shop','official','trade')):
               print('::warning::No news received; previous snapshot retained')
               raise SystemExit(0)
           base = os.environ['GITHUB_API_URL'] + '/repos/' + os.environ['GITHUB_REPOSITORY']
@@ -73,6 +73,9 @@ jobs:
               previous = json.loads(base64.b64decode(old['content']))
               if 0 <= packet['updated'] - int(previous['updated']) <= 7*86400:
                   packet['markets'] = dict(previous['markets'], **packet['markets'])
+                  for section in ('official','trade'):
+                      for market, rows in previous.get(section,{}).items():
+                          packet[section].setdefault(market,rows)
                   for market, rows in previous.get('shop', {}).items():
                       if market not in packet['shop']:
                           packet['shop'][market] = [r for r in rows if 0 <= packet['updated']-r['time'] <= 7*86400]

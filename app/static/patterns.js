@@ -65,7 +65,7 @@ function openPattern(row, event) {
   label("pattern-caption", event ? event.name + " · " + event.date : row.tags.join(" · ") || "图案参考");
   byId("pattern-photo").replaceChildren(patternPhoto(row, true));
   label("pattern-original", row.title);
-  label("pattern-credit", [row.publisher!==row.source && row.publisher,row.source,row.favorites!=null ? "近月竖屏榜 · 累计 "+row.favorites+" 收藏" : "",
+  label("pattern-credit", [row.publisher!==row.source && row.publisher,row.source,row.favorites!=null ? "累计 "+row.favorites+" 收藏" : "",
     row.mentions ? "近 30 天样本中「"+row.tags[0]+"」出现 "+row.mentions+" 次，来自 "+row.publishers+" 个来源" : "",
     event ? event.themes : row.time ? "发布于 " + patternDate(row.time) :
     "畅销系列 · " + patternDate(row.updated) + " 采集"].filter(Boolean).join(" · "));
@@ -89,7 +89,7 @@ function patternCard(row, event=null) {
   const title = event || row.source==="Wallhaven" ? row.title : tags || row.title;
   const historic = row.updated && Date.now()/1000 - row.updated > 7*86400;
   const source = (row.publisher || row.source) + (event ? "" : row.time ? " · " + patternDate(row.time) : historic ? " · 历史快照" : " · 畅销系列");
-  const badge = row.favorites!=null ? "♥ "+row.favorites+" 收藏" : row.kind==="wallpapers" ? "手机壁纸" : row.kind==="motifs" ?
+  const badge = event ? (row.kind==="season"?"场景与配色":"商品应用") : row.favorites!=null ? "♥ "+row.favorites+" 收藏" : row.kind==="wallpapers" ? "手机壁纸" : row.kind==="motifs" ?
     (row.publishers>1 ? row.publishers+" 个来源" : "图案元素") :
     row.focused ? "已关注" : row.shared ? "双品牌畅销纹样" : row.evidence ? "话题相关" : "";
   if (badge) photo.append(element("span","pattern-badge",badge));
@@ -113,11 +113,11 @@ function patternCard(row, event=null) {
 function renderPopular() {
   const {data,source} = patternState;
   if (!data) return;
-  const {hot, motifs=[], wallpapers=[]} = data.patterns;
-  const channels = {hot,motifs,wallpapers};
+  const {hot, motifs=[], wallpapers=[],scenes=[]} = data.patterns;
+  const channels = {hot,motifs,wallpapers,scenes};
   const mixed = [];
-  for (let i=0; i<Math.max(hot.length,motifs.length,wallpapers.length); i++) {
-    for (const list of [motifs,wallpapers,hot]) if (list[i]) mixed.push(list[i]);
+  for (let i=0; i<Math.max(hot.length,motifs.length,wallpapers.length,scenes.length); i++) {
+    for (const list of [motifs,scenes,wallpapers,hot]) if (list[i]) mixed.push(list[i]);
   }
   const selected = !source ? mixed : channels[source] || hot.filter(item=>item.source===source);
   const counts = new Map();
@@ -143,7 +143,7 @@ function renderPopular() {
   const latest = Math.max(0,...items.map(row => row.updated));
   const cached = Date.now()/1000 - latest > 7*86400;
   const origin = ({"":"品牌与近 30 天灵感",hot:"品牌畅销系列",motifs:"近 30 天图案 · 按跨来源出现情况推荐",
-    wallpapers:"近 30 天手机壁纸",Pinterest:"Pinterest · 近 30 天发布"})[source] || source + " · 畅销系列";
+    scenes:"近 30 天视觉风格 · 场景与构图",wallpapers:"近 30 天手机壁纸",Pinterest:"Pinterest · 近 30 天发布"})[source] || source + " · 畅销系列";
   label("pinterest-status", !items.length ? "暂无公开图片，稍后会自动重试。" :
     origin + " · " + items.length + " 张 · " + patternDate(latest) + (cached ? " 历史快照" : " 采集"));
   for (const button of byId("pattern-sources").children) {
@@ -153,6 +153,7 @@ function renderPopular() {
 byId("hot-prev").onclick = () => { patternState.page--; renderPopular(); };
 byId("hot-next").onclick = () => { patternState.page++; renderPopular(); };
 
+let seasonMode="",seasonOffset=0;
 function renderSeason() {
   const data = patternState.data;
   if (!data) return;
@@ -164,10 +165,14 @@ function renderSeason() {
   picker.disabled = !event;
   byId("pattern-dates").replaceChildren();
   byId("pattern-holiday").replaceChildren();
+  byId("season-options").replaceChildren();
+  byId("season-next").hidden=true;
   if (!event) {
     label("pattern-themes","本站未来 31–365 天暂无匹配的节日图案。");
     return;
   }
+  if (picker.dataset.last!==key(event)) {seasonMode="";seasonOffset=0;}
+  picker.dataset.last=key(event);
   patternState.event = picker.value = key(event);
   const next = events.slice(0,5);
   if (!next.includes(event)) next[next.length-1] = event;
@@ -179,9 +184,19 @@ function renderSeason() {
     button.append(element("small","",item.date.slice(5).replace("-","/") + " · 还有 " + item.days + " 天"));
     byId("pattern-dates").append(button);
   }
-  label("pattern-themes", [event.name, event.themes || event.local, "配色与纹样参考"].filter(Boolean).join(" · "));
-  const rows = data.patterns.collections[event.collection] || [];
-  byId("pattern-holiday").replaceChildren(...rows.slice(0,6).map(row => patternCard(row,event)));
+  const rows=data.patterns.collections[event.collection]||[];
+  const types={"":rows,scene:rows.filter(r=>r.kind==="season"),product:rows.filter(r=>r.kind!=="season")};
+  if(!types[seasonMode].length) seasonMode="";
+  byId("season-options").replaceChildren(...Object.entries({"":"全部灵感",scene:"布景与配色",product:"商品应用"}).filter(([k])=>types[k].length)
+    .map(([k,t])=>patternButton(t+" · "+types[k].length,seasonMode===k,()=>{seasonMode=k;seasonOffset=0;renderSeason();})));
+  const picks=types[seasonMode];
+  const cues={hearts:"礼盒拆封 → 同色穿搭",roses:"花束入镜 → 送礼特写",summer:"旅行清单 → 户外实拍",winter:"灯串前景 → 节日包装",spooky:"暗场转亮 → 道具变装",check:"开学书桌 → 通勤搭配"};
+  label("pattern-themes",[event.themes||event.local,"TikTok 拍摄建议 · "+(cues[event.collection]||"布景开场 → 纹样特写 → 上手展示")].join("  /  "));
+  if(seasonOffset>=picks.length) seasonOffset=0;
+  byId("pattern-holiday").replaceChildren(...picks.slice(seasonOffset,seasonOffset+6).map(row=>patternCard(row,event)));
+  const nextGroup=byId("season-next");
+  nextGroup.hidden=picks.length<=6;
+  nextGroup.onclick=()=>{seasonOffset+=6;renderSeason();};
 }
 byId("pattern-event").onchange = e => { patternState.event = e.target.value; renderSeason(); };
 
@@ -190,7 +205,7 @@ function renderPatternBoard(data) {
   if (version === patternState.signature) return;
   patternState.signature = version;
   patternState.data = data;
-  const sources = [["","综合"],["motifs","热门元素"],["wallpapers","手机壁纸"],
+  const sources = [["","综合"],["motifs","热门元素"],["wallpapers","手机壁纸"],["scenes","场景与构图"],
     ...Array.from(new Set(data.patterns.hot.map(row => row.source)), source=>[source,source])];
   if (!sources.some(([s])=>s===patternState.source)) patternState.source = "";
   byId("pattern-sources").replaceChildren(...sources.map(([source,title]) => {

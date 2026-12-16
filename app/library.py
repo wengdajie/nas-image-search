@@ -304,6 +304,12 @@ class Library:
                 if column not in columns:
                     db.execute(f'ALTER TABLE assets ADD COLUMN {column} INTEGER')
             db.executescript(CATALOG_SCHEMA)
+            db.execute('CREATE TABLE IF NOT EXISTS region_versions(block INTEGER PRIMARY KEY,version INTEGER NOT NULL)')
+            for action,row in [('INSERT','NEW'),('UPDATE','NEW'),('DELETE','OLD')]:
+                db.execute(f"""CREATE TRIGGER IF NOT EXISTS region_revision_{action} AFTER {action} ON region_sketches BEGIN
+                           INSERT INTO region_versions VALUES ({row}.row_number / {RegionIndex.block_size},1)
+                           ON CONFLICT(block) DO UPDATE SET version=version+1;
+                           END""")
             db.execute('CREATE TABLE IF NOT EXISTS search_blocks(block INTEGER PRIMARY KEY,version INTEGER NOT NULL)')
             for event, row in [('INSERT', 'NEW'), ('DELETE', 'OLD'), ('UPDATE OF search_features,error,path,format,id', 'NEW')]:
                 name = event.split()[0].lower()
@@ -437,14 +443,15 @@ class Library:
             try:
                 self._backfill_region_sketches()
                 now = monotonic()
-                refresh_after = 900 if self.region_complete else 90
+                refresh_after = 180 if self.region_complete else 90
                 finished = self.region_backfill_done and not self.region_complete
                 if (finished or self.region_index is None or now - last_update >= refresh_after) and (
                         finished or published_revision != self.search_revision or not self.region_complete):
                     revision = self.search_revision
                     with closing(self.connect()) as db, self._yield_during_reads(db):
-                        rows = db.execute('SELECT row_number,identity,sketch FROM region_sketches ORDER BY row_number')
-                        self.region_index = RegionIndex(rows, self.db_path.parent)
+                        db.execute('BEGIN')
+                        self.region_index = RegionIndex.cached(db, self.db_path.parent / 'region-cache',
+                                                               self.search_namespace, self.region_index)
                     self.region_loaded = len(self.region_index.rows)
                     self.region_complete = self.region_backfill_done
                     published_revision = revision
@@ -1187,7 +1194,7 @@ class Library:
                    if include and regions is not None else None)
         local_timing = {}
         refined = self._verify_regions(analysis, ranked, regions, limit, allowed, local_timing,
-                                       publish if on_candidates else None)
+                                       publish if on_candidates else None, index)
         if similar:
             # Keep the verified design ahead of globally similar backgrounds.
             matched = {a[1] for a,_,_ in refined}
@@ -1197,7 +1204,7 @@ class Library:
                                    local=round((monotonic() - started) * 1000) - shortlist_ms, **local_timing)
         return result
 
-    def _verify_regions(self, query, ranked, regions, limit, allowed=None, timing=None, publish=None):
+    def _verify_regions(self, query, ranked, regions, limit, allowed=None, timing=None, publish=None, index=None):
         results = {asset[1]: (asset, score, 'whole') for asset, score in ranked if score >= ORIGINAL_MIN_SCORE}
         if ranked and ranked[0][1] >= 98.5:
             return list(results.values())[:limit]
@@ -1209,24 +1216,23 @@ class Library:
         alternate = None
         if regions is not None:
             started = monotonic()
-            local_budget = 24 if len(regions.rows) >= 4096 else 12
+            local_budget = 36 if len(regions.rows) >= 4096 else 12
             secondary = b''
             if min(query.size) >= 120:
                 smaller = query.resize(tuple(round(n * .8) for n in query.size), Image.Resampling.LANCZOS)
                 other, secondary = describe(smaller)
                 if other:
                     alternate = Verifier(other)
-            locations = regions.candidates(sketch, limit=local_budget, allowed=allowed, secondary=secondary)
-            # Include both ORB scales in the first small batch, before the
-            # slower random reads needed for the rest of the shortlist.
+            locations = regions.candidates(sketch, limit=96 if local_budget==36 else local_budget, allowed=allowed, secondary=secondary)
             local = list(locations)
-            split = local_budget - local_budget // 3
-            candidates = list(dict.fromkeys(local[:3] + local[split:split+1] + candidates + local))
+            if index is not None and len(local) > local_budget:
+                local = index.local_order(query, local)[:local_budget]
+            candidates = list(dict.fromkeys(local[:5] + candidates[:3] + local + candidates))
             if timing is not None:
                 timing['regions'] = round((monotonic() - started) * 1000)
         verifier = Verifier(packed)
         metadata = {asset[1]: asset for asset, _ in ranked}
-        batches = [candidates[:6], candidates[6:]] if len(candidates) > 6 else [candidates]
+        batches = [candidates[i:i+6] for i in range(0,len(candidates),6)]
         def ordered():
             return sorted(results.values(), key=lambda value: (
                 -(value[1] >= 98.5 and value[2] == 'whole'), -(value[2] == 'region'), -value[1], value[0][0]))[:limit]

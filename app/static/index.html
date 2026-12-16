@@ -68,10 +68,11 @@
             </div>
             <div class="ops-filter">
               <label class="ops-news-scope">频道<select id="news-scope">
-                <option value="shop">TikTok Shop</option><option value="market">本站与通用资讯</option><option value="all">全部跨境资讯</option>
+                <option value="shop">TikTok Shop</option><option value="official">TikTok 官方</option><option value="trade">关税与物流</option><option value="market">本站与通用资讯</option><option value="all">全部跨境资讯</option>
               </select></label>
               <p id="crossborder-status" class="feedback" role="status"></p>
             </div>
+            <div id="tk-topics" class="pattern-filters" aria-label="运营主题"></div>
             <ul id="crossborder-rows" class="radar-items" aria-live="polite"></ul>
             <div id="shop-pages" hidden>
               <button type="button" id="shop-prev" aria-label="上一页情报">←</button>
@@ -166,8 +167,10 @@
             <label class="ops-news-scope">活动<select id="pattern-event" aria-label="切换活动与节日"></select></label>
           </div>
           <div class="pattern-dates" id="pattern-dates" role="group" aria-label="近期策划节点"></div>
+          <div class="pattern-filters" id="season-options" aria-label="节日灵感类型"></div>
           <div id="pattern-themes" class="feedback" role="status"></div>
           <div class="pattern-grid" id="pattern-holiday"></div>
+          <button class="text-button" type="button" id="season-next" hidden>换一组灵感 →</button>
         </section>
       </section>
       <dialog id="pattern-viewer" aria-labelledby="pattern-caption">

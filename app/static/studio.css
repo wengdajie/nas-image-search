@@ -642,3 +642,9 @@ main.frame:has(> #ai-workspace:not([hidden])) { width:min(100% - 48px,1840px); }
 #product-bar { display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:10px 0 15px; }
 #product-bar label { font-size:13px;max-width:100%; }
 #product-bar small { color:var(--muted); }
+
+#tk-topics, #season-options { justify-content:flex-start; flex-wrap:wrap; margin:10px 0; }
+#tk-topics:empty, #season-options:empty { display:none; }
+.pattern-image:is(.season,.scenes) img { object-fit:cover; }
+#shop-guide { overflow-wrap:anywhere; }
+#crossborder-rows a { line-height:1.45; }

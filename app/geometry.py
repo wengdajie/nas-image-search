@@ -2,7 +2,7 @@
 
 from collections import OrderedDict
 import os
-from tempfile import TemporaryFile
+from tempfile import NamedTemporaryFile, TemporaryFile
 from itertools import islice
 from threading import Lock, local
 
@@ -53,6 +53,75 @@ class RegionIndex:
     record = np.dtype([('id', 'u1', 32), ('row_number', '<i8'),
                        ('matrix', '<u8', _FOLDED), ('density', '<f4')])
 
+    block_size = 16384
+
+    @classmethod
+    def cached(cls, db, directory, namespace, previous=None):
+        """Immutable, replaceable ranges. Never rescan unchanged SQLite pages."""
+        directory.mkdir(exist_ok=True)
+        high = db.execute('SELECT max(row_number) FROM region_sketches').fetchone()[0]
+        versions = dict(db.execute('SELECT block,version FROM region_versions'))
+        obj = cls.__new__(cls)
+        obj.blocks = {}
+        obj._lock = Lock()
+        obj._recent = OrderedDict()
+        obj.frequency = np.zeros(_FOLDED * 64, dtype=np.uint32)
+        count = 0
+        for key in range(high // cls.block_size + 1 if high is not None else 0):
+            tag = f'{namespace}/{versions.get(key,0)}/2\n'.encode()
+            saved = getattr(previous, 'blocks', {}).get(key)
+            if saved and saved[0] == tag:
+                part = saved[1]
+            else:
+                path = directory / f'{key}.orb'
+                try:
+                    with path.open('rb') as f:
+                        if f.readline(128) != tag:
+                            raise ValueError
+                        length = int(f.readline(32))
+                        offset = f.tell()
+                        if not 0 <= length <= cls.block_size or os.fstat(f.fileno()).st_size != offset + length * cls.record.itemsize:
+                            raise ValueError
+                        part = np.memmap(f, dtype=cls.record, mode='r', offset=offset, shape=(length,)) if length else ()
+                except (OSError, ValueError):
+                    lo = key * cls.block_size
+                    batch = db.execute('SELECT row_number,identity,sketch FROM region_sketches '
+                                       'WHERE row_number>=? AND row_number<? ORDER BY row_number',
+                                       (lo, lo + cls.block_size))
+                    # Bound temporary memory and close the writer before atomic replacement.
+                    part = cls._pack(list(batch))
+                    with NamedTemporaryFile(dir=directory, delete=False) as f:
+                        tmp = f.name
+                        f.write(tag + f'{len(part)}\n'.encode())
+                        offset = f.tell()
+                        f.write(memoryview(part))
+                    try:
+                        os.replace(tmp, path)
+                        if len(part):
+                            part = np.memmap(path, dtype=cls.record, mode='r', offset=offset, shape=(len(part),))
+                    except PermissionError:
+                        # Windows may still hold the preceding snapshot open.
+                        os.unlink(tmp)
+            obj.blocks[key] = (tag,part)
+            if len(part):
+                sample = np.ascontiguousarray(part['matrix'][::32])
+                obj.frequency += np.unpackbits(sample.view('u1'), axis=1).sum(axis=0, dtype=np.uint32)
+                count += len(part)
+        obj.rows = range(count)
+        return obj
+
+    @classmethod
+    def _pack(cls, batch):
+        page = np.empty(len(batch), dtype=cls.record)
+        if len(batch):
+            numbers, ids, sketches = zip(*batch)
+            page['row_number'] = numbers
+            page['id'] = np.frombuffer(bytes.fromhex(''.join(ids)), dtype='u1').reshape(-1,32)
+            halves = np.frombuffer(b''.join(sketches),dtype='<u8').reshape(-1,2,2,16)
+            page['matrix'] = (halves[:,:,0] | halves[:,:,1]).reshape(-1,_FOLDED)
+            page['density'] = np.sqrt(np.bitwise_count(page['matrix']).sum(axis=1, dtype=np.uint16))
+        return page
+
     def __init__(self, rows, directory):
         self.file = TemporaryFile(dir=directory)
         self._recent = OrderedDict()
@@ -61,12 +130,7 @@ class RegionIndex:
         count = 0
         frequency = np.zeros(_FOLDED * 64, dtype=np.uint32)
         while batch := list(islice(rows, 1024)):
-            page = np.empty(len(batch), dtype=self.record)
-            for i, (row_number, identity, sketch) in enumerate(batch):
-                page['row_number'][i] = row_number
-                page['id'][i] = np.frombuffer(bytes.fromhex(identity), dtype='u1')
-                page['matrix'][i] = _fold(sketch)
-            page['density'] = np.sqrt(np.bitwise_count(page['matrix']).sum(axis=1, dtype=np.uint16))
+            page = self._pack(batch)
             sample = np.ascontiguousarray(page['matrix'][::32])
             frequency += np.unpackbits(sample.view('u1'), axis=1).sum(axis=0, dtype=np.uint32)
             self.file.write(page.tobytes())
@@ -74,6 +138,7 @@ class RegionIndex:
         self.file.flush()
         self.rows = np.memmap(self.file, dtype=self.record, mode='r', shape=(count,)) if count else ()
         self.frequency = frequency
+        self.blocks = {0:(None,self.rows)}
 
     def candidates(self, sketch, limit=50, allowed=None, secondary=b''):
         if not sketch or limit <= 0:
@@ -97,39 +162,71 @@ class RegionIndex:
                 queries.append((folded, np.packbits(bits & infrequent).view('<u8')))
         if not queries:
             return {}
-        if hasattr(os, 'posix_fadvise'):
-            try:
-                os.posix_fadvise(self.file.fileno(), 0, 0, os.POSIX_FADV_SEQUENTIAL)
-            except OSError:
-                pass
         pools = [[] for _ in queries]
-        for offset in range(0, len(self.rows), 2048):
-            page = self.rows[offset:offset + 2048]
-            eligible = (np.flatnonzero([key.tobytes().hex() in allowed for key in page['id']])
-                        if allowed is not None else np.arange(len(page)))
-            n = min(limit, len(eligible))
-            if not n:
+        # Preserve raw overlap as an independent vote. A rare-only ranking loses
+        # crops containing common repeated details (gems, petals, outlines).
+        depth = max(limit * 5, 96)
+        for _, block in self.blocks.values():
+            for offset in range(0,len(block),4096):
+                page = block[offset:offset+4096]
+                eligible = (np.flatnonzero([k.tobytes().hex() in allowed for k in page['id']])
+                            if allowed is not None else None)
+                n = min(depth, len(eligible) if eligible is not None else len(page))
+                if not n:
+                    continue
+                matrix = np.ascontiguousarray(page['matrix'])
+                density = np.maximum(page['density'], 1)
+                for (query, selective), pool in zip(queries, pools):
+                    hits = np.bitwise_count(matrix & query).sum(axis=1,dtype=np.uint16)
+                    scores = hits / density
+                    if eligible is not None:
+                        scores = scores[eligible]
+                    ids = np.argpartition(scores, -n)[-n:]
+                    values = scores[ids]
+                    if eligible is not None:
+                        ids = eligible[ids]
+                    # Copy only candidates that can still enter the global list.
+                    if pool:
+                        mask = values >= pool[0][-1]
+                        ids, values = ids[mask], values[mask]
+                    if not len(ids):
+                        continue
+                    rows = page[ids]
+                    if pool:
+                        values = np.concatenate((pool[0],values))
+                        rows = np.concatenate((pool[1],rows))
+                    order = np.argsort(-values, kind='stable')[:depth]
+                    pool[:] = [values[order], rows[order]]
+        rankings = []
+        for pool, (_, selective) in zip(pools,queries):
+            if not pool:
                 continue
-            density = np.maximum(page['density'], 1)
-            for (query, selective), best in zip(queries, pools):
-                shared = page['matrix'] & query
-                hits = np.bitwise_count(shared).sum(axis=1, dtype=np.uint16)
-                rare = np.bitwise_count(shared & selective).sum(axis=1, dtype=np.uint16)
-                scores = (hits + 1.5 * rare) / density
-                top = eligible[np.argpartition(scores[eligible], -n)[-n:]]
-                best.extend((float(scores[i]), page['id'][i].tobytes().hex(), int(page['row_number'][i]))
-                            for i in top)
-        for pool in pools:
-            pool.sort(reverse=True)
-        # Preserve the main ranking and reserve a third of the same disk-read
-        # budget for crops whose feature scale changed in the screenshot.
-        primary = limit - limit // 3 if len(pools) == 2 else limit
-        result = {identity: row for _, identity, row in pools[0][:primary]}
-        if len(pools) == 2:
-            for _, identity, row in pools[1][:limit]:
-                if len(result) >= limit:
+            values, rows = pool
+            rare = np.bitwise_count(rows['matrix'] & selective).sum(axis=1,dtype=np.uint16)
+            weighted = values + 1.5 * rare / np.maximum(1,rows['density'])
+            rankings.extend((rows,rows[np.argsort(-weighted,kind='stable')]))
+        result = {}
+        seen = set()
+        # Interleave both scales. Duplicate exports must not consume the whole
+        # disk budget; retain the original order for small libraries.
+        large = len(self.rows) >= 4096
+        order = ([0,2,2,0,1,3] if len(rankings)==4 else [0,0,1]) if large else [1]
+        positions = [0] * len(rankings)
+        while rankings and len(result) < limit:
+            before = len(result)
+            for j in order:
+                while positions[j] < len(rankings[j]):
+                    row = rankings[j][positions[j]]
+                    positions[j] += 1
+                    fingerprint = row['matrix'].tobytes() if large else row['id'].tobytes()
+                    if fingerprint not in seen:
+                        seen.add(fingerprint)
+                        result[row['id'].tobytes().hex()] = int(row['row_number'])
+                        break
+                if len(result) == limit:
                     break
-                result[identity] = row
+            if len(result) == before:
+                break
         if allowed is None:
             with self._lock:
                 self._recent[key] = result.copy()

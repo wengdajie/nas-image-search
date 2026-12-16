@@ -5,7 +5,7 @@ from pathlib import Path
 from time import time
 from urllib.parse import urlsplit
 
-from .pattern_feed import BRANDS, COLLECTIONS, INSPIRATION, seed
+from .pattern_feed import SEASONS, BRANDS, COLLECTIONS, INSPIRATION, seed
 from .phone_case_feed import FEED_ERRORS, fetch
 
 MIRROR = 'https://raw.githubusercontent.com/wengdajie/nas-image-search/pinterest-data/patterns.json'
@@ -23,7 +23,7 @@ def parse_packet(raw):
     if not isinstance(packet.get('attempted'), int) or packet['attempted'] > now + 300:
         raise ValueError('Invalid refresh date')
     for name, group in packet['groups'].items():
-        if name not in (*COLLECTIONS, *INSPIRATION, 'pinterest', 'signals', 'google'):
+        if name not in {'season_'+k for k in SEASONS} and name not in (*COLLECTIONS, *INSPIRATION, 'pinterest', 'signals', 'google'):
             raise ValueError('Unknown public source')
         if not isinstance(group['updated'], int) or group['updated'] > now + 300:
             raise ValueError('Invalid source time')
@@ -38,7 +38,7 @@ def parse_packet(raw):
                 if not isinstance(row['source'], str) or not valid_url(row['url'], ('news.google.com','trends.google.com')):
                     raise ValueError('Unsupported topic')
                 continue
-            if name.startswith('wallhaven_'):
+            if name.startswith(('wallhaven_', 'scene_', 'season_')):
                 if (row['source']!='Wallhaven' or not isinstance(row['title'],str)
                         or not isinstance(row['favorites'],int) or not isinstance(row['palette'],list)
                         or not valid_url(row['url'], ('wallhaven.cc',))
@@ -74,14 +74,20 @@ class PatternCache:
 
     def refresh(self, cfg):
         now = int(time())
-        if cfg['attempted'] != -1 and (not cfg['enabled'] or now - self.checked < cfg['hours'] * 3600):
+        period = min(cfg['hours'], 6) * 3600
+        if cfg['attempted'] != -1 and (not cfg['enabled'] or now - self.checked < period):
             return
         try:
-            self.merge(parse_packet(fetch(MIRROR, 'application/json', 350_000)))
+            try:
+                packet = parse_packet(fetch(MIRROR, 'application/json', 700_000))
+            except FEED_ERRORS:
+                url = 'https://api.github.com/repos/wengdajie/nas-image-search/contents/patterns.json?ref=pinterest-data'
+                packet = parse_packet(fetch(url, 'application/vnd.github.raw+json', 700_000))
+            self.merge(packet)
             temp = self.path.with_suffix('.tmp')
             temp.write_text(json.dumps(self.snapshot, ensure_ascii=False), encoding='utf8')
             temp.replace(self.path)
             self.checked = now
         except FEED_ERRORS:
             logging.getLogger(__name__).warning('Pattern snapshot unavailable, retaining last good image references')
-            self.checked = now - cfg['hours'] * 3600 + 1800
+            self.checked = now - period + 1800

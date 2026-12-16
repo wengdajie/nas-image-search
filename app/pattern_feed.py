@@ -19,7 +19,20 @@ VC = 'Velvet Caviar'
 CS = 'Casely'
 BRANDS = {VC: 'https://velvetcaviar.com', CS: 'https://www.getcasely.com'}
 WALL_TOPICS = {'nature':'自然风光', 'flowers':'花卉', 'abstract':'抽象', 'illustration':'插画'}
+SCENES = {'neon':'霓虹街景','minimalism':'极简构图','watercolor':'水彩插画',
+          'architecture':'建筑线条','macro':'微距纹理','pastel':'柔和色系'}
+SEASONS = {
+    'hearts':('hearts','心形装饰'), 'flowers':('cherry blossoms','春日花园'),
+    'green':('forest','林间光影'), 'summer':('beach','海岸度假'),
+    'check':('books','书桌与校园'), 'autumn':('autumn','秋叶与暖光'),
+    'spooky':('halloween','南瓜与夜色'), 'winter':('christmas','圣诞布景'),
+    'velvet':('fireworks','烟花庆典'), 'casely':('balloons','气球派对'),
+    'easter':('easter','彩蛋与春日'), 'carnival':('carnival','嘉年华'),
+    'roses':('roses','玫瑰花束'), 'starry':('starry sky','星空'),
+    'snow':('snow','雪景'), 'candy':('candy','糖果色'), 'pumpkin':('pumpkin','南瓜'),
+}
 INSPIRATION = {
+    **{'scene_'+q: ('scenes', 'Wallhaven') for q in SCENES},
     **{'wallhaven_'+q: ('wallpapers', 'Wallhaven') for q in WALL_TOPICS},
     'patternbank': ('motifs', 'Patternbank'),
     'wallpaperdirect': ('motifs', 'Wallpaperdirect'),
@@ -135,6 +148,30 @@ def wallpapers(now, topic):
     return rows
 
 
+def scene_images(topic, now, seasonal):
+    term, label = SEASONS[topic] if seasonal else (topic, SCENES[topic])
+    params = dict(purity='100', categories='100', q=term, sorting='relevance' if seasonal else 'toplist')
+    if not seasonal:
+        params['topRange']='1M'
+    raw = fetch('https://wallhaven.cc/api/v1/search?'+urlencode(params),'application/json')
+    rows = []
+    for entry in json.loads(raw)['data'][:24]:
+        identity = entry['id']
+        created = timestamp(entry['created_at']+'+00:00')
+        if (not re.fullmatch('[a-z0-9]{6}',identity) or entry['purity']!='sfw'
+                or entry['category']!='general' or not created or created>now
+                or not seasonal and created<now-30*86400):
+            continue
+        rows.append(dict(source='Wallhaven', url='https://wallhaven.cc/w/'+identity,
+                         image=f'https://th.wallhaven.cc/orig/{identity[:2]}/{identity}.jpg',
+                         title=label+' · '+entry['resolution'],tags=[label],time=created,
+                         favorites=int(entry['favorites']),kind='season' if seasonal else 'scenes',
+                         palette=[c for c in entry['colors'][:5] if re.fullmatch('#[0-9a-fA-F]{6}',c)]))
+        if len(rows) >= (5 if seasonal else 8):
+            break
+    return rows
+
+
 def signals():
     # Public coverage is a motif signal, not platform sales or view counts.
     params = urlencode(dict(q='("phone case" OR "iphone case") (Amazon OR TikTok) when:30d',
@@ -164,9 +201,12 @@ def collect(previous=None, now=None):
     groups = dict((previous or {}).get('groups', {}))
     failed = []
     paused = set()
-    for key in [*COLLECTIONS, 'pinterest', 'signals', 'google', *INSPIRATION]:
+    for key in [*COLLECTIONS, 'pinterest', 'signals', 'google', *INSPIRATION, *('season_'+k for k in SEASONS)]:
         try:
-            if key.startswith('wallhaven_'):
+            if key.startswith(('scene_', 'season_')):
+                sleep(1.8)
+                rows = scene_images(key.split('_')[1],now,key.startswith('season_'))
+            elif key.startswith('wallhaven_'):
                 sleep(1)
                 rows = wallpapers(now,key.split('_')[1])
             elif key in INSPIRATION:
@@ -206,7 +246,8 @@ def seed():
 
 # A holiday only gets design references when there is a corresponding theme.
 THEMES = [
-    ('情人|valentine|白色情', 'hearts'), ('母亲|女儿|母親|花|樱|mother|spring|easter|ostern|pâques|pascua', 'flowers'),
+    ('复活节|easter|ostern|pâques|pascua','easter'), ('狂欢节|carnival|carnaval','carnival'),
+    ('母亲|母親|mother','roses'), ('情人|valentine|白色情', 'hearts'), ('母亲|女儿|母親|花|樱|mother|spring|easter|ostern|pâques|pascua', 'flowers'),
     ('圣帕特|patrick|green|植树|earth day', 'green'), ('万圣|亡灵|halloween', 'spooky'),
     ('圣诞|节礼|圣尼古拉|christmas|winter|boxing day', 'winter'),
     ('返校|格纹|啤酒节|学院|school|festa|六月节', 'check'), ('感恩|秋|thanksgiving|halloween|harvest', 'autumn'),
@@ -236,15 +277,25 @@ def event_groups(events, groups):
         if key in ('velvet', 'casely'):
             motifs = ('星辰','闪粉','果冻色','晕染') if key == 'velvet' else ('小熊','小鸭','条纹','棋盘格')
             rows = [r for r in rows if set(motifs).intersection(r['tags'])]
-        if rows:
-            collections[key] = rows[:8]
+        secondary = {'hearts':'roses','roses':'flowers','winter':'snow','spooky':'pumpkin',
+                     'casely':'candy','velvet':'starry','carnival':'velvet','easter':'flowers',
+                     'autumn':'pumpkin','green':'flowers','summer':'starry','check':'autumn','flowers':'green'}
+        visuals = [groups.get('season_'+k,{}).get('items',[]) for k in (key,secondary[key])]
+        mixes = [*visuals,rows]
+        mixed = {}
+        for i in range(max(map(len,mixes))):
+            for items in mixes:
+                if i < len(items):
+                    mixed.setdefault(items[i]['image'],items[i])
+        if mixed:
+            collections[key] = list(mixed.values())[:15]
             output.append(dict(date=event['date'], days=event['days'], name=event['name'], local=event['local'],
                                emoji=event['emoji'], themes=event['themes'], collection=key))
     return output, collections
 
 
 def inspiration(groups, keywords, evidence, now):
-    channels = dict(motifs=[],wallpapers=[])
+    channels = dict(motifs=[],wallpapers=[],scenes=[])
     seen, counts, publishers, series = set(), {}, {}, set()
     preferred = set(tags(' '.join(keywords)))
     for key, (kind, publisher) in INSPIRATION.items():
@@ -257,7 +308,7 @@ def inspiration(groups, keywords, evidence, now):
                 continue
             series.add(edition)
             seen.add(row['image'])
-            motifs = [WALL_TOPICS[key.split('_')[1]]] if key.startswith('wallhaven_') else tags(row['title'])
+            motifs = [WALL_TOPICS[key.split('_')[1]]] if key.startswith('wallhaven_') else row['tags'] if kind=='scenes' else tags(row['title'])
             if kind=='motifs' and not motifs:
                 continue
             for tag in motifs:

@@ -15,7 +15,7 @@ from .markets import CASE_KEYWORDS
 from .pattern_feed import board
 from .pinterest_public import TRENDS_URL
 from .phone_case_feed import (CASE_SIGNAL, FEED_ERRORS, LOCALES, case_news, fetch, plain,
-                              public_url, rss, timestamp, SHOP_SIGNAL, shop_news)
+                              public_url, rss, timestamp, SHOP_SIGNAL, shop_news, newsroom, trade_news)
 
 # Editorial references are kept separate from timestamped, automatically fetched news.
 SHOP_GUIDES = {
@@ -103,7 +103,27 @@ def mirror_cases():
         for market, rows in snapshot.get('shop', {}).items():
             if market in MARKETS:
                 result['shop:' + market] = clean_shop(rows, time())
+        for section in ('official','trade'):
+            for market, rows in snapshot.get(section,{}).items():
+                if market in MARKETS:
+                    result[section+':'+market] = clean_updates(section, rows, time())
     return result
+
+
+def clean_updates(section,rows,now):
+    official = section=='official'
+    host = 'newsroom.tiktok.com' if official else 'news.google.com'
+    fresh = []
+    for row in rows[:20]:
+        if not isinstance(row,dict):
+            continue
+        stamp, url = row.get('time'),public_url(row.get('url'))
+        title = plain(row.get('title'))
+        if (type(stamp) is int and 0<=now-stamp<=(45 if official else 7)*86400
+                and url and urlsplit(url).netloc==host and title):
+            fresh.append(dict(title=title,time=stamp,url=url,source='TikTok Newsroom' if official
+                              else plain(row.get('source'),72) or 'Google News',fresh=now-stamp<=86400))
+    return list(unique_stories(sorted(fresh,key=lambda r:-r['time'])))[:8]
 
 
 def clean_shop(rows, now):
@@ -164,10 +184,15 @@ def bind_operations(app, library):
                     mirrored = mirror_cases()
                 except FEED_ERRORS:
                     mirrored = {}
-            return mirrored.get(kind + ':' + market) or (shop_news if kind == 'shop' else case_news)(market)
+            cached = mirrored.get(kind + ':' + market)
+            if cached:
+                return cached
+            return {'shop':shop_news,'case':case_news,'official':newsroom,'trade':trade_news}[kind](market)
 
         jobs = [*[(f'shop:{market}', lambda m=market: regional(m, 'shop')) for market in MARKETS],
-                ('crossborder', crossborder), *[(f'phone:{brand}', lambda b=brand, u=url: [
+                ('crossborder', crossborder),
+                *[(f'{kind}:{market}',lambda m=market,k=kind:regional(m,k))
+                  for kind in ('official','trade') for market in MARKETS], *[(f'phone:{brand}', lambda b=brand, u=url: [
             row for row in rss(u, b) if MODEL_SIGNAL.search(row['title']) and RELEASE_SIGNAL.search(row['title'])
         ]) for brand,url in PHONE_FEEDS.items()],
                 *[(f'case:{market}', lambda m=market: regional(m, 'case')) for market in MARKETS]]
@@ -175,12 +200,14 @@ def bind_operations(app, library):
             now = int(time())
             with closing(library.connect()) as db:
                 previous = db.execute('SELECT updated,attempted FROM operations_feeds WHERE id=?', (key,)).fetchone()
-            if previous and previous['attempted'] > now - (3600 if previous['updated'] == previous['attempted'] else 900):
+            if previous and previous['attempted'] > now - (1800 if previous['updated'] == previous['attempted'] else 600):
                 continue
             try:
                 rows = job()
-                if key.startswith('shop:') and not rows:
-                    raise ValueError('Empty TikTok Shop feed')
+                if key.startswith(('trade:', 'official:')):
+                    rows=clean_updates(key.split(':')[0],rows,now)
+                if not rows or (key=='crossborder' and not any(0<=now-r['time']<=86400 for r in rows)):
+                    raise ValueError('No current results')
             except FEED_ERRORS:
                 with closing(library.connect()) as db, db:
                     db.execute("""INSERT INTO operations_feeds VALUES (?, '[]', NULL, ?)
@@ -196,7 +223,7 @@ def bind_operations(app, library):
                 refresh()
             except Exception:
                 logging.getLogger(__name__).exception('Operations feeds refresh failed')
-            sleep(900)
+            sleep(300)
 
     app.extensions['operations_refresh'] = refresh
     if app.config['START_SCANNER']:
@@ -209,12 +236,16 @@ def bind_operations(app, library):
             return jsonify(error='请选择支持的站点'), 400
         with closing(library.connect()) as db:
             data = {row['id']: (json.loads(row['items']), row['updated'], row['attempted']) for row in db.execute(
-                "SELECT id,items,updated,attempted FROM operations_feeds WHERE id IN ('crossborder',?,?) OR id LIKE 'phone:%'",
-                ('case:' + market, 'shop:' + market))}
+                "SELECT id,items,updated,attempted FROM operations_feeds WHERE id IN ('crossborder',?,?,?,?) OR id LIKE 'phone:%'",
+                ('case:' + market, 'shop:' + market,'official:'+market,'trade:'+market))}
         news, news_updated, news_attempted = data.get('crossborder', ([], None, 0))
         now = int(time())
         shop, shop_updated, shop_attempted = data.get('shop:' + market, ([], None, 0))
         shop = clean_shop(shop, now)
+        extras={}
+        for section in ('official','trade'):
+            rows,updated,attempted=data.get(section+':'+market,([],None,0))
+            extras[section]=dict(rows=clean_updates(section,rows,now),updated=updated,retrying=attempted>(updated or 0))
         guide, slug = SHOP_GUIDES[market]
         latest_news = max((row['time'] for row in news if row['time'] <= now), default=None)
         news = [row for row in news if now - 86400 <= row['time'] <= now]
@@ -244,7 +275,7 @@ def bind_operations(app, library):
         for event_date, brand, title, kind, note, url in PHONE_EVENTS:
             row = dict(date=event_date, title=title, source=brand, kind=kind, note=note, url=url)
             (upcoming if event_date >= today else past).append(row)
-        return jsonify(market=market, today=today, latest_news=latest_news, news=recent[:16],
+        return jsonify(market=market, today=today, sources=extras, latest_news=latest_news, news=recent[:16],
                        shop=[dict(row, fresh=row['time'] >= now-86400) for row in shop],
                        shop_updated=shop_updated, shop_retrying=shop_attempted > (shop_updated or 0),
                        shop_guide=dict(title=guide, url='https://newsroom.tiktok.com/' + slug),

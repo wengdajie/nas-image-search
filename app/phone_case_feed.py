@@ -6,7 +6,7 @@ from datetime import datetime
 from email.utils import parsedate_to_datetime
 from http.client import HTTPException
 from time import time
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import urlencode, urlsplit, unquote
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from xml.etree import ElementTree
 
@@ -100,11 +100,40 @@ def shop_news(market):
                   key=lambda r: -r['time'])[:12]
 
 
+NEWSROOM = {'GB':'en-GB','US':'en','MX':'es-419','BR':'pt-BR','DE':'de-DE','FR':'fr','CA':'en-CA','JP':'ja-JP'}
+TRADE = {'GB':'ecommerce shipping OR customs OR import VAT','US':'ecommerce tariffs OR de minimis OR shipping',
+         'MX':'comercio electrónico aduanas OR aranceles','BR':'comércio eletrônico imposto OR importação',
+         'DE':'Onlinehandel Zoll OR Einfuhrsteuer','FR':'e-commerce douane OR colis',
+         'CA':'ecommerce tariffs OR customs','JP':'越境EC 関税 OR 物流'}
+
+
+def newsroom(market):
+    lang = NEWSROOM[market]
+    base = 'https://newsroom.tiktok.com/'
+    html = fetch(base+'?lang='+lang,'text/html',1500000).decode()
+    match = re.search(r'data-ttark="__remixContext">(.+?)</script>',html,re.S)
+    if not match:
+        return []
+    article = json.loads(unquote(match[1]))['state']['loaderData']['routes/_app._index']['mainArticle']
+    stamp = timestamp(article.get('firstPublishedDate'))
+    slug = article.get('id','')
+    if not stamp or not re.fullmatch('[a-zA-Z0-9_-]{1,350}',slug) or not plain(article.get('title')):
+        return []
+    return [dict(title=plain(article['title']), time=stamp, url=base+slug+'?lang='+lang,source='TikTok Newsroom')]
+
+
+def trade_news(market):
+    locale,edition,_=LOCALES[market]
+    params=urlencode(dict(q=TRADE[market]+' when:7d',hl=locale,gl=market,ceid=f'{market}:{edition}'))
+    return [r for r in rss('https://news.google.com/rss/search?'+params,'Google News')
+            if not COUPON.search(r['title']) and 0<=time()-r['time']<7*86400][:6]
+
+
 def main():
-    markets, shop = {}, {}
+    markets, shop, official, trade = {}, {}, {}, {}
     with ThreadPoolExecutor(max_workers=4) as pool:
         jobs = [(target, market, pool.submit(fn, market))
-                for target, fn in [(markets, case_news), (shop, shop_news)] for market in LOCALES]
+                for target, fn in [(markets, case_news), (shop, shop_news), (official, newsroom), (trade,trade_news)] for market in LOCALES]
         for target, market, job in jobs:
             try:
                 rows = job.result()
@@ -112,7 +141,7 @@ def main():
                     target[market] = rows
             except FEED_ERRORS:
                 continue
-    print(json.dumps(dict(updated=int(time()), markets=markets, shop=shop), ensure_ascii=False))
+    print(json.dumps(dict(updated=int(time()), markets=markets, shop=shop, official=official, trade=trade), ensure_ascii=False))
 
 
 if __name__ == '__main__':

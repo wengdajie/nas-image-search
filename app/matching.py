@@ -168,6 +168,10 @@ class SignatureBlock:
             metadata = [(row['path'], row['id'], row['format']) for row in rows]
             data = np.frombuffer(b''.join(row['search_features'] for row in rows), dtype=SIGNATURE).reshape(-1, VIEW_COUNT)
         self.assets = BlockAssets(metadata)
+        if isinstance(self.assets.identities, memoryview):
+            keys = np.frombuffer(self.assets.identities,dtype='>u8')[::4]
+            self.id_order = np.argsort(keys).astype(np.int32)
+            self.id_keys = keys[self.id_order]
         self.bits = data['bits'].transpose(2, 1, 0)
         self.phashes = np.ascontiguousarray(self.bits[0])
         self.colors = data['colors']
@@ -372,6 +376,39 @@ class SearchIndex:
                 progress(loaded)
         if progress:
             progress(sum(len(b.assets) for b in self.blocks.values()))
+
+    def local_order(self, image, ids):
+        """Use resident thumbnail palettes to prioritize geometrically plausible crops."""
+        if len(ids) < 12:
+            return ids
+        q = np.array([_describe(_search_canvas(image))],dtype=SIGNATURE)[0]
+        query = q['colors'].reshape(16,3).astype(np.float32)
+        mean = query.mean(axis=0)
+        spread = query.std(axis=0)
+        keys = np.array([int(identity[:16],16) for identity in ids],dtype='>u8')
+        costs = np.full(len(ids), np.inf)
+        for block in self.blocks.values():
+            if not isinstance(block.assets.identities, memoryview):
+                continue
+            # Binary search on 8-byte prefixes, then verify all 32 bytes.
+            pos = np.searchsorted(block.id_keys, keys)
+            mask = np.flatnonzero(block.id_keys[pos.clip(max=len(block.id_keys)-1)] == keys)
+            if not len(mask):
+                continue
+            rows = block.id_order[pos[mask]]
+            for j,i in zip(mask,rows):
+                if block.assets[int(i)][1] != ids[j]:
+                    continue
+                rgb = _PALETTE[block.palette[i]].reshape(VIEW_COUNT,4,3)
+                delta = np.abs(block.means[:,:,i].T - mean)
+                chroma = block.means[:,:,i].T - mean
+                tone = np.abs(chroma - chroma.mean(axis=1,keepdims=True)).mean(axis=1)
+                texture = np.abs(rgb.std(axis=1) - spread).mean(axis=1)
+                shape = np.bitwise_count(block.phashes[:,i] ^ q['bits'][0])
+                costs[j] = (delta.mean(axis=1) + tone + .45*texture + .7*shape).min()
+        # Keep strong geometry-only candidates for recolored or occluded designs.
+        by_color = [ids[i] for i in np.argsort(costs,kind='stable') if np.isfinite(costs[i])]
+        return list(dict.fromkeys(ids[:2]+by_color[:5]+ids[:8]+by_color[:12]+ids))
 
     def search(self, image, limit, include=None, recent=None, *, original=False, minimum=None):
         if (not self.blocks and not recent) or limit <= 0:

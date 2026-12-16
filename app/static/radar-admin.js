@@ -224,40 +224,53 @@ function shopTopic(title) {
   if (/seller|vend|merchant|händler|boutique|出店/i.test(title)) return "商家运营";
   return "平台动态";
 }
+let tkFilter="";
 function renderCrossborder(data) {
   const channel = byId("news-scope").value;
   const shop = channel === "shop";
   const all = byId("news-scope").value === "all";
   const priority = row => 8 * Number(row.fresh) + 2 * Number(marketSignals[data.market].test(row.title))
     + (shopTopic(row.title) === "手机壳" ? 4 : Number(shopTopic(row.title) !== "平台动态"));
-  const rows = shop ? data.shop.slice().sort((a,b) => priority(b) - priority(a)) : all ? data.news_all : data.news;
+  const extra=data.sources?.[channel];
+  const base=extra ? extra.rows : shop ? data.shop.slice().sort((a,b)=>priority(b)-priority(a)||b.time-a.time) : all ? data.news_all : data.news;
+  const topics=shop ? [...new Set(base.map(r=>shopTopic(r.title)))] : [];
+  if(!topics.includes(tkFilter)) tkFilter="";
+  byId("tk-topics").replaceChildren(...(topics.length>1 ? ["",...topics].map(topic=>patternButton(topic||"全部",topic===tkFilter,()=>{
+    tkFilter=topic;
+    newsPage=0;
+    renderCrossborder(data);
+  })) : []));
+  const rows=tkFilter ? base.filter(r=>shopTopic(r.title)===tkFilter) : base;
   const pages = Math.ceil(rows.length / 4);
   newsPage = Math.max(0, Math.min(newsPage, pages - 1));
   byId("shop-pages").hidden = pages <= 1;
   label("shop-page", (newsPage + 1) + " / " + pages);
   byId("shop-prev").disabled = !newsPage;
   byId("shop-next").disabled = newsPage + 1 >= pages;
-  const description = shop ? "Google 新闻 · 24h 内 " + rows.filter(row => row.fresh).length + " 条" :
+  const description = channel==="official" ? "官方发布 · 近 45 天" :
+    shop||extra ? "7 天内 "+rows.length+" 条 · 24h 内 "+rows.filter(r=>r.fresh).length+" 条" :
     rows.length ? "近 24h · " + rows.length + " 条" : "近 24h 暂无新消息";
-  label("crossborder-status", feedStatus(description, shop ? data.shop_updated : data.news_updated,
-    shop ? data.shop_retrying : data.news_retrying));
+  const latest=Math.max(0,...rows.map(r=>r.time));
+  const stamp=latest ? " · 最新 "+dateText(latest) : "";
+  label("crossborder-status", feedStatus(description+stamp, extra ? extra.updated : shop ? data.shop_updated : data.news_updated,
+    extra ? extra.retrying : shop ? data.shop_retrying : data.news_retrying));
   const list = byId("crossborder-rows");
   const items = [];
   let older = false;
   for (const row of rows.slice(newsPage * 4, newsPage * 4 + 4)) {
-    if (shop && !row.fresh && !older) {
+    if ((shop || channel==="trade") && !row.fresh && !older) {
       items.push(element("li", "older-news", "此前动态 · 近 7 天"));
       older = true;
     }
     const suffix = " - " + row.source;
     const title = row.title.endsWith(suffix) ? row.title.slice(0, -suffix.length) : row.title;
-    const item = operationRow(title, [shop ? shopTopic(title) : "", row.source, dateText(row.time) + (shop || row.published ? " 发布" : " 首次收录"),
+    const item = operationRow(title, [shop ? shopTopic(title) : "", row.source, dateText(row.time) + (shop || extra || row.published ? " 发布" : " 首次收录"),
       row.note].filter(Boolean).join(" · "), row.url);
     if (row.fresh) item.className = "fresh-news";
     items.push(item);
   }
   if (!items.length) {
-    items.push(element("li","feedback",shop ? "本站暂未收录近 7 天的消息，可先查看官方解读。" :
+    items.push(element("li","feedback",extra ? "暂无有效内容，后台将自动重试。" : shop ? "本站暂未收录近 7 天的消息，可先查看官方解读。" :
       "当前范围暂无更新，可切换到 TikTok Shop 查看近 7 天动态。"));
     if (shop) items.push(operationRow("查看本站 TikTok Shop 公开报道", "Google 新闻 · 近 7 天",
       "https://news.google.com/search?q=%22TikTok%20Shop%22%20when%3A7d&gl=" + data.market));
@@ -267,13 +280,15 @@ function renderCrossborder(data) {
     }
   }
   list.replaceChildren(...items);
-  label("shop-guide", data.shop_guide.title + " ↗");
-  byId("shop-guide").href = data.shop_guide.url;
+  const guide=data.sources?.official.rows[0]||data.shop_guide;
+  label("shop-guide",guide.title+" ↗");
+  byId("shop-guide").href=guide.url;
 }
 byId("shop-prev").onclick = () => { newsPage--; renderCrossborder(operationsData); };
 byId("shop-next").onclick = () => { newsPage++; renderCrossborder(operationsData); };
 byId("news-scope").onchange = () => {
   newsPage = 0;
+  tkFilter="";
   if (operationsData) renderCrossborder(operationsData);
 };
 
