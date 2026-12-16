@@ -1,6 +1,7 @@
 """Shortlist detailed image regions and verify a shared geometric transform."""
 
 from collections import OrderedDict
+import hashlib
 import mmap
 import os
 from tempfile import NamedTemporaryFile, TemporaryFile
@@ -57,13 +58,14 @@ class RegionIndex:
     block_size = 16384
 
     @classmethod
-    def cached(cls, db, directory, namespace, previous=None):
+    def cached(cls, db, directory, namespace, previous=None, *, budget=0):
         """Immutable, replaceable ranges. Never rescan unchanged SQLite pages."""
         directory.mkdir(exist_ok=True)
         high = db.execute('SELECT max(row_number) FROM region_sketches').fetchone()[0]
         versions = dict(db.execute('SELECT block,version FROM region_versions'))
         obj = cls.__new__(cls)
         obj.blocks = {}
+        obj.samples = {}
         obj._lock = Lock()
         obj._recent = OrderedDict()
         obj.frequency = np.zeros(_FOLDED * 64, dtype=np.uint32)
@@ -105,11 +107,68 @@ class RegionIndex:
                         os.unlink(tmp)
             obj.blocks[key] = (tag,part)
             if len(part):
-                sample = np.ascontiguousarray(part['matrix'][::32])
-                obj.frequency += np.unpackbits(sample.view('u1'), axis=1).sum(axis=0, dtype=np.uint32)
+                if saved and saved[1] is part:
+                    obj.samples[key] = previous.samples[key]
+                else:
+                    sample = np.ascontiguousarray(part['matrix'][::32])
+                    obj.samples[key] = np.unpackbits(sample.view('u1'), axis=1).sum(axis=0, dtype=np.uint32)
+                obj.frequency += obj.samples[key]
                 count += len(part)
         obj.rows = range(count)
+        if (previous and len(obj.blocks)==len(previous.blocks)
+                and all(previous.blocks.get(key,(None,))[0]==tag for key,(tag,_) in obj.blocks.items())):
+            return previous
+        obj._compact(previous, budget)
         return obj
+
+    def _compact(self, previous, budget):
+        """Use one representative per distinct local sketch for unfiltered recall.
+
+        The full on-disk blocks remain authoritative for directory/format filters.
+        Reuse immutable arrays on refresh, including their duplicate masks.
+        """
+        self.compact = {}
+        self.distinct = None
+        if not budget or len(self.rows) < 4096:
+            return
+        # Cap temporary memory for the sorted 128-bit fingerprints. Libraries
+        # beyond this window continue down the ordinary mapped path.
+        parts = []
+        previous_parts = getattr(previous, 'compact', {})
+        for key, (_, part) in self.blocks.items():
+            if not len(part):
+                continue
+            if len(parts) == 64:
+                break
+            prior = previous_parts.get(key)
+            if prior is not None and prior[0] is part:
+                hashes = prior[1]
+            else:
+                matrix = np.ascontiguousarray(part['matrix'])
+                hashes = np.fromiter((hashlib.sha256(row).digest()[:16] for row in matrix),
+                                     dtype='V16', count=len(part))
+            parts.append((key, part, hashes))
+        if not parts:
+            return
+        hashes = np.concatenate([chunk for _,_,chunk in parts])
+        keep = np.zeros(len(hashes), dtype=bool)
+        keep[np.unique(hashes, return_index=True)[1]] = True
+        if len(hashes) == len(self.rows):
+            self.distinct = int(keep.sum())
+        offset = 0
+        # Leave room for in-flight queries still holding the previous snapshot.
+        free = budget - sum(v[3].nbytes for v in previous_parts.values())
+        for key,part,hashes in parts:
+            mask = keep[offset:offset+len(part)]
+            offset += len(part)
+            prior = previous_parts.get(key)
+            if prior is not None and prior[0] is part and np.array_equal(prior[2],mask):
+                self.compact[key] = prior
+                continue
+            nbytes = int(mask.sum()) * self.record.itemsize
+            if nbytes <= free:
+                self.compact[key] = (part,hashes,mask,np.asarray(part)[mask])
+                free -= nbytes
 
     @classmethod
     def _pack(cls, batch):
@@ -141,10 +200,11 @@ class RegionIndex:
         self.frequency = frequency
         self.blocks = {0:(None,self.rows)}
 
-    def _prefetched(self):
+    def _prefetched(self, filtered):
         # A small sliding window overlaps the next sequential read with scoring.
         # The kernel remains free to evict these pages on memory-limited hosts.
-        blocks = [part for _,part in self.blocks.values() if len(part)]
+        compact = {} if filtered else getattr(self, 'compact', {})
+        blocks = [compact[key][3] if key in compact else part for key,(_,part) in self.blocks.items() if len(part)]
         advance = 3
         for i,block in enumerate(blocks):
             if hasattr(mmap, 'MADV_WILLNEED'):
@@ -183,7 +243,7 @@ class RegionIndex:
         # Preserve raw overlap as an independent vote. A rare-only ranking loses
         # crops containing common repeated details (gems, petals, outlines).
         depth = max(limit * 2, 96)
-        for block in self._prefetched():
+        for block in self._prefetched(allowed is not None):
             for offset in range(0,len(block),4096):
                 page = block[offset:offset+4096]
                 eligible = (np.flatnonzero([k.tobytes().hex() in allowed for k in page['id']])

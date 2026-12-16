@@ -245,6 +245,19 @@ def open_scoped_file(root, relative):
         return file.open('rb')
 
 
+def _region_budget():
+    # Cap the optional resident index independently from the mapped fallback.
+    # Keep headroom for decoding, search signatures, and snapshot refresh.
+    mib = 1024 * 1024
+    limits = [int(os.getenv('GALLERY_REGION_CACHE_MB', '144'))]
+    for file in ('/sys/fs/cgroup/memory.max','/sys/fs/cgroup/memory/memory.limit_in_bytes'):
+        try:
+            limits.append(int(Path(file).read_text()) // mib - 600)
+        except (OSError, ValueError):
+            pass
+    return max(0,min(144,*limits)) * mib
+
+
 class Library:
     def __init__(self, source, data, default_folder='.', interval=300, source_id='', thumbnails=None):
         self.source = Path(source).resolve()
@@ -273,6 +286,7 @@ class Library:
         self.delta_lock = Lock()
         self.recent_search = {}
         self.search_revision = 0
+        self.last_invalidation = 0
         self.cached_revision = -1
         self.search_cached_at = 0.0
         self.search_refresh = Event()
@@ -452,7 +466,8 @@ class Library:
                     with closing(self.connect()) as db, self._yield_during_reads(db):
                         db.execute('BEGIN')
                         self.region_index = RegionIndex.cached(db, self.db_path.parent / 'region-cache',
-                                                               self.search_namespace, self.region_index)
+                                                               self.search_namespace, self.region_index,
+                                                               budget=_region_budget())
                     self.region_loaded = len(self.region_index.rows)
                     self.region_complete = self.region_backfill_done
                     published_revision = revision
@@ -888,7 +903,9 @@ class Library:
                               WHERE NOT EXISTS(SELECT 1 FROM scan_seen s WHERE s.path=a.path)""")
                 removed = db.execute('DELETE FROM assets WHERE path IN (SELECT path FROM removed_files)').rowcount
             if removed:
-                self.search_revision += 1
+                with self.delta_lock:
+                    self.search_revision += 1
+                    self.last_invalidation = self.search_revision
                 self._publish_counts(db)
                 if self.thumbnails:
                     for identity, in db.execute('SELECT id FROM removed_files'):
@@ -944,7 +961,9 @@ class Library:
                         updates.append((None, '缩略图缓存损坏，请扫描更新', identity))
                 with db:
                     db.executemany('UPDATE assets SET search_features=?, error=? WHERE id=?', updates)
-                self.search_revision += 1
+                with self.delta_lock:
+                    self.search_revision += 1
+                    self.last_invalidation = self.search_revision
                 self._publish_counts(db)
 
     @staticmethod
@@ -983,8 +1002,11 @@ class Library:
         return (*row, descriptor, error, *dimensions, added_at), preview, region
 
     def status(self):
+        index = self.region_index
+        compact = getattr(index, 'compact', {})
         with self.lock:
-            return dict(self.progress, search_ready=self.search_index is not None, search_loaded=self.search_loaded_count,
+            return dict(self.progress, region_distinct=getattr(index,'distinct',None),
+                        region_cache_bytes=sum(v[3].nbytes for v in compact.values()), search_ready=self.search_index is not None, search_loaded=self.search_loaded_count,
                         region_loaded=self.region_loaded, region_complete=self.region_complete,
                         folder=self.folder, folder_label=self.folder_label, interval=self.interval)
 
@@ -1148,8 +1170,8 @@ class Library:
             with self.delta_lock:
                 index = self.search_index
                 recent = self.recent_search.copy()
-                if self.search_revision == self.cached_revision:
-                    stable_revision = self.cached_revision
+                if self.cached_revision >= self.last_invalidation:
+                    stable_revision = self.search_revision
             regions = self.region_index if analysis is not None else None
             if self.search_revision != self.cached_revision:
                 self.search_refresh.set()
@@ -1164,8 +1186,14 @@ class Library:
                               minimum=ORIGINAL_MIN_SCORE if region_ready and not include and not similar else None)
         shortlist_ms = round((monotonic() - started) * 1000)
         def payload(matches):
-            if matches and (stable_revision is None or stable_revision != self.search_revision
-                            or (not interactive and any(evidence == 'region' for _, _, evidence in matches))):
+            # Normal scan batches have a complete path -> live identity delta.
+            # Avoid a second random SQL lookup for every search result. Deletes,
+            # concurrent changes and noninteractive calls still check SQLite.
+            if stable_revision is not None and stable_revision == self.search_revision:
+                if recent:
+                    matches = [m for m in matches if m[0][0] not in recent or
+                               (recent[m[0][0]]['id'] == m[0][1] and recent[m[0][0]]['search_features'])]
+            elif matches:
                 marks = ','.join('?' for _ in matches)
                 with closing(self.connect()) as db:
                     live = dict(db.execute(f'SELECT path,id FROM asset_catalog WHERE path IN ({marks}) AND error IS NULL',
@@ -1200,7 +1228,9 @@ class Library:
             # Keep the verified design ahead of globally similar backgrounds.
             matched = {a[1] for a,_,_ in refined}
             refined = (refined + [(a,score,None) for a,score in ranked if a[1] not in matched])[:limit]
+        assembling = monotonic()
         result = payload(refined)
+        local_timing['live_check'] = round((monotonic() - assembling) * 1000)
         result['timing_ms'] = dict(shortlist=shortlist_ms,
                                    local=round((monotonic() - started) * 1000) - shortlist_ms, **local_timing)
         return result
@@ -1247,6 +1277,8 @@ class Library:
                         alternates.append(Verifier(other))
             depth = 192 if local_budget==36 else local_budget
             locations = regions.candidates(sketch, limit=depth, allowed=allowed, secondary=tuple(secondary))
+            if timing is not None:
+                timing['sketches'] = round((monotonic() - started) * 1000)
             local = list(locations)
             if index is not None and len(local) > local_budget:
                 local = index.local_order(query, local, metadata)[:local_budget]

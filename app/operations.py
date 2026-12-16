@@ -2,6 +2,7 @@
 import json
 import logging
 import re
+import sqlite3
 from contextlib import closing
 from pathlib import Path
 from threading import Thread
@@ -169,9 +170,22 @@ def unique_stories(rows):
 
 
 def bind_operations(app, library):
-    with closing(library.connect()) as db, db:
+    # Feed writes must remain independent of the multi-hour asset scan.
+    feed_path = Path(app.config['DATA_DIR']) / 'operations.sqlite3'
+
+    def connect():
+        return sqlite3.connect(feed_path, timeout=5)
+
+    with closing(connect()) as db, db:
+        db.execute('PRAGMA journal_mode=WAL')
         db.execute('''CREATE TABLE IF NOT EXISTS operations_feeds (
                      id TEXT PRIMARY KEY,items TEXT NOT NULL,updated INTEGER,attempted INTEGER NOT NULL)''')
+        if not db.execute('PRAGMA user_version').fetchone()[0]:
+            with closing(library.connect()) as old:
+                if old.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='operations_feeds'").fetchone():
+                    db.executemany('INSERT OR IGNORE INTO operations_feeds VALUES (?,?,?,?)',
+                                   old.execute('SELECT id,items,updated,attempted FROM operations_feeds'))
+            db.execute('PRAGMA user_version=1')
         try:
             snapshot = json.loads(Path(__file__).with_name('phone_case_seed.json').read_bytes())
             updated, cases = normalize_cases(snapshot)
@@ -214,11 +228,13 @@ def bind_operations(app, library):
         # Complete regional feeds from a single public snapshot before
         # attempting slower independent RSS endpoints.
         jobs.sort(key=lambda item: not item[0].startswith(('shop:','trade:','official:','case:')))
+        with closing(connect()) as db:
+            previous = {key:(updated,attempted) for key,updated,attempted in db.execute(
+                'SELECT id,updated,attempted FROM operations_feeds')}
         for key, job in jobs:
             now = int(time())
-            with closing(library.connect()) as db:
-                previous = db.execute('SELECT updated,attempted FROM operations_feeds WHERE id=?', (key,)).fetchone()
-            if previous and previous['attempted'] > now - (1800 if previous['updated'] == previous['attempted'] else 600):
+            updated, attempted = previous.get(key,(None,0))
+            if attempted > now - (1800 if updated == attempted else 600):
                 continue
             try:
                 rows = job()
@@ -227,11 +243,11 @@ def bind_operations(app, library):
                 if not rows or (key=='crossborder' and not any(0<=now-r['time']<=86400 for r in rows)):
                     raise ValueError('No current results')
             except FEED_ERRORS:
-                with closing(library.connect()) as db, db:
+                with closing(connect()) as db, db:
                     db.execute("""INSERT INTO operations_feeds VALUES (?, '[]', NULL, ?)
                                   ON CONFLICT(id) DO UPDATE SET attempted=excluded.attempted""", (key, now))
                 continue
-            with closing(library.connect()) as db, db:
+            with closing(connect()) as db, db:
                 db.execute('INSERT OR REPLACE INTO operations_feeds VALUES (?,?,?,?)',
                            (key, json.dumps(rows, ensure_ascii=False), now, now))
 
@@ -252,7 +268,8 @@ def bind_operations(app, library):
         market = request.args.get('market', 'GB')
         if market not in MARKETS:
             return jsonify(error='请选择支持的站点'), 400
-        with closing(library.connect()) as db:
+        with closing(connect()) as db:
+            db.row_factory = sqlite3.Row
             data = {row['id']: (json.loads(row['items']), row['updated'], row['attempted']) for row in db.execute(
                 "SELECT id,items,updated,attempted FROM operations_feeds WHERE id IN ('crossborder',?,?,?,?) OR id LIKE 'phone:%'",
                 ('case:' + market, 'shop:' + market,'official:'+market,'trade:'+market))}

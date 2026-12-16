@@ -473,7 +473,9 @@ with TemporaryDirectory() as temp:
              patch('app.operations.mirror_cases', return_value={'shop:MX': [
                  shop, shop, dict(shop, url='https://invalid.example/'), dict(shop, time=now+120),
                  dict(shop, time=now-8*86400), dict(shop, time=now-90000, title='TikTok Shop LIVE', url=shop['url']+'b')]}):
-            reconfigured.extensions['operations_refresh']()
+            with closing(reconfigured.extensions['library'].connect()) as scanning:
+                scanning.execute('BEGIN IMMEDIATE')
+                reconfigured.extensions['operations_refresh']()
         mx = client.get('/api/operations?market=MX').json
         for market in ('US','MX','BR','GB','CA','FR','DE','JP'):
             patterns = client.get('/api/operations?market=' + market).json['patterns']

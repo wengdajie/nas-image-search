@@ -19,4 +19,15 @@ with tempfile.TemporaryDirectory() as d:
  assert set(idx.local_order(image,list(ids),meta))==set(ids)==set(meta)
  mixed=obj.candidates(data[4500].tobytes(),192,secondary=tuple(data[k].tobytes() for k in (20,175,99)))
  assert list(mixed.values())[:4]==[4500,20,175,99]
+ # Duplicate exports in other directories still need to be filterable.
+ extra = np.asarray(obj.rows[:100]).copy()
+ for i in range(len(extra)):
+  extra['id'][i]=np.frombuffer(hashlib.sha256(('copy'+str(i)).encode()).digest(),dtype='u1')
+ obj.blocks[1] = (None,extra)
+ obj._compact(None, 4*1024*1024)
+ assert sum(len(block) for block in obj._prefetched(False)) == n
+ assert sum(len(block) for block in obj._prefetched(True)) == n+100
+ alt = extra['id'][20].tobytes().hex()
+ assert list(obj.candidates(data[20].tobytes(),1,allowed={alt})) == [alt]
+ assert list(obj.candidates(data[20].tobytes(),1)) == [rows[20]['id']]
  del obj
