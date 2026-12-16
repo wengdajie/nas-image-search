@@ -708,6 +708,7 @@ with TemporaryDirectory() as temp:
     scene = Image.new('RGB', (615, 506), '#3a231e')
     scene.paste(partial, (58, 35))
     preliminary = []
+    art_library._warm_matcher()
     regional = art_library.region_index
     _, sketch = describe(scene)
     locations = regional.candidates(sketch, 12)

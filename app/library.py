@@ -448,6 +448,17 @@ class Library:
                 LOG.exception('Could not build gallery format index')
         self.scan()
 
+    def _warm_matcher(self):
+        # Fault in the PNG decoder, ORB and RANSAC before the first interactive
+        # request. Use a small generated texture, never customer material.
+        from .imaging import png_bytes, search_images
+        sample = Image.effect_noise((360,240), 55).convert('RGB')
+        thumbnail, analysis = search_images(io.BytesIO(png_bytes(sample)), 'warmup.png', interactive=True)
+        packed, _ = describe(analysis)
+        if packed:
+            Verifier(packed).score(packed)
+        self.search_index.search(thumbnail, 1, original=True, minimum=ORIGINAL_MIN_SCORE)
+
     def _region_worker(self):
         last_update = 0
         published_revision = -1
@@ -465,9 +476,15 @@ class Library:
                     revision = self.search_revision
                     with closing(self.connect()) as db, self._yield_during_reads(db):
                         db.execute('BEGIN')
-                        self.region_index = RegionIndex.cached(db, self.db_path.parent / 'region-cache',
-                                                               self.search_namespace, self.region_index,
-                                                               budget=_region_budget())
+                        updated = RegionIndex.cached(db, self.db_path.parent / 'region-cache',
+                                                     self.search_namespace, self.region_index,
+                                                     budget=_region_budget())
+                    if self.region_index is None and len(updated.rows) >= 4096:
+                        try:
+                            self._warm_matcher()
+                        except Exception:
+                            LOG.warning('Search warmup skipped', exc_info=True)
+                    self.region_index = updated
                     self.region_loaded = len(self.region_index.rows)
                     self.region_complete = self.region_backfill_done
                     published_revision = revision
@@ -1239,7 +1256,10 @@ class Library:
         results = {asset[1]: (asset, score, 'whole') for asset, score in ranked if score >= ORIGINAL_MIN_SCORE}
         if ranked and ranked[0][1] >= 98.5:
             return list(results.values())[:limit]
+        extracting = monotonic()
         packed, sketch = describe(query)
+        if timing is not None:
+            timing['extraction'] = round((monotonic() - extracting) * 1000)
         if not packed:
             return list(results.values())[:limit]
         candidates = [asset[1] for asset, score in ranked[:12] if score >= 80]
@@ -1287,7 +1307,10 @@ class Library:
                 timing['regions'] = round((monotonic() - started) * 1000)
         # Start with the best palette matches, then widen to independent
         # shape candidates if their feature positions do not agree.
-        batches = [candidates[:4]] + [candidates[i:i+8] for i in range(4,len(candidates),8)] if candidates else []
+        # Stream the first two while still checking all four front-runners.
+        streaming = bool(publish and len(locations) >= 16 and len(candidates) >= 4)
+        batches = [candidates[:2], candidates[2:4]] if streaming else [candidates[:4]]
+        batches.extend(candidates[i:i+8] for i in range(4,len(candidates),8))
         def ordered():
             return sorted(results.values(), key=lambda value: (
                 -(value[1] >= 98.5 and value[2] == 'whole'), -(value[2] == 'region'), -value[1], value[0][0]))[:limit]
@@ -1318,7 +1341,8 @@ class Library:
                             self.verified_regions.move_to_end(key)
                     while len(self.verified_regions)>16:
                         self.verified_regions.popitem(last=False)
-            if len(locations) >= 16 and any(score >= 90 for score in verified.values()):
+            if (len(locations) >= 16 and (step or not streaming)
+                    and any(score >= 90 and evidence == 'region' for _,score,evidence in results.values())):
                 break
             if verified and publish and step + 1 < len(batches):
                 publish(ordered())
