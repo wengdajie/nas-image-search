@@ -5,6 +5,7 @@ import numpy as np
 from PIL import Image
 
 from .encoder import _rgb
+from .materialize import scatter
 
 SIDE = (12,24)
 DIM = 105
@@ -77,24 +78,19 @@ def build(db,source,folder,identities):
     db.execute('CREATE TABLE IF NOT EXISTS print_tiles_v1(id TEXT PRIMARY KEY, tile BLOB)')
     count = len(identities)
     tiles = np.lib.format.open_memmap(folder/'tiles.npy',mode='w+',dtype='uint8',shape=(count,24,12,3))
-    for start in range(0,count,384):
-        keys = [identity.tobytes().hex() for identity in identities[start:start+384]]
-        marks = ','.join('?' for _ in keys)
-        cached = dict(db.execute(
-            f'SELECT id,tile FROM print_tiles_v1 WHERE id IN ({marks})', keys))
+    rows = db.execute('SELECT id,tile FROM print_tiles_v1 NOT INDEXED')
+    missing = scatter(rows,identities,tiles,hex_keys=True)
+    for start in range(0,len(missing),384):
         new = []
-        for i,key in enumerate(keys,start):
-            if key in cached:
-                tiles[i] = np.frombuffer(cached[key],dtype='uint8').reshape(24,12,3)
-            else:
-                path = source/(key+'.png')
-                if path.is_symlink() or not path.is_file():
-                    raise ValueError('Missing or invalid case preview')
-                tiles[i] = tile(_rgb(path))
-                new.append((key,tiles[i].tobytes()))
-        if new:
-            db.executemany('INSERT INTO print_tiles_v1 VALUES (?,?)',new)
-            db.commit()
+        for i in missing[start:start+384]:
+            key = identities[i].tobytes().hex()
+            path = source/(key+'.png')
+            if path.is_symlink() or not path.is_file():
+                raise ValueError('Missing or invalid case preview')
+            tiles[i] = tile(_rgb(path))
+            new.append((key,tiles[i].tobytes()))
+        db.executemany('INSERT INTO print_tiles_v1 VALUES (?,?)',new)
+        db.commit()
     tiles.flush()
     if count < 100000:
         index = faiss.IndexFlatIP(DIM)

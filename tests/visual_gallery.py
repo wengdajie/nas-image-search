@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from PIL import Image, ImageDraw
 from app import create_app
-from app.visual import VisualClient
+from app.visual import VisualClient, VisualHits
 
 
 with TemporaryDirectory() as tmp:
@@ -49,6 +49,17 @@ with TemporaryDirectory() as tmp:
             assert result['visual']
             assert [item['name'] for item in result['items']]==['original.png','variant.png']
             assert result['items'][1]['evidence']=='visual'
+            print_hits = VisualHits()
+            print_hits.update({extra:.83,fake:.99})
+            print_hits.print_ranks = {fake:1,extra:2}
+            ready = Future()
+            ready.set_result(print_hits)
+            same_scene = [dict(thumbnail=f'/api/thumb/{i}',score=98,evidence='whole') for i in range(10)]
+            merged = {'items':same_scene}
+            VisualClient.merge(ready,merged,library)
+            assert merged['items'][0]==same_scene[0]
+            assert merged['items'][1]['name']=='variant.png'
+            assert merged['items'][2:]==same_scene[1:]
             with patch.dict(library.recent_search,{'variant.png':{}}):
                 assert not library.visual_assets([extra])
             with patch.object(library,'last_invalidation',library.cached_revision+1):

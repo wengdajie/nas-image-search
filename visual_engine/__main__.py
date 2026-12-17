@@ -31,14 +31,13 @@ def main():
     encoder = Encoder(args.model_dir,args.precision,args.device)
     print('Provider',encoder.provider,flush=True)
     if args.action=='build':
-        from .index import encode_folder
+        from .index import build_snapshot
         if not 1 <= args.batch <= 64 or not 1 <= args.workers <= 8:
             parser.error('Batch must be 1 to 64, workers must be 1 to 8')
         options = dict(batch=args.batch,workers=args.workers,manifest=args.manifest,
                        cache_only=args.cache_only)
-        print(encode_folder(args.source,args.index,encoder,product=args.product,**options))
-        if args.detail:
-            print(encode_folder(args.source,args.index,encoder,detail=True,**options))
+        for info in build_snapshot(args.source,args.index,encoder,product=args.product,detail=args.detail,**options):
+            print(info)
     elif args.action=='serve':
         from waitress import serve
         from .index import Catalog

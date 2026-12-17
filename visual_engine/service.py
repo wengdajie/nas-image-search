@@ -1,5 +1,6 @@
 """Private, read-only image search HTTP API."""
 from hmac import compare_digest
+import os
 from io import BytesIO
 from threading import BoundedSemaphore
 from time import monotonic
@@ -11,9 +12,30 @@ from PIL import Image
 from .encoder import query_views
 
 
+def warm_snapshot(catalog, budget):
+    """Fault in complete read-only banks sequentially before accepting requests."""
+    banks = [catalog,catalog.detail] if catalog.detail else [catalog]
+    arrays = [a for bank in banks for a in (bank.offsets,bank.ids)]
+    arrays.append(catalog.vectors)
+    if catalog.prints:
+        arrays.append(catalog.prints.tiles)
+    if catalog.detail:
+        arrays.append(catalog.detail.vectors)
+    warmed = 0
+    for array in arrays:
+        if warmed + array.nbytes > budget:
+            continue
+        # Touch every mapped page, without allocating a second copy.
+        np.frombuffer(array,dtype=np.uint8)[::4096].sum(dtype=np.uint64)
+        warmed += array.nbytes
+    return warmed
+
+
 def create_app(encoder, catalog, token):
     if len(token) < 32 or not token.isascii():
         raise ValueError('Configure a random ASCII token of at least 32 characters')
+    budget = max(0,int(os.getenv('VISUAL_WARM_MB','384')))*1024**2
+    warmed = warm_snapshot(catalog,budget)
     # Compile the common batch shapes before accepting the first timed request.
     dummy = np.full((224,224,3),127,dtype='uint8')
     catalog.search(encoder.encode([dummy]*2),limit=1)
@@ -25,7 +47,7 @@ def create_app(encoder, catalog, token):
 
     @app.get('/healthz')
     def health():
-        return jsonify(ready=True)
+        return jsonify(ready=True, indexed=catalog.meta['count'], warmed_bytes=warmed)
 
     @app.post('/v1/search')
     def search():

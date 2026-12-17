@@ -11,11 +11,12 @@ from types import SimpleNamespace
 
 from PIL import Image, ImageDraw
 from visual_engine.encoder import Encoder
-from visual_engine.index import Catalog, encode_folder
+from visual_engine.index import Catalog, build_snapshot, encode_folder
 from visual_engine.manifest import export
-from visual_engine.service import create_app
+from visual_engine.service import create_app, warm_snapshot
 from visual_engine.product import locate
 from visual_engine.layouts import Layouts, register
+from visual_engine.materialize import scatter
 from visual_engine.encoder import query_views
 from visual_engine.prints import align_many, describe, tile
 from io import BytesIO
@@ -23,6 +24,21 @@ import numpy as np
 
 
 def run(root):
+    # Shuffled payloads, stale rows and IDs ending in zeros across batch boundaries.
+    ids = [i.to_bytes(32,'little') for i in range(1040)]
+    target = np.zeros((1039,2),dtype='<i4')
+    rows = [(ids[i],np.array([i,i+1],dtype='<i4').tobytes()) for i in range(1040) if i!=17]
+    keys = np.frombuffer(b''.join(ids[:1039]),dtype='V32')
+    missing = scatter(reversed(rows),keys,target)
+    assert missing.tolist()==[17]
+    assert target[1038].tolist()==[1038,1039] and target[0].tolist()==[0,1]
+    assert scatter([(ids[17].hex(),rows[1][1])],keys,target,hex_keys=True).size==1038
+    assert target[17].tolist()==[1,2]
+    try:
+        scatter([(ids[0],b'bad')],keys,target)
+        assert False, 'malformed vector accepted'
+    except ValueError:
+        pass
     source, index = root/'previews', root/'index'
     source.mkdir()
     encoder = Encoder(os.getenv('VISUAL_MODELS', '/models'), os.getenv('VISUAL_PRECISION','fp32'))
@@ -123,6 +139,8 @@ def run(root):
     assert np.isfinite(align_many([np.zeros_like(reference)],candidates)).all()
     assert np.isfinite(describe(np.zeros((2,24,12,3),'uint8'))).all()
     assert catalog.search(encoder.encode(views),tiles=tiles)
+    assert warm_snapshot(catalog,0)==0
+    assert 0<warm_snapshot(catalog,8192)<=8192
     client = create_app(encoder,catalog,token).test_client()
     assert client.get('/healthz').json['ready']
     assert client.post('/v1/search').status_code==401
@@ -151,6 +169,31 @@ def run(root):
         pass
     else:
         raise AssertionError('A different encoder must not use this index')
+    # Publish a pair. Simulate a loss of the input after finishing the full bank.
+    from unittest.mock import patch
+    pair = build_snapshot(source,index,encoder,detail=True)
+    pair_pointer = current.read_bytes()
+    assert pair_pointer.decode().splitlines()==[meta['generation'] for meta in pair]
+    standalone = index/'detail-v1'/'CURRENT'
+    detail_pointer = standalone.read_bytes()
+    standalone.write_text('f'*32)
+    assert Catalog(index,encoder,detail=True).meta['count']==2
+    standalone.write_bytes(detail_pointer)
+    def interrupt(*args, **kwargs):
+        if kwargs.get('detail'):
+            raise OSError('incomplete second bank')
+        return encode_folder(*args,**kwargs)
+    added = source/('e'*64+'.png')
+    added.write_bytes((source/(keys[1]+'.png')).read_bytes())
+    with patch('visual_engine.index.encode_folder',side_effect=interrupt):
+        try:
+            build_snapshot(source,index,encoder,detail=True)
+            assert False, 'partial pair unexpectedly published'
+        except OSError:
+            pass
+    assert current.read_bytes()==pair_pointer and standalone.read_bytes()==detail_pointer
+    assert Catalog(index,encoder,detail=True).meta['count']==2
+    added.unlink()
     # A versioned ID is immutable. A new, damaged preview must not replace CURRENT.
     (source/('c'*64+'.png')).write_bytes(b'bad')
     generation = current.read_bytes()

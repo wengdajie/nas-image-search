@@ -25,6 +25,13 @@ def combine(local, visual, strongest):
     return sorted(votes,key=votes.get,reverse=True)
 
 
+class VisualHits(dict):
+    """Worker hints in addition to the ordinary ID-to-similarity mapping."""
+    def __init__(self):
+        super().__init__()
+        self.print_ranks = {}
+
+
 class VisualClient:
     def __init__(self, endpoint, token):
         url = urlsplit(endpoint)
@@ -65,10 +72,13 @@ class VisualClient:
             if response.status != 200:
                 raise ValueError('Search unavailable')
             hits = json.loads(response.read(32768))['items']
-            ids = {}
+            ids = VisualHits()
             for row in hits[:30]:
                 if re.fullmatch('[0-9a-f]{64}',row['id']) and math.isfinite(row['similarity']) and -1.01 <= row['similarity'] <= 1.01:
                     ids[row['id']] = row['similarity']
+                    rank = row.get('print_rank')
+                    if type(rank) is int and 1<=rank<=4:
+                        ids.print_ranks[row['id']] = rank
             return ids
         except Exception:
             self.retry_at = monotonic()+30
@@ -92,6 +102,7 @@ class VisualClient:
             return
         local = {row['thumbnail'].rsplit('/',1)[-1]:row for row in result['items']}
         preserved = [key for key,row in local.items() if row.get('evidence') in ('region','whole')]
+        print_ranks = getattr(ai,'print_ranks',{})
         visible = library.visual_assets(list(ai))
         ai = {key:value for key,value in ai.items() if key in visible}
         if not ai:
@@ -101,5 +112,9 @@ class VisualClient:
         for key,score in ai.items():
             if key not in local:
                 local[key] = dict(visible[key],score=round(100*max(0,min(score,1)),1),evidence='visual')
-        result['items'] = [local[k] for k in dict.fromkeys(preserved+order)][:30]
+        # Keep the best verified local match first. Shared studio backgrounds
+        # must not crowd the actual print out of the first row in similar mode.
+        prints = sorted((k for k in print_ranks if k in ai),key=print_ranks.get)[:4]
+        first = preserved[:1]+prints+preserved[1:] if len(preserved)>=3 else preserved
+        result['items'] = [local[k] for k in dict.fromkeys(first+order)][:30]
         result['visual'] = True

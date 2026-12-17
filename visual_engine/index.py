@@ -16,6 +16,7 @@ import numpy as np
 
 from .encoder import DIM, _rgb, canvas
 from .manifest import ID, selected
+from .materialize import scatter
 
 faiss.omp_set_num_threads(min(8,max(1,int(os.getenv('VISUAL_THREADS','2')))))
 
@@ -33,25 +34,67 @@ def _decode(path, detail, product):
 
 
 def _prefetch(db, files, batch, key, detail, product, pool):
-    """Keep at most two batches in flight. Only this thread accesses SQLite."""
+    """Pack missing previews into full inference batches, even on sparse updates."""
     previous = None
-    while paths := list(islice(files,batch)):
+    waiting = []
+    seen = 0
+    while paths := list(islice(files,384)):
         ids = [(p.stem,) for p in paths]
         db.executemany('INSERT INTO selected VALUES (?)',ids)
         marks = ','.join('?' for _ in paths)
         known = {r[0] for r in db.execute(
             f'SELECT id FROM images WHERE version=? AND id IN ({marks})',
             (key, *(p.stem for p in paths)))}
-        tasks = [pool.submit(_decode,p,detail,product) for p in paths if p.stem not in known]
-        if previous is not None:
-            yield previous
-        previous = (len(paths),tasks)
+        for path in paths:
+            seen += 1
+            if path.stem not in known:
+                waiting.append(pool.submit(_decode,path,detail,product))
+            if len(waiting)==batch:
+                if previous is not None:
+                    yield previous
+                previous = (seen,waiting)
+                seen,waiting = 0,[]
     if previous is not None:
         yield previous
+    if seen:
+        yield seen,waiting
+
+
+def _active(target):
+    # A single atomic pointer can pin both banks, including across process restarts.
+    parts = (target/'CURRENT').read_text('ascii').splitlines()
+    if len(parts) not in (1,2) or not all(re.fullmatch('[a-f0-9]{32}',p) for p in parts):
+        raise ValueError('Invalid generation')
+    return parts
+
+
+def _activate(target, *generations):
+    tmp = target/(uuid4().hex+'.tmp')
+    tmp.write_text('\n'.join(generations),encoding='ascii')
+    tmp.replace(target/'CURRENT')
+
+
+def build_snapshot(source, target, encoder, *, detail=False, product=False, cache_only=False, **options):
+    """Only expose a new pair once both immutable banks cover the same IDs."""
+    target = Path(target)
+    full = encode_folder(source,target,encoder,product=product,cache_only=cache_only,
+                         activate=not detail,**options)
+    if not detail:
+        return [full]
+    extra = encode_folder(source,target,encoder,detail=True,cache_only=cache_only,
+                          activate=False,**options)
+    if not cache_only:
+        if full['signature'] != extra['signature'] or full['count'] != extra['count']:
+            raise ValueError('Gallery changed during build. Existing snapshot retained.')
+        _activate(target,full['generation'],extra['generation'])
+        # This secondary pointer is for standalone detail tools and cache reuse.
+        # Gallery readers use only the pinned pair above.
+        _activate(target/'detail-v1',extra['generation'])
+    return [full,extra]
 
 
 def encode_folder(source, target, encoder, batch=8, *, detail=False, manifest=None, product=False,
-                  workers=2, cache_only=False):
+                  workers=2, cache_only=False, activate=True):
     """Source must be a completed snapshot of scoped, content-versioned NAS previews."""
     if not 1 <= workers <= 8 or not 1 <= batch <= 64:
         raise ValueError('Use 1–8 decoder threads and a batch size of 1–64')
@@ -65,7 +108,7 @@ def encode_folder(source, target, encoder, batch=8, *, detail=False, manifest=No
     started = monotonic()
     count = new = 0
     with closing(sqlite3.connect(target/'features.sqlite3')) as db, ThreadPoolExecutor(workers) as pool:
-        db.execute('PRAGMA cache_size=-32768')
+        db.execute('PRAGMA cache_size=-65536')
         db.execute('CREATE TABLE IF NOT EXISTS images (version TEXT, id TEXT, digest BLOB, PRIMARY KEY(version,id))')
         db.execute('CREATE TABLE IF NOT EXISTS vectors (version TEXT, digest BLOB, data BLOB, PRIMARY KEY(version,digest))')
         db.execute('CREATE TEMP TABLE selected(id TEXT PRIMARY KEY)')
@@ -96,7 +139,7 @@ def encode_folder(source, target, encoder, batch=8, *, detail=False, manifest=No
             count += length
             if count % 512 < length:
                 db.commit()
-            if count % 1000 < batch:
+            if count % 1000 < length:
                 print('indexed',count,'new vectors',new,'seconds',round(monotonic()-started,1),flush=True)
         db.commit()
         if not count:
@@ -108,49 +151,44 @@ def encode_folder(source, target, encoder, batch=8, *, detail=False, manifest=No
             fingerprint.update(bytes.fromhex(identity))
         signature = fingerprint.hexdigest()
         try:
-            generation = (target/'CURRENT').read_text('ascii').strip()
-            if re.fullmatch('[a-f0-9]{32}',generation):
-                base = target/generation
-                meta = json.loads((base/'meta.json').read_text('utf8'))
-                files = ['index.faiss','vectors.npy','ids.bin','offsets.npy']
-                if product:
-                    files.extend(['tiles.npy','texture.faiss'])
-                if (meta.get('signature') == signature and meta.get('count') == count
-                        and (not product or meta.get('product') == 1)
-                        and all((base/file).is_file() for file in files)):
-                    return meta
+            generation = _active(target)[0]
+            base = target/generation
+            meta = json.loads((base/'meta.json').read_text('utf8'))
+            files = ['index.faiss','vectors.npy','ids.bin','offsets.npy']
+            if product:
+                files.extend(['tiles.npy','texture.faiss'])
+            if (meta.get('signature') == signature and meta.get('count') == count
+                    and (not product or meta.get('product') == 1)
+                    and all((base/file).is_file() for file in files)):
+                return dict(meta,generation=generation)
         except (FileNotFoundError, ValueError):
             pass
-        db.execute('CREATE TEMP TABLE current AS SELECT i.id,i.digest FROM images i JOIN selected USING(id) WHERE i.version=?',(encoder.key,))
+        db.execute('CREATE TEMP TABLE current AS SELECT i.id,i.digest FROM images i NOT INDEXED CROSS JOIN selected USING(id) WHERE i.version=?',(encoder.key,))
         db.execute('CREATE INDEX current_digest ON current(digest,id)')
-        return publish(db, target, encoder.key, count, signature, source if product else None)
+        return publish(db, target, encoder.key, count, signature, source if product else None,activate=activate)
 
 
-def publish(db, target, key, count, signature, source=None):
+def publish(db, target, key, count, signature, source=None, *, activate=True):
     generation = uuid4().hex
     out = target/generation
     out.mkdir()
     size = db.execute('SELECT count(distinct digest) FROM current').fetchone()[0]
     vectors = np.lib.format.open_memmap(out/'vectors.npy', mode='w+',dtype='<f2',shape=(size,DIM))
     offsets = np.zeros(size+1,dtype='<i8')
+    digests = np.empty(size,dtype='V32')
     with (out/'ids.bin').open('wb') as ids:
         previous, pos = None, -1
-        rows = db.execute('SELECT id,digest FROM current ORDER BY digest,id')
-        while block := list(islice(rows,384)):
-            digests = set(digest for _,digest in block)
-            digests.discard(previous)
-            if digests:
-                marks = ','.join('?' for _ in digests)
-                payloads = dict(db.execute(
-                    f'SELECT digest,data FROM vectors WHERE version=? AND digest IN ({marks})',
-                    (key,*digests)))
-            for identity,digest in block:
-                if previous != digest:
-                    pos += 1
-                    previous = digest
-                    vectors[pos] = np.frombuffer(payloads[digest],dtype='<f2')
-                    offsets[pos] = ids.tell()//32
-                ids.write(bytes.fromhex(identity))
+        for identity,digest in db.execute('SELECT id,digest FROM current ORDER BY digest,id'):
+            if previous != digest:
+                pos += 1
+                previous = digest
+                digests[pos] = digest
+                offsets[pos] = ids.tell()//32
+            ids.write(bytes.fromhex(identity))
+    rows = db.execute('SELECT digest,data FROM vectors NOT INDEXED WHERE version=?',(key,))
+    if len(scatter(rows,digests,vectors)):
+        raise ValueError('Snapshot is missing embeddings. Existing snapshot retained.')
+    del digests
     offsets[-1] = count
     np.save(out/'offsets.npy',offsets)
     vectors.flush()
@@ -179,16 +217,16 @@ def publish(db, target, key, count, signature, source=None):
         build(db,source,out,ids[offsets[:-1]])
         meta['product'] = 1
     (out/'meta.json').write_text(json.dumps(meta),encoding='utf8')
-    tmp = target/(generation+'.tmp')
-    tmp.write_text(generation,encoding='ascii')
-    tmp.replace(target/'CURRENT')
-    return meta
+    if activate:
+        _activate(target,generation)
+    return dict(meta,generation=generation)
 
 
 class Catalog:
-    def __init__(self, target, encoder, *, detail=False, product=False):
+    def __init__(self, target, encoder, *, detail=False, product=False, _pinned=None):
         target = Path(target)
-        generation = (target/'CURRENT').read_text('ascii').strip()
+        parts = _active(target) if _pinned is None else [_pinned]
+        generation = parts[0]
         if not re.fullmatch('[a-f0-9]{32}',generation):
             raise ValueError('Invalid generation')
         base = target/generation
@@ -219,7 +257,7 @@ class Catalog:
             self.prints = Prints(base,len(self.vectors))
         self.detail = None
         if detail:
-            extra = Catalog(target/'detail-v1',encoder)
+            extra = Catalog(target/'detail-v1',encoder,_pinned=parts[1] if len(parts)==2 else None)
             if not self.meta.get('signature') or extra.meta.get('signature') != self.meta['signature']:
                 raise ValueError('Detail and full indexes must share a source snapshot')
             self.detail = extra
@@ -246,15 +284,31 @@ class Catalog:
             positions = np.union1d(positions,self.prints.candidates(tiles))
         exact = self.vectors[positions].astype('f')
         faiss.normalize_L2(exact)
-        scores = (exact @ features.T).max(axis=1)
+        cosine = exact @ features.T
+        scores = cosine.max(axis=1)
+        prints = {}
         if tiles and self.prints:
             texture = self.prints.scores(tiles,positions)
+            # Repeated studio backgrounds can dominate whole-image similarity.
+            # Rank the rectified print separately and retain a bounded alternative.
+            if len(features)>2:
+                detail = .5*(cosine[:,2:].max(axis=1)+texture)
+                for j in np.argsort(-detail)[:4]:
+                    if detail[j]>=.45 and texture[j]>=.35:
+                        prints[int(j)] = len(prints)+1
             # Keep full-image near duplicates and let the aligned print break visual ties.
             scores = np.where(scores>=.97,scores,.5*(scores+texture))
         result = []
-        for j in np.argsort(-scores)[:limit]:
+        ranked = np.argsort(-scores)[:limit].tolist()
+        if prints and limit>=5:
+            # Keep the overall winner. Use the tail for missing print candidates.
+            kept = list(dict.fromkeys(ranked[:1]+list(prints)+ranked))[:limit]
+            ranked = sorted(kept,key=lambda j:-scores[j])
+        for j in ranked:
             i = positions[j]
             start,stop = self.offsets[i:i+2]
             result.append(dict(id=self.ids[start].tobytes().hex(),similarity=round(float(scores[j]),6),
                                copies=int(stop-start)))
+            if j in prints:
+                result[-1]['print_rank'] = prints[j]
         return result

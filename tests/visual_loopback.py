@@ -20,7 +20,7 @@ def design_id(entry):
     return entry[0] if isinstance(entry,list) else entry
 
 
-def test(directory, device, detail, product, models, photos, exclude_pairs):
+def test(directory, device, detail, product, models, photos, exclude_pairs, prior_thumbs=None):
     spec = importlib.util.spec_from_file_location('visual',Path.cwd()/'app'/'visual.py')
     visual = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(visual)
@@ -38,7 +38,10 @@ def test(directory, device, detail, product, models, photos, exclude_pairs):
     try:
         for pos in np.linspace(0,catalog.meta['distinct']-1,count,dtype=int):
             key = catalog.ids[catalog.offsets[pos]].tobytes().hex()
-            with Image.open(directory/'thumbs'/(key+'.png')) as image:
+            path = directory/'thumbs'/(key+'.png')
+            if prior_thumbs and not path.exists():
+                path = prior_thumbs/(key+'.png')
+            with Image.open(path) as image:
                 image.load()
                 t = perf_counter()
                 result = client.submit(image).result(timeout=3)
@@ -101,7 +104,8 @@ if __name__ == '__main__':
     parser.add_argument('--product',action='store_true')
     parser.add_argument('--model-dir',type=Path)
     parser.add_argument('--pairs',type=Path)
+    parser.add_argument('--prior-thumbs',type=Path,help='Older previews for IDs reused from the cache')
     parser.add_argument('--exclude-pairs',type=Path,
                         help='Exclude earlier queries and all equivalent indexed artwork')
     args = parser.parse_args()
-    test(args.directory,args.device,args.detail,args.product,args.model_dir,args.pairs,args.exclude_pairs)
+    test(args.directory,args.device,args.detail,args.product,args.model_dir,args.pairs,args.exclude_pairs,args.prior_thumbs)
