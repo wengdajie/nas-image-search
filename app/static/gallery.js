@@ -272,9 +272,9 @@ function render(payload, search) {
     : payload.total == null ? "本页 " + payload.items.length + " 张 · 还有更多素材"
     : payload.total + (filtered ? " 个匹配素材" : " 个已索引素材") + (payload.prefix ? " · 按编号前缀匹配" : ""));
   if (!search && payload.prefix) {
-    const more = element("button", "text-button", "查找任意位置");
+    const more = element("button", "text-button", "改用模糊匹配");
     more.type = "button";
-    more.onclick = () => { byId("name-mode").value = "contains"; applyGalleryFilters(); };
+    more.onclick = () => { byId("name-mode").value = "auto"; applyGalleryFilters(); };
     byId("results-summary").append("　", more);
   }
   byId("gallery-display").hidden = search;

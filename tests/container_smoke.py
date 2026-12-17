@@ -163,18 +163,31 @@ with TemporaryDirectory() as temp:
             db.execute("UPDATE asset_catalog SET path='目录/BLK1180彩虹.png' WHERE path='目录/彩虹_100%.png'")
             db.execute("UPDATE asset_catalog SET path='前缀-blk1180.tif' WHERE path='sample.tif'")
         code = find_name('bLk1180')
-        assert code['prefix'] and code['total'] == 1 and code['items'][0]['name'] == 'BLK1180彩虹.png'
-        assert find_name('BLK1180',name_mode='contains')['total'] == 2
+        assert not code['prefix'] and code['total']==2
+        assert {r['name'] for r in code['items']}=={'BLK1180彩虹.png','前缀-blk1180.tif'}
+        assert find_name('1180',quick=1)['total']==2
+        assert find_name('Lk118',quick=1)['total']==2
+        assert find_name('彩虹 1180',quick=1)['total']==1
+        assert find_name('BLK-1180')['total']==2
+        assert find_name('BLK1180',page=2,page_size=1)['pages']==2
         library = app.extensions['library']
         with patch.object(library, 'gallery', wraps=library.gallery) as lookup:
             assert find_name('BLK1180', quick=1) == code
             assert find_name('blk1180', quick=1) == code and lookup.call_count == 1
-            assert find_name('blk1180', quick=1, format='tif')['total'] == 0
+            assert find_name('blk1180', quick=1, format='tif')['total'] == 1
+            assert find_name('BLK1180', quick=1, name_mode='prefix')['total'] == 1
             assert find_name('BLK1180', quick=1, name_mode='contains')['total'] == 2
             library.search_revision += 1
-            assert find_name('BLK1180', quick=1) == code and lookup.call_count == 4
+            assert find_name('BLK1180', quick=1) == code and lookup.call_count == 5
         assert find_name('blk1180',format='png',folder='目录',added_from=0)['total'] == 1
-        assert find_name('blk1180',format='tif')['total'] == 0
+        assert find_name('blk1180',format='tif')['total'] == 1
+        assert find_name('blk1180',format='tif',name_mode='prefix')['total'] == 0
+        with closing(library.connect()) as db, db:
+            db.execute("UPDATE asset_catalog SET path='前缀-BLK_1180.tif' WHERE path='前缀-blk1180.tif'")
+        assert find_name('BLK1180')['total']==2
+        assert find_name('BLK1180',name_mode='contains')['total']==1
+        with closing(library.connect()) as db, db:
+            db.execute("UPDATE asset_catalog SET path='前缀-blk1180.tif' WHERE path='前缀-BLK_1180.tif'")
         assert find_name('BLK1179')['total'] == 0
         assert find_name('BLK',name_mode='prefix')['total'] == 1
         assert client.get('/api/gallery?name_mode=unknown').status_code == 400
@@ -208,6 +221,14 @@ with TemporaryDirectory() as temp:
             return client.post('/api/search', data=dict(image=(BytesIO(data), 'query.png'), **options))
 
         lib = app.extensions['library']
+        with patch.object(lib,'search_background',True), closing(lib.connect()) as db:
+            assert lib._filename_candidates(db,'AMPle','auto')=={'sample.tif'}
+            assert find_name('MPle')['total']==1
+            assert find_name('actor  png',format='png')['total']==1
+            assert find_name('not-found')['total']==0
+            with patch.object(lib.search_index,'versions',{-1:1}):
+                assert lib._filename_candidates(db,'AMPle','auto') is None
+                assert find_name('MPle')['total']==1
         packs = list((lib.db_path.parent / 'search-cache').glob('*.pack'))
         assert packs
         with closing(lib.connect()) as db:

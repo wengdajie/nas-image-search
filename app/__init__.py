@@ -159,11 +159,10 @@ def create_app(config=None):
     def errors():
         return jsonify(items=library.errors(), scan=library.scan_errors())
 
-    # Only the small first page of unfiltered SKU lookups is shared. Each
-    # committed scan batch or deletion advances the revision in the cache key.
+    # Each committed scan batch invalidates all filename modes together.
     @lru_cache(maxsize=32)
-    def recent_codes(revision, filename, size, order):
-        return library.gallery(1, size, filename=filename, name_mode='prefix', order=order, quick=True)
+    def recent_names(revision, filename, name_mode, size, order):
+        return library.gallery(1, size, filename=filename, name_mode=name_mode, order=order, quick=True)
 
     @app.get('/api/gallery/arrivals')
     def arrivals():
@@ -208,8 +207,9 @@ def create_app(config=None):
             return error(str(exception), 400)
         quick = request.args.get('quick') == '1'
         if (quick and page == 1 and size <= 50 and folder == '.' and not formats and category_id is None
-                and start is None and end is None and filename.isascii() and library.is_prefix(filename, name_mode)):
-            return jsonify(recent_codes(library.search_revision, filename.lower(), size, order))
+                and start is None and end is None and filename):
+            key = filename.lower() if filename.isascii() else filename
+            return jsonify(recent_names(library.search_revision, key, name_mode, size, order))
         return jsonify(library.gallery(page, size, formats=formats, category=category_id, order=order, folder=folder,
                                        added_from=start, added_until=end, filename=filename,
                                        quick=quick, name_mode=name_mode))
