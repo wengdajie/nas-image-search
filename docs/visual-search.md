@@ -2,7 +2,27 @@
 
 图库继续运行在 NAS。工作站用 DINOv2 Small 提取图像特征，Faiss 查找候选。仅开启「找相似素材」且没有过滤条件时，图库向配置的工作站发送最长边 640 像素的参考图。找原稿、带筛选的搜索仍用原流程。结果保留已验证的整体与局部吻合，其余按双方排名合并，最多 30 条。服务忙、超时或断线时保留本地结果。
 
-## 试验记录
+## 第二阶段 · 商品主图找设计稿
+
+开启 `VISUAL_PRODUCT=1` 后，工作站尝试识别画面中一到两台手机的边框，校正角度，避开上方镜头区。它把印花的局部颜色和纹理与 DINOv2 特征一起比较。灰色底壳会增加一张白底参考。普通图继续走原有检索。这个开关只影响「找相似素材」，不会把模型推测标记为原稿。
+
+在 20,300 张图库缩略图中检索。300 张查询图均为独立商品图，未将其 ID 加入候选。按同编号设计稿是否进入前 5 计分，内容完全相同的副本合并。以下为图库整图排序与模型联合检索，未模拟 NAS 几何复核。
+
+| 样本 | 之前 | 现在 |
+| --- | ---: | ---: |
+| 调试用商品图 200 张 | 11 / 200 | 169 / 200 |
+| 留出商品首图 50 张 | 1 / 50 | 43 / 50 |
+| 留出商品第二张图 50 张 | 1 / 50 | 34 / 50 |
+| **独立验收合计** | **2 / 100** | **77 / 100** |
+
+验收编号和调试编号互不重合。标签来自本地文件编号，测试图是已有的 100 像素宽缩略图。相同陈列背景可以出现在两组中。结果不能外推至全量图库、陌生实拍或没有原稿的查询。第二张商品图仍是主要薄弱项。
+
+- 工作站 DirectML 本机 HTTP 验收 100 次，中位 210 ms，P95 255 ms。另抽 24 张原图回查，首位 24/24。计时不含 NAS 往返和图库原有搜索。
+- 在本轮 20,300 张候选中另抽 100 张，生成 500 次压缩、裁剪、镜像和背景变换查询。整图基线首位 210/500，前五 267/500。混合排序首位 358/500，前五 425/500。抽样池已变，与第一阶段分开计数。
+- 独立 10 万条模拟纹理的 IVF-PQ 测试中，随机抽取 100 条自查，首位 100/100。此测试只覆盖大索引读写和查询。
+- 纹理索引使用每张独立设计 864 字节的原始特征块，另有 SQLite 缓存和搜索索引。首次启用要读取缩略图，已有 DINOv2 特征可以复用。更新时保留旧快照。关闭时去掉开关并重建搜索容器即可，图库与向量缓存均保留。
+
+## 第一阶段 · 图片变换
 
 使用 10,000 张已授权图库缩略图，整图特征去重后为 8,680 张。开发集和评估集分开，评估集抽取 100 张，每张生成 5 种变化。下表比较图库整图匹配与混合排序，未运行图库后续几何复核。每列为正确原图进入前 5 的比例。
 
@@ -16,7 +36,7 @@
 | 综合前 5 | 60.6% | 83.4% | 85.0% |
 | 综合首位 | 47.0% | 61.0% | 63.6% |
 
-工作站 RTX 3060 Ti、DirectML、FP32 双索引，本机 HTTP 原图回查 24/24 首位命中，中位 112 ms，P95 173 ms。该计时不含 NAS、局域网或图库原检索。80 万条合成向量测试仅验证大索引查询，不能推算真实图库准确率。上线前仍需用独立实拍、截图和无匹配样本验收。
+工作站 RTX 3060 Ti、DirectML、FP32 双索引，本机 HTTP 原图回查 24/24 首位命中，中位 112 ms，P95 173 ms。该计时不含 NAS、局域网或图库原检索。80 万条合成向量测试仅验证大索引查询，不能推算真实图库准确率。全量启用前还需独立实拍、截图和无匹配样本验收。
 
 ## 工作站启动
 
@@ -27,6 +47,7 @@ mkdir -p visual-data/{models,index,previews}
 sudo chown 10001:10001 visual-data/models visual-data/index
 export VISUAL_TOKEN="$(openssl rand -hex 32)"
 export VISUAL_DETAIL=1
+export VISUAL_PRODUCT=1
 docker compose -f compose.visual.yaml build search
 docker compose -f compose.visual.yaml run --rm builder fetch
 ~~~
@@ -70,6 +91,13 @@ docker compose -f compose.nas.yaml -f compose.visual-client.yaml up -d gallery
 python -m visual_engine benchmark --model-dir "$PILOT" --source "$PILOT/thumbs" --index "$PILOT/index" --detail --seed 222 --samples 100
 PYTHONPATH=. python tests/visual_loopback.py "$PILOT" --detail
 PYTHONPATH=. python tests/visual_scale.py --count 800000
+~~~
+
+复测商品图时，在私有目录中保存 `links.json`，内容为查询图 ID 到设计稿 ID 的 JSON 映射。查询图片放在清单旁的 `queries/<查询图 ID>.png`。查询图不能出现在候选索引中，目标设计稿必须在索引中。评测会输出汇总命中数，不打印文件名。
+
+~~~sh
+python -m visual_engine benchmark --model-dir "$PILOT" --source "$PILOT/thumbs" --index "$PILOT/index" --product --detail --pairs "$PILOT/links.json"
+PYTHONPATH=. python tests/visual_loopback.py "$PILOT" --detail --product --pairs "$PILOT/links.json"
 ~~~
 
 模型文件按固定版本及 SHA-256 校验，只有 fetch 步骤需要访问模型站点。真实图库、预览图、权重和索引都不提交到 Git。
