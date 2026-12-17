@@ -29,6 +29,8 @@ services:
     command: ["build"]
     environment:
       VISUAL_PRODUCT: "${VISUAL_PRODUCT:-0}"
+      VISUAL_BATCH: "${VISUAL_BATCH:-8}"
+      VISUAL_DECODE_THREADS: "${VISUAL_DECODE_THREADS:-2}"
       VISUAL_MANIFEST: "${VISUAL_MANIFEST:-}"
       VISUAL_DETAIL: "${VISUAL_DETAIL:-0}"
       VISUAL_PRECISION: ${VISUAL_PRECISION:-fp32}

@@ -62,7 +62,10 @@ def _pad(rgb):
 
 
 def prepare(source, detail=False):
-    rgb = _rgb(source)
+    return canvas(_rgb(source), detail)
+
+
+def canvas(rgb, detail=False):
     if detail:
         # Central 70% retains the print when a query crops away the case edges.
         x, y = round(rgb.width*.15), round(rgb.height*.15)

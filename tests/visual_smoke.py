@@ -16,7 +16,7 @@ from visual_engine.manifest import export
 from visual_engine.service import create_app
 from visual_engine.product import locate
 from visual_engine.encoder import query_views
-from visual_engine.prints import align, describe, tile
+from visual_engine.prints import align_many, describe, tile
 from io import BytesIO
 import numpy as np
 
@@ -43,6 +43,11 @@ def run(root):
     manifest = root/'selected.txt'
     with manifest.open('w',encoding='utf8') as output:
         export(database,output)
+    # Staging a partial transfer may populate the cache but must never publish it.
+    staged = encode_folder(source,index,encoder,batch=2,workers=2,manifest=manifest,
+                           product=True,cache_only=True)
+    assert not staged['published'] and staged['encoded']==2 and not (index/'CURRENT').exists()
+    assert encode_folder(source,index,encoder,cache_only=True)['encoded']==0
     meta = encode_folder(source,index,encoder,manifest=manifest)
     assert meta['count']==3 and meta['distinct']==2
     current = index/'CURRENT'
@@ -82,7 +87,16 @@ def run(root):
     views = query_views(buf,tiles=tiles)
     assert len(tiles)==1 and len(views)==3
     reference = tile(photo)
-    assert align(reference,np.stack([reference]))[0]>.99
+    assert align_many([reference],np.stack([reference]))[0]>.99
+    rng = np.random.default_rng(87)
+    candidates = rng.integers(0,256,(400,24,12,3),dtype=np.uint8)
+    for i, occluded in ((5,slice(0,13)),(396,slice(17,None))):
+        probe = candidates[i].copy()
+        probe[occluded] = 80
+        assert align_many([probe],candidates).argmax()==i
+    together = align_many([candidates[0],candidates[-1]],candidates)
+    assert together[0]>.99 and together[-1]>.99
+    assert np.isfinite(align_many([np.zeros_like(reference)],candidates)).all()
     assert np.isfinite(describe(np.zeros((2,24,12,3),'uint8'))).all()
     assert catalog.search(encoder.encode(views),tiles=tiles)
     client = create_app(encoder,catalog,token).test_client()
@@ -123,7 +137,22 @@ def run(root):
     else:
         raise AssertionError('Damaged preview accepted')
     assert generation==current.read_bytes()
-    del client, catalog
+    # Force two complete lookup chunks and a short tail with a shared digest.
+    damaged = source/('c'*64+'.png')
+    damaged.unlink()
+    duplicate = (source/(keys[1]+'.png')).read_bytes()
+    for n in range(770):
+        path = source/(sha256(f'duplicate-{n}'.encode()).hexdigest()+'.png')
+        path.write_bytes(duplicate)
+    checkpoint = encode_folder(source,index,encoder,64,workers=4,cache_only=True)
+    assert checkpoint == dict(count=772,encoded=0,published=False)
+    assert generation == current.read_bytes()
+    meta = encode_folder(source,index,encoder,64,workers=4)
+    assert meta['distinct']==1 and meta['count']==772
+    merged = Catalog(index,encoder)
+    assert merged.offsets.tolist()==[0,772]
+    assert merged.search(np.asarray(merged.vectors[:1],dtype='f'))[0]['copies']==772
+    del client, catalog, merged
 
 
 with tempfile.TemporaryDirectory() as tmp:

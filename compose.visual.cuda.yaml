@@ -6,6 +6,9 @@ services:
     image: nas-visual:cuda
     gpus: all
   builder:
+    environment:
+      VISUAL_BATCH: "${VISUAL_BATCH:-32}"
+      VISUAL_DECODE_THREADS: "${VISUAL_DECODE_THREADS:-4}"
     build:
       context: ./visual_engine
       dockerfile: Dockerfile.cuda

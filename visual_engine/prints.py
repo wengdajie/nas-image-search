@@ -46,20 +46,30 @@ def describe(images):
     return vectors
 
 
-def align(query, candidates):
-    """Allow small shifts after rectification. Score bounded subsets to limit RAM."""
-    ref = texture(query[None])[:,8:22,2:10].reshape(-1)
-    ref /= np.linalg.norm(ref)+1e-6
-    best = np.full(len(candidates),-1,dtype='f')
-    for start in range(0,len(candidates),128):
-        part = texture(candidates[start:start+128])
-        scores = best[start:start+len(part)]
-        for y in range(-2,3):
-            for x in range(-1,2):
-                block = part[:,8+y:22+y,2+x:10+x].reshape(len(part),-1).copy()
-                faiss.normalize_L2(block)
-                np.maximum(scores,(block*ref).sum(axis=1),out=scores)
-    return best
+def align_many(queries, candidates):
+    """Keep both the whole print and two unoccluded bands in a common coordinate frame."""
+    refs = texture(np.stack(queries))[:,8:22,2:10].copy()
+    masks = np.ones((3,14),dtype='f')
+    masks[1,:6] = .1
+    masks[2,8:] = .1
+    weights = masks.T.copy()
+    ref_energy = np.einsum('bhwc,bhwc->bh',refs,refs) @ weights
+    all_scores = np.full(len(candidates),-1,dtype='f')
+    for start in range(0,len(candidates),192):
+        part = texture(candidates[start:start+192])
+        best = all_scores[start:start+len(part)]
+        for x in range(-1,2):
+            slab = part[:,:,2+x:10+x].copy()
+            energy = np.einsum('bhwc,bhwc->bh',slab,slab)
+            for y in range(-2,3):
+                aligned = slab[:,8+y:22+y]
+                cost = energy[:,8+y:22+y] @ weights
+                for ref,norm in zip(refs,ref_energy):
+                    dots = np.einsum('bhwc,hwc->bh',aligned,ref) @ weights
+                    scores = dots/np.sqrt(cost*norm+1e-8)
+                    scores[:,1:] -= .08
+                    np.maximum(best,np.max(scores,axis=1),out=best)
+    return all_scores
 
 
 def build(db,source,folder,identities):
@@ -67,20 +77,24 @@ def build(db,source,folder,identities):
     db.execute('CREATE TABLE IF NOT EXISTS print_tiles_v1(id TEXT PRIMARY KEY, tile BLOB)')
     count = len(identities)
     tiles = np.lib.format.open_memmap(folder/'tiles.npy',mode='w+',dtype='uint8',shape=(count,24,12,3))
-    for i, identity in enumerate(identities):
-        key = identity.tobytes().hex()
-        row = db.execute('SELECT tile FROM print_tiles_v1 WHERE id=?',(key,)).fetchone()
-        if row is None:
-            path = source/(key+'.png')
-            if path.is_symlink() or not path.is_file():
-                raise ValueError('Missing or invalid case preview')
-            tiles[i] = tile(_rgb(path))
-            db.execute('INSERT INTO print_tiles_v1 VALUES (?,?)',(key,tiles[i].tobytes()))
-        else:
-            tiles[i] = np.frombuffer(row[0],dtype='uint8').reshape(24,12,3)
-        if (i+1)%1024==0:
+    for start in range(0,count,384):
+        keys = [identity.tobytes().hex() for identity in identities[start:start+384]]
+        marks = ','.join('?' for _ in keys)
+        cached = dict(db.execute(
+            f'SELECT id,tile FROM print_tiles_v1 WHERE id IN ({marks})', keys))
+        new = []
+        for i,key in enumerate(keys,start):
+            if key in cached:
+                tiles[i] = np.frombuffer(cached[key],dtype='uint8').reshape(24,12,3)
+            else:
+                path = source/(key+'.png')
+                if path.is_symlink() or not path.is_file():
+                    raise ValueError('Missing or invalid case preview')
+                tiles[i] = tile(_rgb(path))
+                new.append((key,tiles[i].tobytes()))
+        if new:
+            db.executemany('INSERT INTO print_tiles_v1 VALUES (?,?)',new)
             db.commit()
-    db.commit()
     tiles.flush()
     if count < 100000:
         index = faiss.IndexFlatIP(DIM)
@@ -112,5 +126,4 @@ class Prints:
         return positions[positions>=0]
 
     def scores(self, tiles, positions):
-        batch = self.tiles[positions]
-        return np.maximum.reduce([align(t,batch) for t in tiles])
+        return align_many(tiles,self.tiles[positions])

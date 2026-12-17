@@ -17,7 +17,10 @@ def main():
                         help='Enable phone face rectification and texture matching')
     parser.add_argument('--detail',action='store_true',default=os.getenv('VISUAL_DETAIL')=='1',
                         help='Use a second index for close-up matches')
-    parser.add_argument('--batch',type=int,default=8)
+    parser.add_argument('--batch',type=int,default=int(os.getenv('VISUAL_BATCH','8')))
+    parser.add_argument('--workers',type=int,default=int(os.getenv('VISUAL_DECODE_THREADS','2')))
+    parser.add_argument('--cache-only',action='store_true',
+                        help='Checkpoint new embeddings without changing the active snapshot')
     parser.add_argument('--pairs',type=Path,help='Private JSON mapping of photo IDs to design IDs')
     parser.add_argument('--samples',type=int,default=100)
     parser.add_argument('--seed',type=int,default=143)
@@ -29,11 +32,13 @@ def main():
     print('Provider',encoder.provider,flush=True)
     if args.action=='build':
         from .index import encode_folder
-        if not 1 <= args.batch <= 64:
-            parser.error('Batch must be 1 to 64')
-        print(encode_folder(args.source,args.index,encoder,args.batch,manifest=args.manifest,product=args.product))
+        if not 1 <= args.batch <= 64 or not 1 <= args.workers <= 8:
+            parser.error('Batch must be 1 to 64, workers must be 1 to 8')
+        options = dict(batch=args.batch,workers=args.workers,manifest=args.manifest,
+                       cache_only=args.cache_only)
+        print(encode_folder(args.source,args.index,encoder,product=args.product,**options))
         if args.detail:
-            print(encode_folder(args.source,args.index,encoder,args.batch,detail=True,manifest=args.manifest))
+            print(encode_folder(args.source,args.index,encoder,detail=True,**options))
     elif args.action=='serve':
         from waitress import serve
         from .index import Catalog

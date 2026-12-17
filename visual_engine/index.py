@@ -1,4 +1,5 @@
 """Resumable embedding jobs, immutable snapshots and exact candidate re-ranking."""
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from itertools import islice
 import hashlib
@@ -13,14 +14,47 @@ from uuid import uuid4
 import faiss
 import numpy as np
 
-from .encoder import DIM, prepare
+from .encoder import DIM, _rgb, canvas
 from .manifest import ID, selected
 
 faiss.omp_set_num_threads(min(8,max(1,int(os.getenv('VISUAL_THREADS','2')))))
 
 
-def encode_folder(source, target, encoder, batch=8, *, detail=False, manifest=None, product=False):
+def _decode(path, detail, product):
+    if path.is_symlink() or not path.is_file():
+        raise ValueError('Expected a regular PNG preview for '+path.stem)
+    rgb = _rgb(path)
+    image = canvas(rgb,detail)
+    texture = None
+    if product:
+        from .prints import tile
+        texture = tile(rgb).tobytes()
+    return path.stem,hashlib.sha256(image).digest(),image,texture
+
+
+def _prefetch(db, files, batch, key, detail, product, pool):
+    """Keep at most two batches in flight. Only this thread accesses SQLite."""
+    previous = None
+    while paths := list(islice(files,batch)):
+        ids = [(p.stem,) for p in paths]
+        db.executemany('INSERT INTO selected VALUES (?)',ids)
+        marks = ','.join('?' for _ in paths)
+        known = {r[0] for r in db.execute(
+            f'SELECT id FROM images WHERE version=? AND id IN ({marks})',
+            (key, *(p.stem for p in paths)))}
+        tasks = [pool.submit(_decode,p,detail,product) for p in paths if p.stem not in known]
+        if previous is not None:
+            yield previous
+        previous = (len(paths),tasks)
+    if previous is not None:
+        yield previous
+
+
+def encode_folder(source, target, encoder, batch=8, *, detail=False, manifest=None, product=False,
+                  workers=2, cache_only=False):
     """Source must be a completed snapshot of scoped, content-versioned NAS previews."""
+    if not 1 <= workers <= 8 or not 1 <= batch <= 64:
+        raise ValueError('Use 1–8 decoder threads and a batch size of 1–64')
     source, target = Path(source),Path(target)
     if detail:
         product = False
@@ -30,35 +64,45 @@ def encode_folder(source, target, encoder, batch=8, *, detail=False, manifest=No
         p for p in source.glob('*.png') if ID.fullmatch(p.stem) and not p.is_symlink())
     started = monotonic()
     count = new = 0
-    with closing(sqlite3.connect(target/'features.sqlite3')) as db:
+    with closing(sqlite3.connect(target/'features.sqlite3')) as db, ThreadPoolExecutor(workers) as pool:
+        db.execute('PRAGMA cache_size=-32768')
         db.execute('CREATE TABLE IF NOT EXISTS images (version TEXT, id TEXT, digest BLOB, PRIMARY KEY(version,id))')
         db.execute('CREATE TABLE IF NOT EXISTS vectors (version TEXT, digest BLOB, data BLOB, PRIMARY KEY(version,digest))')
         db.execute('CREATE TEMP TABLE selected(id TEXT PRIMARY KEY)')
-        while paths := list(islice(files,batch)):
-            pending, added = {}, []
-            for path in paths:
-                db.execute('INSERT INTO selected VALUES (?)',(path.stem,))
-                if db.execute('SELECT 1 FROM images WHERE version=? AND id=?',(encoder.key,path.stem)).fetchone():
-                    continue
-                if path.is_symlink() or not path.is_file():
-                    raise ValueError('Expected a regular PNG preview for '+path.stem)
-                image = prepare(path,detail)
-                digest = hashlib.sha256(image).digest()
-                added.append((encoder.key,path.stem,digest))
-                if not db.execute('SELECT 1 FROM vectors WHERE version=? AND digest=?',(encoder.key,digest)).fetchone():
-                    pending[digest] = image
+        if product:
+            db.execute('CREATE TABLE IF NOT EXISTS print_tiles_v1(id TEXT PRIMARY KEY, tile BLOB)')
+        for length,tasks in _prefetch(db,files,batch,encoder.key,detail,product,pool):
+            pending, added, tiles = {}, [], []
+            for task in tasks:
+                identity,digest,image,texture = task.result()
+                added.append((encoder.key,identity,digest))
+                if texture is not None:
+                    tiles.append((identity,texture))
+                pending[digest] = image
+            if tiles:
+                db.executemany('INSERT OR IGNORE INTO print_tiles_v1 VALUES (?,?)',tiles)
+            if pending:
+                marks = ','.join('?' for _ in pending)
+                for digest, in db.execute(
+                        f'SELECT digest FROM vectors WHERE version=? AND digest IN ({marks})',
+                        (encoder.key,*pending)):
+                    del pending[digest]
             if pending:
                 features = encoder.encode(list(pending.values()))
                 db.executemany('INSERT OR IGNORE INTO vectors VALUES (?,?,?)',
                                [(encoder.key,d,v.astype('<f2').tobytes()) for d,v in zip(pending,features)])
                 new += len(pending)
             db.executemany('INSERT OR REPLACE INTO images VALUES (?,?,?)',added)
-            db.commit()
-            count += len(paths)
+            count += length
+            if count % 512 < length:
+                db.commit()
             if count % 1000 < batch:
                 print('indexed',count,'new vectors',new,'seconds',round(monotonic()-started,1),flush=True)
+        db.commit()
         if not count:
             raise ValueError('No SHA-256 named PNG previews. Existing snapshot retained.')
+        if cache_only:
+            return dict(count=count,encoded=new,published=False)
         fingerprint = hashlib.sha256(encoder.key.encode())
         for (identity,) in db.execute('SELECT id FROM selected ORDER BY id'):
             fingerprint.update(bytes.fromhex(identity))
@@ -91,14 +135,22 @@ def publish(db, target, key, count, signature, source=None):
     offsets = np.zeros(size+1,dtype='<i8')
     with (out/'ids.bin').open('wb') as ids:
         previous, pos = None, -1
-        for identity,digest in db.execute('SELECT id,digest FROM current ORDER BY digest,id'):
-            if previous != digest:
-                pos += 1
-                previous = digest
-                row = db.execute('SELECT data FROM vectors WHERE version=? AND digest=?',(key,digest)).fetchone()
-                vectors[pos] = np.frombuffer(row[0],dtype='<f2')
-                offsets[pos] = ids.tell()//32
-            ids.write(bytes.fromhex(identity))
+        rows = db.execute('SELECT id,digest FROM current ORDER BY digest,id')
+        while block := list(islice(rows,384)):
+            digests = set(digest for _,digest in block)
+            digests.discard(previous)
+            if digests:
+                marks = ','.join('?' for _ in digests)
+                payloads = dict(db.execute(
+                    f'SELECT digest,data FROM vectors WHERE version=? AND digest IN ({marks})',
+                    (key,*digests)))
+            for identity,digest in block:
+                if previous != digest:
+                    pos += 1
+                    previous = digest
+                    vectors[pos] = np.frombuffer(payloads[digest],dtype='<f2')
+                    offsets[pos] = ids.tell()//32
+                ids.write(bytes.fromhex(identity))
     offsets[-1] = count
     np.save(out/'offsets.npy',offsets)
     vectors.flush()
@@ -195,7 +247,7 @@ class Catalog:
         if tiles and self.prints:
             texture = self.prints.scores(tiles,positions)
             # Keep full-image near duplicates and let the aligned print break visual ties.
-            scores = np.where(scores>=.97,scores,(scores+.45*texture)/1.45)
+            scores = np.where(scores>=.97,scores,.5*(scores+texture))
         result = []
         for j in np.argsort(-scores)[:limit]:
             i = positions[j]

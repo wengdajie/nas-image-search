@@ -54,7 +54,7 @@ def test(directory, device, detail, product, models, photos):
                     start = catalog.offsets[np.searchsorted(catalog.offsets,i,side='right')-1]
                     expected[key] = catalog.ids[start].tobytes().hex()
             assert None not in expected.values()
-            found = 0
+            ranks = []
             for key,entry in labels.items():
                 assert ID.fullmatch(key)
                 with Image.open(photos.parent/'queries'/(key+'.png')) as image:
@@ -63,7 +63,10 @@ def test(directory, device, detail, product, models, photos):
                     result = client.submit(image).result(timeout=3)
                     times.append(1000*(perf_counter()-start))
                 assert result
-                found += expected[entry[0] if isinstance(entry,list) else entry] in list(result)[:5]
+                design = expected[entry[0] if isinstance(entry,list) else entry]
+                ranks.append(list(result).index(design)+1 if design in result else 999)
+            found = sum(rank<=5 for rank in ranks)
+            print('Photos top1/top5/top30', [sum(rank<=n for rank in ranks) for n in (1,5,30)])
             print('Local HTTP photo top5',found,'of',len(times),'ms p50/p95/max',
                   np.round(np.percentile(times,[50,95,100]),1))
     finally:
