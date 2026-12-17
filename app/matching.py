@@ -123,7 +123,18 @@ def _quadrants(colors):
 _PALETTE = np.array([[(i & 224)+16, ((i & 28)<<3)+16, ((i & 3)<<6)+32] for i in range(256)],dtype=np.int16)
 
 
+# A parallel array for filename search, 24 bytes per asset. Existing signature
+# packs stay compatible and the extra columns never enter the image ranker.
+DETAILS = np.dtype([('mtime','i8'),('added','i8'),('width','i4'),('height','i4')])
+
+
 class BlockAssets:
+    details = None
+
+    def gallery_row(self, slot):
+        mtime,added,width,height = self.details[slot].tolist()
+        return (*self[slot],mtime,added,width or None,height or None)
+
     def __init__(self, metadata):
         # Chinese paths often repeat a long directory name. Keep one byte
         # buffer per block and materialize strings only for returned assets.
@@ -337,7 +348,8 @@ class SearchIndex:
                 except (OSError, ValueError, TypeError):
                     pass
             if block is None:
-                rows = db.execute("""SELECT path,id,format,search_features FROM assets WHERE rowid>=? AND rowid<?
+                rows = db.execute("""SELECT path,id,format,search_features,mtime,COALESCE(added_at,mtime),width,height
+                                  FROM assets WHERE rowid>=? AND rowid<?
                                   AND error IS NULL AND search_features IS NOT NULL ORDER BY rowid""",
                                   (key * BLOCK_SIZE, (key + 1) * BLOCK_SIZE)).fetchall()
                 block = SignatureBlock(rows)
@@ -367,6 +379,8 @@ class SearchIndex:
                                 os.unlink(tmp)
                             except OSError:
                                 pass
+                block.assets.details = np.fromiter(
+                    ((r[4],r[5],r[6] or 0,r[7] or 0) for r in rows),DETAILS,count=len(rows))
             if block.assets:
                 self.blocks[key] = block
             else:
@@ -376,6 +390,33 @@ class SearchIndex:
                 progress(loaded)
         if progress:
             progress(sum(len(b.assets) for b in self.blocks.values()))
+
+    def warm_gallery(self, db):
+        """Join old packs to one sequential catalog read, never 800k disk seeks."""
+        pending = [b.assets for b in self.blocks.values() if b.assets.details is None]
+        if not pending:
+            return
+        db.execute('BEGIN')
+        if self.versions != dict(db.execute('SELECT block,version FROM search_blocks')):
+            return
+        count = db.execute('SELECT indexed FROM asset_counts WHERE id=1').fetchone()[0]
+        if not 0 < count <= 1_200_000:
+            return
+        rows = db.execute("""SELECT id,mtime,COALESCE(added_at,mtime),width,height
+                             FROM asset_catalog NOT INDEXED WHERE error IS NULL""")
+        records = np.fromiter(((bytes.fromhex(key),(mt,added,w or 0,h or 0))
+                               for key,mt,added,w,h in rows),
+                              dtype=[('id','V32'),('detail',DETAILS)],count=count)
+        db.rollback()
+        order = records['id'].argsort()
+        keys = records['id'][order]
+        for assets in pending:
+            if not isinstance(assets.identities,memoryview):
+                continue
+            ids = np.frombuffer(assets.identities,dtype='V32')
+            slots = keys.searchsorted(ids)
+            if np.all(slots<count) and np.array_equal(keys[slots],ids):
+                assets.details = records['detail'][order[slots]]
 
     def local_order(self, image, ids, metadata=None):
         """Use resident thumbnail palettes to prioritize geometrically plausible crops."""

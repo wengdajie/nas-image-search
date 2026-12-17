@@ -294,6 +294,7 @@ class Library:
         self.search_active = Event()
         self.search_background = False
         self.search_index = None
+        self.gallery_warmed = False
         self.region_features = OrderedDict()
         self.verified_regions = OrderedDict()
         self.region_features_lock = Lock()
@@ -427,7 +428,11 @@ class Library:
             self.search_refresh.wait()
             self.search_refresh.clear()
             try:
-                self._current_search_index(throttle=True)
+                index, _ = self._current_search_index(throttle=True)
+                if index is not None and not self.gallery_warmed:
+                    with closing(self.connect()) as db:
+                        index.warm_gallery(db)
+                    self.gallery_warmed = all(b.assets.details is not None for b in index.blocks.values())
             except Exception:
                 LOG.exception('Failed to refresh the image search cache')
 
@@ -1024,7 +1029,8 @@ class Library:
         compact = getattr(index, 'compact', {})
         with self.lock:
             return dict(self.progress, region_distinct=getattr(index,'distinct',None),
-                        region_cache_bytes=sum(v[3].nbytes for v in compact.values()), search_ready=self.search_index is not None, search_loaded=self.search_loaded_count,
+                        region_cache_bytes=sum(v[3].nbytes for v in compact.values()), filename_ready=self.gallery_warmed,
+                        search_ready=self.search_index is not None, search_loaded=self.search_loaded_count,
                         region_loaded=self.region_loaded, region_complete=self.region_complete,
                         folder=self.folder, folder_label=self.folder_label, interval=self.interval)
 
@@ -1044,7 +1050,7 @@ class Library:
         # Without unary + it scans every basename even for one candidate.
         return query + f' AND {FILENAME_SQL} IN (SELECT +name FROM matched_names)'
 
-    def _filename_candidates(self, db, filename, mode):
+    def _filename_candidates(self, db, filename, mode, matches=None):
         """Probe the resident UTF-8 basenames, then verify exact terms in SQLite."""
         index = self.search_index
         if index is None or not self.search_background:
@@ -1082,6 +1088,8 @@ class Library:
                 start = assets.offsets[slot+1]
                 if stop <= start:  # Never join a suffix and the next file's prefix.
                     candidates.add(names[assets.offsets[slot]:start].decode('utf8'))
+                    if matches is not None and len(matches)<=8192:
+                        matches.append((assets,slot))
                     if len(candidates)>8192:
                         return None
         return candidates
@@ -1148,11 +1156,24 @@ class Library:
         where = ' AND '.join(conditions)
         with closing(self.connect()) as db:
             db.execute('BEGIN')
-            if filename:
+            matches = []
+            candidates = (self._filename_candidates(db,filename,name_mode,matches)
+                          if filename and not prefix else None)
+            if (candidates is not None and len(matches)<=8192
+                    and all(assets.details is not None for assets,_ in matches)):
+                # Reuse the same SQL semantics for folder, dates, formats, size groups,
+                # ASCII case folding, ordering and pagination, with no catalog seeks.
+                db.execute('''CREATE TEMP TABLE matched_files(
+                    path TEXT,id TEXT,format TEXT,mtime INTEGER,added_at INTEGER,width INTEGER,height INTEGER)''')
+                db.executemany('INSERT INTO matched_files VALUES (?,?,?,?,?,?,?)',
+                               (assets.gallery_row(slot) for assets,slot in matches))
+                source = 'matched_files a' + (' CROSS JOIN size_options s' if category is not None else '')
+                where = ' AND '.join([expression,*conditions[2:]])
+                total = db.execute(f'SELECT COUNT(*) FROM {source} WHERE {where}', parameters).fetchone()[0]
+            elif filename:
                 # Reuse the same compact hit list for counting and pagination.
                 # Broad searches can page the ordering index without reading
                 # thousands of catalog rows just to sort and discard them.
-                candidates = None if prefix else self._filename_candidates(db,filename,name_mode)
                 if candidates is not None:
                     db.execute('CREATE TEMP TABLE matched_names(name TEXT PRIMARY KEY) WITHOUT ROWID')
                     db.executemany('INSERT INTO matched_names VALUES (?)', ((n,) for n in candidates))
