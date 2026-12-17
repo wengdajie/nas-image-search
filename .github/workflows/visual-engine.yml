@@ -11,6 +11,17 @@ on:
 permissions:
   contents: read
 jobs:
+  gallery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Exercise optional client in the gallery container
+        run: |
+          docker build -t nas-gallery:pilot .
+          docker run --rm -i --entrypoint python nas-gallery:pilot - < tests/visual_gallery.py
   cpu:
     runs-on: ubuntu-latest
     timeout-minutes: 15

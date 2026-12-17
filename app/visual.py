@@ -46,7 +46,11 @@ class VisualClient:
     def submit(self, image):
         if monotonic() < self.retry_at or not self.slot.acquire(False):
             return None
-        task = self.worker.submit(self._search,image.copy())
+        try:
+            task = self.worker.submit(self._search,image.copy())
+        except RuntimeError:
+            self.slot.release()
+            return None
         task.add_done_callback(lambda _:self.slot.release())
         return task
 
@@ -63,7 +67,7 @@ class VisualClient:
             hits = json.loads(response.read(32768))['items']
             ids = {}
             for row in hits[:30]:
-                if re.fullmatch('[0-9a-f]{64}',row['id']) and math.isfinite(row['similarity']):
+                if re.fullmatch('[0-9a-f]{64}',row['id']) and math.isfinite(row['similarity']) and -1.01 <= row['similarity'] <= 1.01:
                     ids[row['id']] = row['similarity']
             return ids
         except Exception:
@@ -78,8 +82,11 @@ class VisualClient:
         if task is None:
             return
         try:
-            ai = task.result(timeout=.15)
+            ai = task.result(timeout=.45)
         except TimeoutError:
+            return
+        except Exception:
+            LOG.warning('Visual lookup failed, retaining gallery results')
             return
         if not ai:
             return

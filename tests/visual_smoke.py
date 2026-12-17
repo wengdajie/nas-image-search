@@ -4,12 +4,15 @@ import gc
 import os
 from pathlib import Path
 import secrets
+import sqlite3
+from contextlib import closing
 import tempfile
 from types import SimpleNamespace
 
 from PIL import Image, ImageDraw
 from visual_engine.encoder import Encoder
 from visual_engine.index import Catalog, encode_folder
+from visual_engine.manifest import export
 from visual_engine.service import create_app
 
 
@@ -27,12 +30,29 @@ def run(root):
         else:
             draw.ellipse((10,40,90,120),'red')
         image.save(source/(key+'.png'))
-    meta = encode_folder(source,index,encoder)
+    database = root/'gallery.sqlite3'
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute('CREATE TABLE asset_catalog(id TEXT, error TEXT)')
+        db.executemany('INSERT INTO asset_catalog VALUES (?,NULL)',[(k,) for k in keys])
+        db.execute('INSERT INTO asset_catalog VALUES (?,?)',('b'*64,'unreadable'))
+    manifest = root/'selected.txt'
+    with manifest.open('w',encoding='utf8') as output:
+        export(database,output)
+    meta = encode_folder(source,index,encoder,manifest=manifest)
     assert meta['count']==3 and meta['distinct']==2
     current = index/'CURRENT'
     generation = current.read_bytes()
+    manifest.write_text(keys[0]+'\n',encoding='utf8')
+    try:
+        encode_folder(source,index,encoder,manifest=manifest)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('Partial manifest accepted')
+    assert current.read_bytes()==generation
     assert encode_folder(source,index,encoder)==meta and current.read_bytes()==generation
-    catalog = Catalog(index,encoder)
+    encode_folder(source,index,encoder,detail=True)
+    catalog = Catalog(index,encoder,detail=True)
     client = create_app(encoder,catalog,token).test_client()
     assert client.get('/healthz').json['ready']
     assert client.post('/v1/search').status_code==401
@@ -46,6 +66,12 @@ def run(root):
         assert row['id']==(keys[0] if i==0 else min(keys[1:]))
     (source/(keys[0]+'.png')).unlink()
     encode_folder(source,index,encoder)
+    try:
+        Catalog(index,encoder,detail=True)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('Mismatched detail snapshot accepted')
     assert Catalog(index,encoder).meta['count']==2 and catalog.meta['count']==3
     try:
         Catalog(index,SimpleNamespace(key='wrong model'))

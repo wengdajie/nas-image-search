@@ -14,16 +14,19 @@ import faiss
 import numpy as np
 
 from .encoder import DIM, prepare
+from .manifest import ID, selected
 
 faiss.omp_set_num_threads(min(8,max(1,int(os.getenv('VISUAL_THREADS','2')))))
-ID = re.compile('[a-f0-9]{64}')
 
 
-def encode_folder(source, target, encoder, batch=8):
+def encode_folder(source, target, encoder, batch=8, *, detail=False, manifest=None):
     """Source must be a completed snapshot of scoped, content-versioned NAS previews."""
     source, target = Path(source),Path(target)
+    if detail:
+        target = target/'detail-v1'
     target.mkdir(parents=True,exist_ok=True)
-    files = (p for p in source.glob('*.png') if ID.fullmatch(p.stem) and not p.is_symlink())
+    files = selected(source,manifest) if manifest else (
+        p for p in source.glob('*.png') if ID.fullmatch(p.stem) and not p.is_symlink())
     started = monotonic()
     count = new = 0
     with closing(sqlite3.connect(target/'features.sqlite3')) as db:
@@ -36,7 +39,9 @@ def encode_folder(source, target, encoder, batch=8):
                 db.execute('INSERT INTO selected VALUES (?)',(path.stem,))
                 if db.execute('SELECT 1 FROM images WHERE version=? AND id=?',(encoder.key,path.stem)).fetchone():
                     continue
-                image = prepare(path)
+                if path.is_symlink() or not path.is_file():
+                    raise ValueError('Expected a regular PNG preview for '+path.stem)
+                image = prepare(path,detail)
                 digest = hashlib.sha256(image).digest()
                 added.append((encoder.key,path.stem,digest))
                 if not db.execute('SELECT 1 FROM vectors WHERE version=? AND digest=?',(encoder.key,digest)).fetchone():
@@ -98,7 +103,7 @@ def publish(db, target, key, count, signature):
     else:
         nlist = 1024 if size < 400000 else 2048
         index = faiss.IndexIVFPQ(faiss.IndexFlatIP(DIM),DIM,nlist,48,8,faiss.METRIC_INNER_PRODUCT)
-        index.nprobe = 32
+        index.nprobe = nlist//4
         sample = np.linspace(0,size-1,min(size,100000),dtype=int)
         training = vectors[sample].astype('f')
         faiss.normalize_L2(training)
@@ -120,7 +125,7 @@ def publish(db, target, key, count, signature):
 
 
 class Catalog:
-    def __init__(self, target, encoder):
+    def __init__(self, target, encoder, *, detail=False):
         target = Path(target)
         generation = (target/'CURRENT').read_text('ascii').strip()
         if not re.fullmatch('[a-f0-9]{32}',generation):
@@ -131,6 +136,10 @@ class Catalog:
             raise ValueError('Model or preprocessing changed. Rebuild required.')
         with (base/'index.faiss').open('rb') as f:
             self.index = faiss.read_index(faiss.PyCallbackIOReader(f.read))
+        if isinstance(self.index,faiss.IndexIVFPQ):
+            setting = os.getenv('VISUAL_PROBES','auto')
+            probes = self.index.nlist//4 if setting=='auto' else int(setting)
+            self.index.nprobe = min(self.index.nlist,max(1,probes))
         self.vectors = np.load(base/'vectors.npy',mmap_mode='r')
         self.ids = np.memmap(base/'ids.bin',mode='r',dtype='V32')
         self.offsets = np.load(base/'offsets.npy',mmap_mode='r')
@@ -138,7 +147,26 @@ class Catalog:
                 len(self.offsets)!=len(self.vectors)+1 or self.offsets[-1]!=len(self.ids)):
             raise ValueError('Incomplete snapshot')
 
+        self.detail = None
+        if detail:
+            extra = Catalog(target/'detail-v1',encoder)
+            if not self.meta.get('signature') or extra.meta.get('signature') != self.meta['signature']:
+                raise ValueError('Detail and full indexes must share a source snapshot')
+            self.detail = extra
+
     def search(self, features, limit=30):
+        main = self._rank(features,limit)
+        if self.detail is None:
+            return main
+        # Only one model call. Use the same query vectors against both indexes.
+        best = {row['id']:row for row in main}
+        for row in self.detail._rank(features,limit):
+            row['similarity'] -= .025
+            if row['id'] not in best or row['similarity'] > best[row['id']]['similarity']:
+                best[row['id']] = row
+        return sorted(best.values(),key=lambda r:-r['similarity'])[:limit]
+
+    def _rank(self, features, limit):
         # Multiple query views vote for the best matching artwork.
         _,hits = self.index.search(features,min(self.index.ntotal,max(200,limit)))
         positions = np.unique(hits[hits>=0])

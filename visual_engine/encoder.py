@@ -61,8 +61,13 @@ def _pad(rgb):
     return np.asarray(ImageOps.pad(rgb,(224,224),Image.Resampling.BICUBIC,color='white'))
 
 
-def prepare(source):
-    return _pad(_rgb(source))
+def prepare(source, detail=False):
+    rgb = _rgb(source)
+    if detail:
+        # Central 70% retains the print when a query crops away the case edges.
+        x, y = round(rgb.width*.15), round(rgb.height*.15)
+        rgb = rgb.crop((x,y,rgb.width-x,rgb.height-y))
+    return _pad(rgb)
 
 
 def query_views(source):
