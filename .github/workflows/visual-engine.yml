@@ -1,0 +1,35 @@
+name: Visual search pilot
+on:
+  push:
+    paths:
+      - 'visual_engine/**'
+      - 'app/visual.py'
+      - 'compose.visual*.yaml'
+      - 'tests/visual*.py'
+      - '.github/workflows/visual-engine.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  cpu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Validate CPU, GPU and gallery overlays
+        run: |
+          export VISUAL_TOKEN=$(openssl rand -hex 32)
+          export VISUAL_ENDPOINT=http://search:8671
+          docker compose -f compose.visual.yaml --profile jobs config -q
+          docker compose -f compose.visual.yaml -f compose.visual.cuda.yaml --profile jobs config -q
+          docker compose -f compose.nas.yaml -f compose.visual-client.yaml config -q
+      - name: Build isolated image
+        run: docker build -t nas-visual:smoke visual_engine
+      - name: Verify pinned model and run CPU retrieval
+        run: |
+          mkdir -p "$RUNNER_TEMP/models"
+          sudo chown 10001:10001 "$RUNNER_TEMP/models"
+          docker run --rm -v "$RUNNER_TEMP/models:/models" nas-visual:smoke fetch
+          docker run --rm -i --memory=1536m --cpus=2 -v "$RUNNER_TEMP/models:/models:ro" --entrypoint python nas-visual:smoke - < tests/visual_smoke.py

@@ -5,3 +5,6 @@ __pycache__/
 *.py[cod]
 /data/
 /shared/
+/visual-data/
+*.onnx
+*.faiss

@@ -1,0 +1,10 @@
+FROM nvidia/cuda:12.6.3-cudnn-runtime-ubuntu24.04
+RUN apt-get update && apt-get install -y --no-install-recommends python3-venv libgomp1 ca-certificates && rm -rf /var/lib/apt/lists/* && python3 -m venv /venv
+ENV PATH=/venv/bin:$PATH OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=2 VISUAL_HOST=0.0.0.0 VISUAL_DEVICE=cuda PYTHONDONTWRITEBYTECODE=1
+WORKDIR /srv
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt "onnxruntime-gpu==1.22.0"
+COPY *.py visual_engine/
+USER 10001:10001
+ENTRYPOINT ["python","-m","visual_engine"]
+CMD ["serve"]

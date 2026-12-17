@@ -1179,6 +1179,16 @@ class Library:
                 self.region_cached_revision = self.cached_revision
             return self.search_index, self.region_index
 
+    def visual_assets(self, ids):
+        index = self.search_index
+        if index is None:
+            return {}
+        found = [asset for _,_,_,asset in index.locate(ids)]
+        with self.delta_lock:
+            if index is not self.search_index or self.cached_revision < self.last_invalidation:
+                return {}
+            return {asset[1]: _asset(*asset) for asset in found if asset[0] not in self.recent_search}
+
     def search(self, query, limit=60, *, analysis=None, include=None, interactive=False, crop=False,
                on_candidates=None, similar=False):
         recent = None

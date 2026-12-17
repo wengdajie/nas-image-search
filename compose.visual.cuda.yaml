@@ -1,0 +1,13 @@
+services:
+  search:
+    build:
+      context: ./visual_engine
+      dockerfile: Dockerfile.cuda
+    image: nas-visual:cuda
+    gpus: all
+  builder:
+    build:
+      context: ./visual_engine
+      dockerfile: Dockerfile.cuda
+    image: nas-visual:cuda
+    gpus: all

@@ -1,0 +1,6 @@
+# Optional overlay for the gallery. Do not enable on a partial index.
+services:
+  gallery:
+    environment:
+      VISUAL_ENDPOINT: ${VISUAL_ENDPOINT:?Set the private workstation URL}
+      VISUAL_TOKEN: ${VISUAL_TOKEN:?Set the same token as the visual service}

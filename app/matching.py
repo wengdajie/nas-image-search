@@ -377,6 +377,19 @@ class SearchIndex:
         if progress:
             progress(sum(len(b.assets) for b in self.blocks.values()))
 
+    def locate(self, ids):
+        """Resolve external hints only against this gallery's resident IDs."""
+        keys = np.array([int(identity[:16],16) for identity in ids],dtype='>u8')
+        for block in self.blocks.values():
+            if not isinstance(block.assets.identities, memoryview):
+                continue
+            pos = np.searchsorted(block.id_keys, keys)
+            mask = np.flatnonzero(block.id_keys[pos.clip(max=len(block.id_keys)-1)] == keys)
+            for j,i in zip(mask,block.id_order[pos[mask]]):
+                asset = block.assets[int(i)]
+                if asset[1] == ids[j]:
+                    yield j,block,i,asset
+
     def local_order(self, image, ids, metadata=None):
         """Use resident thumbnail palettes to prioritize geometrically plausible crops."""
         if len(ids) < 12:
@@ -385,30 +398,17 @@ class SearchIndex:
         query = q['colors'].reshape(16,3).astype(np.float32)
         mean = query.mean(axis=0)
         spread = query.std(axis=0)
-        keys = np.array([int(identity[:16],16) for identity in ids],dtype='>u8')
         costs = np.full(len(ids), np.inf)
-        for block in self.blocks.values():
-            if not isinstance(block.assets.identities, memoryview):
-                continue
-            # Binary search on 8-byte prefixes, then verify all 32 bytes.
-            pos = np.searchsorted(block.id_keys, keys)
-            mask = np.flatnonzero(block.id_keys[pos.clip(max=len(block.id_keys)-1)] == keys)
-            if not len(mask):
-                continue
-            rows = block.id_order[pos[mask]]
-            for j,i in zip(mask,rows):
-                asset = block.assets[int(i)]
-                if asset[1] != ids[j]:
-                    continue
-                if metadata is not None:
-                    metadata[ids[j]] = asset
-                rgb = _PALETTE[block.palette[i]].reshape(VIEW_COUNT,4,3)
-                delta = np.abs(block.means[:,:,i].T - mean)
-                chroma = block.means[:,:,i].T - mean
-                tone = np.abs(chroma - chroma.mean(axis=1,keepdims=True)).mean(axis=1)
-                texture = np.abs(rgb.std(axis=1) - spread).mean(axis=1)
-                shape = np.bitwise_count(block.phashes[:,i] ^ q['bits'][0])
-                costs[j] = (delta.mean(axis=1) + tone + .45*texture + .7*shape).min()
+        for j,block,i,asset in self.locate(ids):
+            if metadata is not None:
+                metadata[ids[j]] = asset
+            rgb = _PALETTE[block.palette[i]].reshape(VIEW_COUNT,4,3)
+            delta = np.abs(block.means[:,:,i].T - mean)
+            chroma = block.means[:,:,i].T - mean
+            tone = np.abs(chroma - chroma.mean(axis=1,keepdims=True)).mean(axis=1)
+            texture = np.abs(rgb.std(axis=1) - spread).mean(axis=1)
+            shape = np.bitwise_count(block.phashes[:,i] ^ q['bits'][0])
+            costs[j] = (delta.mean(axis=1) + tone + .45*texture + .7*shape).min()
         # Keep strong geometry-only candidates for recolored or occluded designs.
         by_color = [ids[i] for i in np.argsort(costs,kind='stable') if np.isfinite(costs[i])]
         return list(dict.fromkeys(by_color[:3]+ids[:2]+by_color[:7]+ids[:8]+by_color[:12]+ids))

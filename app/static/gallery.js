@@ -229,7 +229,7 @@ function makeCard(item, folder, first, downloadOnly) {
   if (item.score !== undefined) {
     if (first) card.classList.add("top-match");
     const score = element("span", "score", item.evidence === "region" ? "局部吻合" :
-      item.evidence === "whole" ? "整体吻合" : item.score.toFixed(1) + "%");
+      item.evidence === "whole" ? "整体吻合" : item.evidence === "visual" ? "AI 相似" : item.score.toFixed(1) + "%");
     if (!item.evidence) score.setAttribute("aria-label", "相似度 " + score.textContent);
     figure.append(score);
   }
@@ -267,7 +267,7 @@ function render(payload, search) {
   const filtered = !search && Object.values(state.galleryFilters).some(Boolean);
   label("results-title", payload.mode === "original" ? "原稿候选" : search ? "相似素材" : filtered ? "筛选结果" : "全部素材");
   label("results-summary", search
-    ? payload.items.length + " 个结果 · " + (payload.mode === "original" ? "仅显示可信匹配" : "按相似度排序") +
+    ? payload.items.length + " 个结果 · " + (payload.mode === "original" ? "仅显示可信匹配" : payload.visual ? "AI 与本地联合排序" : "按相似度排序") +
       " · 匹配 " + payload.elapsed_ms + " ms" + (payload.region_indexing ? " · 局部索引补建中" : "")
     : payload.total == null ? "本页 " + payload.items.length + " 张 · 还有更多素材"
     : payload.total + (filtered ? " 个匹配素材" : " 个已索引素材") + (payload.prefix ? " · 按编号前缀匹配" : ""));

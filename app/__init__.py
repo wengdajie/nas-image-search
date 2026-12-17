@@ -16,6 +16,7 @@ from time import perf_counter, sleep
 
 from flask import Flask, jsonify, request, send_file, session
 
+from .visual import VisualClient
 from .accounts import bind_accounts
 from .ai_workflows import bind_ai_workflows
 from .markets import bind_markets
@@ -38,6 +39,8 @@ def create_app(config=None):
     app.config.from_mapping(
         LIBRARY_ROOT=os.environ.get('LIBRARY_ROOT', './shared'),
         GALLERY_VERSION=os.environ.get('GALLERY_VERSION', 'dev'),
+        VISUAL_ENDPOINT=os.environ.get('VISUAL_ENDPOINT',''),
+        VISUAL_TOKEN=os.environ.get('VISUAL_TOKEN',''),
         DATA_DIR=os.environ.get('DATA_DIR', './data'),
         THUMBNAIL_DIR=os.environ.get('THUMBNAIL_DIR') or None,
         LIBRARY_SUBDIR=os.environ.get('LIBRARY_SUBDIR', '.'),
@@ -59,6 +62,12 @@ def create_app(config=None):
                       app.config['LIBRARY_SUBDIR'], app.config['SCAN_INTERVAL_SECONDS'],
                       app.config['LIBRARY_SOURCE_ID'], app.config['THUMBNAIL_DIR'])
     app.extensions['library'] = library
+    visual = None
+    if app.config['VISUAL_ENDPOINT']:
+        try:
+            visual = VisualClient(app.config['VISUAL_ENDPOINT'],app.config['VISUAL_TOKEN'])
+        except ValueError:
+            app.logger.warning('Invalid visual service configuration. Local search only.')
     search_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="reference-search")
     search_slots = BoundedSemaphore(1)
     thumb_slots = BoundedSemaphore(2)
@@ -305,9 +314,12 @@ def create_app(config=None):
                 if progressive and library.search_background:
                     while library.search_index is None and perf_counter()-started < 90:
                         sleep(.25)
+                ai = visual.submit(analysis) if visual and mode=='similar' and include is None else None
                 result = library.search(image, limit, include=include,
                                          analysis=analysis, similar=mode == 'similar', crop=bool(focus),
                                          interactive=True, on_candidates=report if progressive else None)
+                if ai is not None:
+                    VisualClient.merge(ai, result, library)
                 result['elapsed_ms'] = max(1, round((perf_counter() - started)*1000))
                 if need_preview:
                     result['preview'] = 'data:image/png;base64,'+b64encode(png_bytes(preview)).decode('ascii')
