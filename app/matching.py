@@ -312,6 +312,8 @@ BLOCK_SIZE = 2048
 class SearchIndex:
     def __init__(self, db, previous=None, *, cache_dir=None, namespace='', progress=None):
         self.versions = dict(db.execute('SELECT block,version FROM search_blocks'))
+        self.namespace = namespace
+        self.cache_dir = cache_dir
         self.blocks = dict(previous.blocks) if previous is not None else {}
         if cache_dir:
             try:
@@ -347,6 +349,8 @@ class SearchIndex:
                                 block = SignatureBlock((), metadata=meta, data=data)
                 except (OSError, ValueError, TypeError):
                     pass
+            if block is not None:
+                self._load_details(key, block.assets)
             if block is None:
                 rows = db.execute("""SELECT path,id,format,search_features,mtime,COALESCE(added_at,mtime),width,height
                                   FROM assets WHERE rowid>=? AND rowid<?
@@ -381,6 +385,8 @@ class SearchIndex:
                                 pass
                 block.assets.details = np.fromiter(
                     ((r[4],r[5],r[6] or 0,r[7] or 0) for r in rows),DETAILS,count=len(rows))
+                if block.assets:
+                    self._save_details(key, block.assets)
             if block.assets:
                 self.blocks[key] = block
             else:
@@ -391,13 +397,65 @@ class SearchIndex:
         if progress:
             progress(sum(len(b.assets) for b in self.blocks.values()))
 
+    def _detail_digest(self, key, assets, payload):
+        token = f'gallery-v1/{self.namespace}/{key}/{self.versions.get(key,0)}'.encode()
+        checksum = hashlib.sha256(token)
+        checksum.update(assets.identities)
+        checksum.update(payload)
+        return checksum.digest()
+
+    def _load_details(self, key, assets):
+        if not self.cache_dir or not isinstance(assets.identities,memoryview):
+            return
+        length = len(assets)*DETAILS.itemsize
+        try:
+            with (self.cache_dir/f'{key}.dates').open('rb') as stream:
+                digest = stream.read(32)
+                payload = stream.read(length+1)
+            if len(payload)==length and digest==self._detail_digest(key,assets,payload):
+                assets.details = np.frombuffer(payload,dtype=DETAILS)
+        except OSError:
+            pass
+
+    def _save_details(self, key, assets):
+        if not self.cache_dir or not isinstance(assets.identities,memoryview):
+            return
+        tmp = None
+        try:
+            payload = assets.details.tobytes()
+            with NamedTemporaryFile(dir=self.cache_dir, delete=False) as stream:
+                tmp = stream.name
+                stream.write(self._detail_digest(key,assets,payload))
+                stream.write(payload)
+            os.replace(tmp,self.cache_dir/f'{key}.dates')
+        except OSError:
+            if tmp:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+
     def warm_gallery(self, db):
         """Join old packs to one sequential catalog read, never 800k disk seeks."""
-        pending = [b.assets for b in self.blocks.values() if b.assets.details is None]
+        pending = [(k,b.assets) for k,b in self.blocks.items() if b.assets.details is None]
         if not pending:
             return
         db.execute('BEGIN')
         if self.versions != dict(db.execute('SELECT block,version FROM search_blocks')):
+            return
+        # Repair isolated evictions from a bounded range, without reading the
+        # full catalog or loading the large signature BLOBs into Python.
+        if len(pending)<=8:
+            for key,assets in pending:
+                rows = db.execute("""SELECT id,mtime,COALESCE(added_at,mtime),width,height
+                    FROM assets WHERE rowid>=? AND rowid<? AND error IS NULL
+                    AND search_features IS NOT NULL ORDER BY rowid""",
+                    (key*BLOCK_SIZE,(key+1)*BLOCK_SIZE)).fetchall()
+                if len(rows)==len(assets) and all(r[0]==assets[i][1] for i,r in enumerate(rows)):
+                    assets.details = np.fromiter(((mt,added,w or 0,h or 0) for _,mt,added,w,h in rows),
+                                                 dtype=DETAILS,count=len(rows))
+                    self._save_details(key,assets)
+            db.rollback()
             return
         count = db.execute('SELECT indexed FROM asset_counts WHERE id=1').fetchone()[0]
         if not 0 < count <= 1_200_000:
@@ -410,13 +468,14 @@ class SearchIndex:
         db.rollback()
         order = records['id'].argsort()
         keys = records['id'][order]
-        for assets in pending:
+        for key,assets in pending:
             if not isinstance(assets.identities,memoryview):
                 continue
             ids = np.frombuffer(assets.identities,dtype='V32')
             slots = keys.searchsorted(ids)
             if np.all(slots<count) and np.array_equal(keys[slots],ids):
                 assets.details = records['detail'][order[slots]]
+                self._save_details(key,assets)
 
     def local_order(self, image, ids, metadata=None):
         """Use resident thumbnail palettes to prioritize geometrically plausible crops."""

@@ -328,6 +328,12 @@ class Library:
                            ON CONFLICT(block) DO UPDATE SET version=version+1;
                            END""")
             db.execute('CREATE TABLE IF NOT EXISTS search_blocks(block INTEGER PRIMARY KEY,version INTEGER NOT NULL)')
+            db.execute(f"""CREATE TRIGGER IF NOT EXISTS search_blocks_details
+                        AFTER UPDATE OF added_at,mtime,width,height ON assets
+                        WHEN OLD.added_at IS NOT NEW.added_at OR OLD.mtime IS NOT NEW.mtime
+                          OR OLD.width IS NOT NEW.width OR OLD.height IS NOT NEW.height BEGIN
+                        INSERT INTO search_blocks VALUES (NEW.rowid / {BLOCK_SIZE},1)
+                        ON CONFLICT(block) DO UPDATE SET version=version+1; END""")
             for event, row in [('INSERT', 'NEW'), ('DELETE', 'OLD'), ('UPDATE OF search_features,error,path,format,id', 'NEW')]:
                 name = event.split()[0].lower()
                 db.execute(f"""CREATE TRIGGER IF NOT EXISTS search_blocks_{name} AFTER {event} ON assets BEGIN
@@ -681,6 +687,7 @@ class Library:
             self._wait_for_search()
             with db:
                 db.executemany('UPDATE assets SET added_at=? WHERE path=? AND id=?',(r[1:] for r in rows))
+            self.search_revision += 1
             last = rows[-1][0]
         with db:
             db.execute("INSERT OR REPLACE INTO settings VALUES ('nas_arrivals_v1','done')")
@@ -797,7 +804,6 @@ class Library:
                         self._save_thumbnail(identity, image)
                 if changes or details:
                     self._commit_scan_batch(writer, changes, details, previews, regions)
-                if changes:
                     with self.delta_lock:
                         self.search_revision += 1
                         for row in changes:
