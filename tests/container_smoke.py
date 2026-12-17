@@ -243,18 +243,34 @@ with TemporaryDirectory() as temp:
             restored = SearchIndex(db, cache_dir=packs[0].parent, namespace=lib.search_namespace)
             assert not any('SELECT path,id,format,search_features' in q for q in statements)
             assert restored.search(image, 1)[0][0][0] == 'sample.tif'
+            dates = list(packs[0].parent.glob('*.dates'))
+            assert dates and all(b.assets.details is not None for b in restored.blocks.values())
+            statements.clear()
+            restored.warm_gallery(db)
+            assert not statements, 'warm restart should do no metadata reads'
+            dates[0].write_bytes(b'corrupt')
+            restored = SearchIndex(db, cache_dir=packs[0].parent, namespace=lib.search_namespace)
             filters = [dict(),dict(format='png'),dict(order='oldest',page_size=1),
                        dict(added_from=0,order='name'),dict(folder='missing')]
             expected = [find_name('.',**f) for f in filters]
             with patch.object(lib,'search_background',True), patch.object(lib,'search_index',restored):
                 assert all(b.assets.details is None for b in restored.blocks.values())
                 assert find_name('.')==expected[0]
+                statements.clear()
                 restored.warm_gallery(db)
+                assert not any('asset_catalog NOT INDEXED' in s for s in statements)
+                assert dates[0].stat().st_size>32
                 assert all(b.assets.details is not None for b in restored.blocks.values())
                 with patch.object(lib,'_candidate_query',side_effect=AssertionError('unexpected fallback')):
                     assert [find_name('.',**f) for f in filters]==expected
                     assert find_name('MPle tif')['total']==1
                     assert find_name('missing')['total']==0
+            again = SearchIndex(db, cache_dir=packs[0].parent, namespace=lib.search_namespace)
+            assert all(b.assets.details is not None for b in again.blocks.values())
+            with db:
+                db.execute("UPDATE assets SET width=width+1 WHERE path='sample.tif'")
+                assert again.versions != dict(db.execute('SELECT block,version FROM search_blocks'))
+                db.rollback()
             packs[0].write_bytes(b'incomplete')
             SearchIndex(db, cache_dir=packs[0].parent, namespace=lib.search_namespace)
             assert any('SELECT path,id,format,search_features' in q for q in statements)
