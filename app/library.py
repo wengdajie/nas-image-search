@@ -1038,6 +1038,12 @@ class Library:
         return (re.fullmatch(r'[A-Za-z0-9_-]+',term) and re.search('[A-Za-z]',term)
                 and re.search('[0-9]',term))
 
+    @staticmethod
+    def _candidate_query(query):
+        # Remove the TEXT affinity so SQLite can seek the expression index.
+        # Without unary + it scans every basename even for one candidate.
+        return query + f' AND {FILENAME_SQL} IN (SELECT +name FROM matched_names)'
+
     def _filename_candidates(self, db, filename, mode):
         """Probe the resident UTF-8 basenames, then verify exact terms in SQLite."""
         index = self.search_index
@@ -1076,7 +1082,7 @@ class Library:
                 start = assets.offsets[slot+1]
                 if stop <= start:  # Never join a suffix and the next file's prefix.
                     candidates.add(names[assets.offsets[slot]:start].decode('utf8'))
-                    if len(candidates)>2048:
+                    if len(candidates)>8192:
                         return None
         return candidates
 
@@ -1146,17 +1152,18 @@ class Library:
                 # Reuse the same compact hit list for counting and pagination.
                 # Broad searches can page the ordering index without reading
                 # thousands of catalog rows just to sort and discard them.
-                if not prefix:
-                    candidates = self._filename_candidates(db,filename,name_mode)
-                    if candidates is not None:
-                        db.execute('CREATE TEMP TABLE matched_names(name TEXT PRIMARY KEY) WITHOUT ROWID')
-                        db.executemany('INSERT INTO matched_names VALUES (?)', ((n,) for n in candidates))
-                        filename_query += f' AND {FILENAME_SQL} IN (SELECT name FROM matched_names)'
-                        conditions[1] = f'a.rowid IN ({filename_query})'
-                        where = ' AND '.join(conditions)
+                candidates = None if prefix else self._filename_candidates(db,filename,name_mode)
+                if candidates is not None:
+                    db.execute('CREATE TEMP TABLE matched_names(name TEXT PRIMARY KEY) WITHOUT ROWID')
+                    db.executemany('INSERT INTO matched_names VALUES (?)', ((n,) for n in candidates))
+                    filename_query = self._candidate_query(filename_query)
+                    conditions[1] = f'a.rowid IN ({filename_query})'
+                    where = ' AND '.join(conditions)
+                    if category is not None:
+                        source = 'asset_catalog a NOT INDEXED CROSS JOIN size_options s'
                 db.execute('CREATE TEMP TABLE filename_hits(id INTEGER PRIMARY KEY)')
                 hits = f'SELECT a.rowid FROM {source} WHERE {where}'
-                if prefix:
+                if prefix or candidates is not None:
                     if len(conditions) == 2:
                         hits = filename_query
                     elif category is None:
