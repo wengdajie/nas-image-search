@@ -31,12 +31,13 @@ def create_app(encoder, catalog, token):
         try:
             start = monotonic()
             try:
-                views = query_views(BytesIO(request.get_data(cache=False)))
+                tiles = [] if catalog.prints else None
+                views = query_views(BytesIO(request.get_data(cache=False)),tiles=tiles)
                 limit = min(200,max(1,int(request.args.get('limit',30))))
             except (OSError,ValueError,Image.DecompressionBombError):
                 return jsonify(error='Invalid image or limit'),400
             features = encoder.encode(views)
-            hits = catalog.search(features,limit)
+            hits = catalog.search(features,limit,tiles=tiles)
             return jsonify(items=hits, elapsed_ms=round((monotonic()-start)*1000),
                            indexed=catalog.meta['count'], engine=encoder.provider)
         finally:

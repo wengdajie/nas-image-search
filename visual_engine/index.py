@@ -19,10 +19,11 @@ from .manifest import ID, selected
 faiss.omp_set_num_threads(min(8,max(1,int(os.getenv('VISUAL_THREADS','2')))))
 
 
-def encode_folder(source, target, encoder, batch=8, *, detail=False, manifest=None):
+def encode_folder(source, target, encoder, batch=8, *, detail=False, manifest=None, product=False):
     """Source must be a completed snapshot of scoped, content-versioned NAS previews."""
     source, target = Path(source),Path(target)
     if detail:
+        product = False
         target = target/'detail-v1'
     target.mkdir(parents=True,exist_ok=True)
     files = selected(source,manifest) if manifest else (
@@ -67,18 +68,21 @@ def encode_folder(source, target, encoder, batch=8, *, detail=False, manifest=No
             if re.fullmatch('[a-f0-9]{32}',generation):
                 base = target/generation
                 meta = json.loads((base/'meta.json').read_text('utf8'))
+                files = ['index.faiss','vectors.npy','ids.bin','offsets.npy']
+                if product:
+                    files.extend(['tiles.npy','texture.faiss'])
                 if (meta.get('signature') == signature and meta.get('count') == count
-                        and all((base/file).is_file() for file in
-                                ('index.faiss','vectors.npy','ids.bin','offsets.npy'))):
+                        and (not product or meta.get('product') == 1)
+                        and all((base/file).is_file() for file in files)):
                     return meta
         except (FileNotFoundError, ValueError):
             pass
         db.execute('CREATE TEMP TABLE current AS SELECT i.id,i.digest FROM images i JOIN selected USING(id) WHERE i.version=?',(encoder.key,))
         db.execute('CREATE INDEX current_digest ON current(digest,id)')
-        return publish(db, target, encoder.key, count, signature)
+        return publish(db, target, encoder.key, count, signature, source if product else None)
 
 
-def publish(db, target, key, count, signature):
+def publish(db, target, key, count, signature, source=None):
     generation = uuid4().hex
     out = target/generation
     out.mkdir()
@@ -117,6 +121,11 @@ def publish(db, target, key, count, signature):
     with (out/'index.faiss').open('wb') as f:
         faiss.write_index(index,faiss.PyCallbackIOWriter(f.write))
     meta = dict(version=key,signature=signature,count=count,distinct=size,index=type(index).__name__)
+    if source is not None:
+        from .prints import build
+        ids = np.memmap(out/'ids.bin',mode='r',dtype='V32')
+        build(db,source,out,ids[offsets[:-1]])
+        meta['product'] = 1
     (out/'meta.json').write_text(json.dumps(meta),encoding='utf8')
     tmp = target/(generation+'.tmp')
     tmp.write_text(generation,encoding='ascii')
@@ -125,7 +134,7 @@ def publish(db, target, key, count, signature):
 
 
 class Catalog:
-    def __init__(self, target, encoder, *, detail=False):
+    def __init__(self, target, encoder, *, detail=False, product=False):
         target = Path(target)
         generation = (target/'CURRENT').read_text('ascii').strip()
         if not re.fullmatch('[a-f0-9]{32}',generation):
@@ -147,6 +156,12 @@ class Catalog:
                 len(self.offsets)!=len(self.vectors)+1 or self.offsets[-1]!=len(self.ids)):
             raise ValueError('Incomplete snapshot')
 
+        self.prints = None
+        if product:
+            from .prints import Prints
+            if self.meta.get('product') != 1:
+                raise ValueError('Rebuild with --product before enabling product lookup')
+            self.prints = Prints(base,len(self.vectors))
         self.detail = None
         if detail:
             extra = Catalog(target/'detail-v1',encoder)
@@ -154,9 +169,11 @@ class Catalog:
                 raise ValueError('Detail and full indexes must share a source snapshot')
             self.detail = extra
 
-    def search(self, features, limit=30):
-        main = self._rank(features,limit)
-        if self.detail is None:
+    def search(self, features, limit=30, *, tiles=()):
+        main = self._rank(features,limit,tiles)
+        # The detail bank is unrectified. Its raw cosine cannot be mixed with
+        # texture-adjusted scores from a detected phone face.
+        if self.detail is None or (tiles and self.prints):
             return main
         # Only one model call. Use the same query vectors against both indexes.
         best = {row['id']:row for row in main}
@@ -166,13 +183,19 @@ class Catalog:
                 best[row['id']] = row
         return sorted(best.values(),key=lambda r:-r['similarity'])[:limit]
 
-    def _rank(self, features, limit):
+    def _rank(self, features, limit, tiles=()):
         # Multiple query views vote for the best matching artwork.
         _,hits = self.index.search(features,min(self.index.ntotal,max(200,limit)))
         positions = np.unique(hits[hits>=0])
+        if tiles and self.prints:
+            positions = np.union1d(positions,self.prints.candidates(tiles))
         exact = self.vectors[positions].astype('f')
         faiss.normalize_L2(exact)
         scores = (exact @ features.T).max(axis=1)
+        if tiles and self.prints:
+            texture = self.prints.scores(tiles,positions)
+            # Keep full-image near duplicates and let the aligned print break visual ties.
+            scores = np.where(scores>=.97,scores,(scores+.45*texture)/1.45)
         result = []
         for j in np.argsort(-scores)[:limit]:
             i = positions[j]

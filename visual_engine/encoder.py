@@ -70,12 +70,25 @@ def prepare(source, detail=False):
     return _pad(rgb)
 
 
-def query_views(source):
+def query_views(source, *, tiles=None):
     """Always keep the full frame. Add a cutout only for consistent borders."""
     rgb = _rgb(source)
     full = _pad(rgb)
     views = [full, np.ascontiguousarray(full[:, ::-1])]
     rgb.thumbnail((512, 512))
+    if tiles is not None and min(rgb.size)>=48:
+        from .product import faces
+        from .prints import face_tiles
+        detected = list(faces(rgb))
+        for face in detected:
+            candidates = face_tiles(face)
+            tiles.append(next(candidates))
+            if len(detected)==1:
+                tiles.extend(candidates)
+            w,h = face.size
+            views.append(_pad(face.crop((.06*w,.32*h,.94*w,.95*h))))
+        if tiles:
+            return views
     if min(rgb.size) < 24:
         return views
     pixels = np.asarray(rgb, dtype=np.int16)

@@ -14,6 +14,11 @@ from visual_engine.encoder import Encoder
 from visual_engine.index import Catalog, encode_folder
 from visual_engine.manifest import export
 from visual_engine.service import create_app
+from visual_engine.product import locate
+from visual_engine.encoder import query_views
+from visual_engine.prints import align, describe, tile
+from io import BytesIO
+import numpy as np
 
 
 def run(root):
@@ -52,12 +57,41 @@ def run(root):
     assert current.read_bytes()==generation
     assert encode_folder(source,index,encoder)==meta and current.read_bytes()==generation
     encode_folder(source,index,encoder,detail=True)
-    catalog = Catalog(index,encoder,detail=True)
+    try:
+        Catalog(index,encoder,product=True)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('Missing texture bank accepted')
+    meta = encode_folder(source,index,encoder,product=True)
+    assert meta['product']==1
+    generation = current.read_bytes()
+    assert encode_folder(source,index,encoder,product=True)==meta
+    assert current.read_bytes()==generation
+    catalog = Catalog(index,encoder,detail=True,product=True)
+    photo = Image.new('RGB',(128,128),'#82665a')
+    drawing = ImageDraw.Draw(photo)
+    drawing.rounded_rectangle((42,12,90,114),radius=6,fill='navy',outline='white',width=2)
+    drawing.ellipse((48,19,65,36),fill='#cecece')
+    tilted = photo.rotate(18,fillcolor='#82665a')
+    assert abs(locate(tilted)[0][1]+18)<=3
+    assert not locate(Image.new('RGB',(120,120),'white'))
+    buf = BytesIO()
+    tilted.save(buf,format='PNG')
+    tiles = []
+    views = query_views(buf,tiles=tiles)
+    assert len(tiles)==1 and len(views)==3
+    reference = tile(photo)
+    assert align(reference,np.stack([reference]))[0]>.99
+    assert np.isfinite(describe(np.zeros((2,24,12,3),'uint8'))).all()
+    assert catalog.search(encoder.encode(views),tiles=tiles)
     client = create_app(encoder,catalog,token).test_client()
     assert client.get('/healthz').json['ready']
     assert client.post('/v1/search').status_code==401
     headers = {'Authorization':'Bearer '+token}
     assert client.post('/v1/search',data=b'invalid',headers=headers).status_code==400
+    response = client.post('/v1/search',data=buf.getvalue(),headers=headers)
+    assert response.status_code==200 and len(response.json['items'])==2
     for i, key in enumerate(keys):
         response = client.post('/v1/search?limit=1',headers=headers,data=(source/(key+'.png')).read_bytes())
         assert response.status_code==200 and len(response.json['items'])==1

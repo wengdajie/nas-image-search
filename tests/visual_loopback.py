@@ -1,6 +1,8 @@
 """Run from the checkout with a real pilot snapshot. Never contacts the NAS."""
 from argparse import ArgumentParser
 import importlib.util
+import json
+from visual_engine.manifest import ID
 from pathlib import Path
 import secrets
 from threading import Thread
@@ -14,12 +16,12 @@ from visual_engine.index import Catalog
 from visual_engine.service import create_app
 
 
-def test(directory, device, detail):
+def test(directory, device, detail, product, models, photos):
     spec = importlib.util.spec_from_file_location('visual',Path.cwd()/'app'/'visual.py')
     visual = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(visual)
-    encoder = Encoder(directory, device=device)
-    catalog = Catalog(directory/'index',encoder,detail=detail)
+    encoder = Encoder(models or directory, device=device)
+    catalog = Catalog(directory/'index',encoder,detail=detail,product=product)
     token = secrets.token_hex(32)
     server = create_server(create_app(encoder,catalog,token),host='127.0.0.1',port=0,threads=2)
     thread = Thread(target=server.run,daemon=True)
@@ -41,6 +43,29 @@ def test(directory, device, detail):
                 hits += int(next(iter(result))==key)
         print('Local HTTP exact top1',hits,'of',count,'ms p50/p95/max',np.round(np.percentile(timings,[50,95,100]),1))
         assert hits >= .95*count
+        if photos:
+            times = []
+            labels = json.loads(photos.read_text('utf8'))
+            expected = {v[0] if isinstance(v,list) else v:None for v in labels.values()}
+            for i,identity in enumerate(catalog.ids):
+                key = identity.tobytes().hex()
+                assert key not in labels
+                if key in expected:
+                    start = catalog.offsets[np.searchsorted(catalog.offsets,i,side='right')-1]
+                    expected[key] = catalog.ids[start].tobytes().hex()
+            assert None not in expected.values()
+            found = 0
+            for key,entry in labels.items():
+                assert ID.fullmatch(key)
+                with Image.open(photos.parent/'queries'/(key+'.png')) as image:
+                    image.load()
+                    start = perf_counter()
+                    result = client.submit(image).result(timeout=3)
+                    times.append(1000*(perf_counter()-start))
+                assert result
+                found += expected[entry[0] if isinstance(entry,list) else entry] in list(result)[:5]
+            print('Local HTTP photo top5',found,'of',len(times),'ms p50/p95/max',
+                  np.round(np.percentile(times,[50,95,100]),1))
     finally:
         server.close()
         thread.join(timeout=2)
@@ -59,5 +84,8 @@ if __name__ == '__main__':
     parser.add_argument('directory', type=Path)
     parser.add_argument('--device',default='cpu')
     parser.add_argument('--detail',action='store_true')
+    parser.add_argument('--product',action='store_true')
+    parser.add_argument('--model-dir',type=Path)
+    parser.add_argument('--pairs',type=Path)
     args = parser.parse_args()
-    test(args.directory,args.device,args.detail)
+    test(args.directory,args.device,args.detail,args.product,args.model_dir,args.pairs)

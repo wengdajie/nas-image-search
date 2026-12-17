@@ -5,6 +5,7 @@ services:
     image: nas-visual:cpu
     environment:
       VISUAL_DETAIL: "${VISUAL_DETAIL:-0}"
+      VISUAL_PRODUCT: "${VISUAL_PRODUCT:-0}"
       VISUAL_PROBES: "${VISUAL_PROBES:-auto}"
       VISUAL_TOKEN: ${VISUAL_TOKEN:?Generate a private token}
       VISUAL_PRECISION: ${VISUAL_PRECISION:-fp32}
@@ -27,6 +28,7 @@ services:
     image: nas-visual:cpu
     command: ["build"]
     environment:
+      VISUAL_PRODUCT: "${VISUAL_PRODUCT:-0}"
       VISUAL_MANIFEST: "${VISUAL_MANIFEST:-}"
       VISUAL_DETAIL: "${VISUAL_DETAIL:-0}"
       VISUAL_PRECISION: ${VISUAL_PRECISION:-fp32}
