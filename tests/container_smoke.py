@@ -223,6 +223,12 @@ with TemporaryDirectory() as temp:
         lib = app.extensions['library']
         with patch.object(lib,'search_background',True), closing(lib.connect()) as db:
             assert lib._filename_candidates(db,'AMPle','auto')=={'sample.tif'}
+            db.execute('CREATE TEMP TABLE matched_names(name TEXT PRIMARY KEY) WITHOUT ROWID')
+            expr, params = lib._filename_filter('LK1180','auto')
+            query = lib._candidate_query('SELECT rowid FROM asset_catalog INDEXED BY gallery_filename '
+                                         'WHERE error IS NULL AND ' + expr)
+            plan = [r[3] for r in db.execute('EXPLAIN QUERY PLAN ' + query, params)]
+            assert any('SEARCH asset_catalog USING INDEX gallery_filename' in row for row in plan), plan
             assert find_name('MPle')['total']==1
             assert find_name('actor  png',format='png')['total']==1
             assert find_name('not-found')['total']==0
