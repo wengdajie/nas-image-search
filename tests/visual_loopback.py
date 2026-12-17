@@ -16,7 +16,11 @@ from visual_engine.index import Catalog
 from visual_engine.service import create_app
 
 
-def test(directory, device, detail, product, models, photos):
+def design_id(entry):
+    return entry[0] if isinstance(entry,list) else entry
+
+
+def test(directory, device, detail, product, models, photos, exclude_pairs):
     spec = importlib.util.spec_from_file_location('visual',Path.cwd()/'app'/'visual.py')
     visual = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(visual)
@@ -46,7 +50,8 @@ def test(directory, device, detail, product, models, photos):
         if photos:
             times = []
             labels = json.loads(photos.read_text('utf8'))
-            expected = {v[0] if isinstance(v,list) else v:None for v in labels.values()}
+            prior = json.loads(exclude_pairs.read_text('utf8')) if exclude_pairs else {}
+            expected = {design_id(v):None for v in [*labels.values(),*prior.values()]}
             for i,identity in enumerate(catalog.ids):
                 key = identity.tobytes().hex()
                 assert key not in labels
@@ -54,8 +59,13 @@ def test(directory, device, detail, product, models, photos):
                     start = catalog.offsets[np.searchsorted(catalog.offsets,i,side='right')-1]
                     expected[key] = catalog.ids[start].tobytes().hex()
             assert None not in expected.values()
+            reserved = {expected[design_id(v)] for v in prior.values()}
+            reserved.update(expected[design_id(entry)] for key,entry in labels.items() if key in prior)
             ranks = []
             for key,entry in labels.items():
+                design = expected[design_id(entry)]
+                if design in reserved:
+                    continue
                 assert ID.fullmatch(key)
                 with Image.open(photos.parent/'queries'/(key+'.png')) as image:
                     image.load()
@@ -63,8 +73,9 @@ def test(directory, device, detail, product, models, photos):
                     result = client.submit(image).result(timeout=3)
                     times.append(1000*(perf_counter()-start))
                 assert result
-                design = expected[entry[0] if isinstance(entry,list) else entry]
                 ranks.append(list(result).index(design)+1 if design in result else 999)
+            assert ranks, 'All designs overlap prior evaluations'
+            print('Excluded prior photos or duplicate designs', len(labels)-len(ranks))
             found = sum(rank<=5 for rank in ranks)
             print('Photos top1/top5/top30', [sum(rank<=n for rank in ranks) for n in (1,5,30)])
             print('Local HTTP photo top5',found,'of',len(times),'ms p50/p95/max',
@@ -90,5 +101,7 @@ if __name__ == '__main__':
     parser.add_argument('--product',action='store_true')
     parser.add_argument('--model-dir',type=Path)
     parser.add_argument('--pairs',type=Path)
+    parser.add_argument('--exclude-pairs',type=Path,
+                        help='Exclude earlier queries and all equivalent indexed artwork')
     args = parser.parse_args()
-    test(args.directory,args.device,args.detail,args.product,args.model_dir,args.pairs)
+    test(args.directory,args.device,args.detail,args.product,args.model_dir,args.pairs,args.exclude_pairs)
