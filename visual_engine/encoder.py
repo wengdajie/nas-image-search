@@ -73,7 +73,7 @@ def canvas(rgb, detail=False):
     return _pad(rgb)
 
 
-def query_views(source, *, tiles=None):
+def query_views(source, *, tiles=None, layouts=None):
     """Always keep the full frame. Add a cutout only for consistent borders."""
     rgb = _rgb(source)
     full = _pad(rgb)
@@ -82,7 +82,8 @@ def query_views(source, *, tiles=None):
     if tiles is not None and min(rgb.size)>=48:
         from .product import faces
         from .prints import face_tiles
-        detected = list(faces(rgb))
+        calibrated = layouts.match(rgb) if layouts is not None else None
+        detected = [calibrated] if calibrated is not None else list(faces(rgb))
         for face in detected:
             candidates = face_tiles(face)
             tiles.append(next(candidates))

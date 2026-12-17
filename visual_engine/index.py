@@ -208,9 +208,12 @@ class Catalog:
                 len(self.offsets)!=len(self.vectors)+1 or self.offsets[-1]!=len(self.ids)):
             raise ValueError('Incomplete snapshot')
 
+        self.layouts = None
         self.prints = None
         if product:
             from .prints import Prints
+            from .layouts import Layouts
+            self.layouts = Layouts(target)
             if self.meta.get('product') != 1:
                 raise ValueError('Rebuild with --product before enabling product lookup')
             self.prints = Prints(base,len(self.vectors))

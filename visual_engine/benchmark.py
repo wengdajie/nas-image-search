@@ -76,7 +76,7 @@ def benchmark(source, target, encoder, size, seed=143, *, detail=False, product=
                 buf = BytesIO()
                 query.save(buf,format='PNG')
                 tiles = [] if product else None
-                inputs = query_views(buf,tiles=tiles)
+                inputs = query_views(buf,tiles=tiles,layouts=catalog.layouts)
                 ai = [r['id'] for r in catalog.search(encoder.encode(inputs),tiles=tiles)]
                 times.append(perf_counter()-start)
                 mixed = visual.combine(basic,ai,ranked[0][1])
@@ -128,7 +128,7 @@ def paired(source, target, encoder, manifest, *, detail=False):
         old = [r['id'] for r in catalog.search(encoder.encode(query_views(path)))]
         t = perf_counter()
         tiles = []
-        inputs = query_views(path,tiles=tiles)
+        inputs = query_views(path,tiles=tiles,layouts=catalog.layouts)
         new = [r['id'] for r in catalog.search(encoder.encode(inputs),tiles=tiles)]
         times.append((perf_counter()-t)*1000)
         detected += bool(tiles)

@@ -15,6 +15,7 @@ from visual_engine.index import Catalog, encode_folder
 from visual_engine.manifest import export
 from visual_engine.service import create_app
 from visual_engine.product import locate
+from visual_engine.layouts import Layouts, register
 from visual_engine.encoder import query_views
 from visual_engine.prints import align_many, describe, tile
 from io import BytesIO
@@ -79,6 +80,29 @@ def run(root):
     drawing.rounded_rectangle((42,12,90,114),radius=6,fill='navy',outline='white',width=2)
     drawing.ellipse((48,19,65,36),fill='#cecece')
     tilted = photo.rotate(18,fillcolor='#82665a')
+    # A calibrated studio wall is reusable across products and image resolutions.
+    assert catalog.layouts.match(photo) is None
+    studio = photo.copy()
+    ImageDraw.Draw(studio).rectangle((0,0,22,127),fill='white')
+    studio.save(root/'example.png')
+    corners = (42,12,42,114,90,114,90,12)
+    register(index,'desk',root/'example.png',corners)
+    layouts = Layouts(index)
+    assert layouts.match(photo) is None
+    assert layouts.match(studio.resize((128,190))) is None
+    changed = studio.copy()
+    ImageDraw.Draw(changed).rectangle((44,40,88,96),fill='red')
+    rectified = layouts.match(changed.resize((256,256)))
+    assert rectified.size==(48,96) and rectified.getpixel((24,48))==(255,0,0)
+    changed.save(root/'changed.png')
+    marks = []
+    assert len(query_views(root/'changed.png',tiles=marks,layouts=layouts))==3
+    assert np.array_equal(marks[0],tile(layouts.match(changed)))
+    try:
+        register(index,'desk',root/'example.png',[0]*8)
+        assert False, 'degenerate quadrilateral accepted'
+    except ValueError:
+        assert Layouts(index).match(studio) is not None
     assert abs(locate(tilted)[0][1]+18)<=3
     assert not locate(Image.new('RGB',(120,120),'white'))
     buf = BytesIO()
