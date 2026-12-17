@@ -10,6 +10,7 @@ import re
 import sqlite3
 import stat
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from bisect import bisect_right
 from collections import Counter, OrderedDict
 from contextlib import ExitStack, closing, contextmanager
 from datetime import datetime, timezone
@@ -1033,9 +1034,73 @@ class Library:
                 'SELECT path, error FROM asset_catalog WHERE error IS NOT NULL ORDER BY path LIMIT 100')]
 
     @staticmethod
-    def is_prefix(filename, name_mode):
-        return bool(filename) and (name_mode == 'prefix' or
-                (name_mode == 'auto' and re.fullmatch(r'(?=.*[0-9])[A-Za-z0-9][A-Za-z0-9_-]{2,}', filename) is not None))
+    def _sku_term(term):
+        return (re.fullmatch(r'[A-Za-z0-9_-]+',term) and re.search('[A-Za-z]',term)
+                and re.search('[0-9]',term))
+
+    def _filename_candidates(self, db, filename, mode):
+        """Probe the resident UTF-8 basenames, then verify exact terms in SQLite."""
+        index = self.search_index
+        if index is None or not self.search_background:
+            return None
+        # The block versions and the catalog must refer to the same read transaction.
+        if (index.versions != dict(db.execute('SELECT block,version FROM search_blocks'))
+                or sum(len(block.assets) for block in index.blocks.values()) !=
+                db.execute('SELECT indexed FROM asset_counts WHERE id=1').fetchone()[0]):
+            return None
+        term = max(filename.split(),key=len) if mode == 'auto' else filename
+        needle = term.encode('utf8').lower()
+        pattern = None
+        if mode == 'auto' and self._sku_term(term):
+            needle = needle.translate(None,b'_-')
+            pattern = re.compile(b'[-_ ]*'.join(bytes([c]) for c in needle))
+        candidates = set()
+        for block in index.blocks.values():
+            assets = block.assets
+            names = assets.names.lower()
+            if pattern and needle not in names.translate(None,b'_- '):
+                continue
+            start = 0
+            while start < len(names):
+                if pattern:
+                    match = pattern.search(names,start)
+                    if not match:
+                        break
+                    found,stop = match.span()
+                else:
+                    found = names.find(needle,start)
+                    if found < 0:
+                        break
+                    stop = found + len(needle)
+                slot = bisect_right(assets.offsets,found)-1
+                start = assets.offsets[slot+1]
+                if stop <= start:  # Never join a suffix and the next file's prefix.
+                    candidates.add(names[assets.offsets[slot]:start].decode('utf8'))
+                    if len(candidates)>2048:
+                        return None
+        return candidates
+
+    @staticmethod
+    def _filename_filter(filename, mode):
+        if mode == 'prefix':
+            return (f'{FILENAME_SQL} >= lower(?) AND {FILENAME_SQL} < lower(?)',
+                    [filename, filename + chr(0x10ffff)])
+        # Use literal substrings on the basename index. Keep % and _ out of LIKE.
+        terms = filename.split() if mode == 'auto' else [filename]
+        conditions, values = [], []
+        for term in sorted(set(terms),key=len,reverse=True):
+            if mode == 'auto' and Library._sku_term(term):
+                # Check one character before normalizing so most names skip replace().
+                compact = term.replace('-', '').replace('_', '').lower()
+                conditions.append(f'instr({FILENAME_SQL},?) > 0')
+                values.append(compact[0])
+                expr = f"replace(replace(replace({FILENAME_SQL},'-',''),'_',''),' ','')"
+                conditions.append(f'instr({expr},?) > 0')
+                values.append(compact)
+            else:
+                conditions.append(f'instr({FILENAME_SQL},lower(?)) > 0')
+                values.append(term)
+        return ' AND '.join(conditions), values
 
     def gallery(self, page, size=24, *, formats=(), category=None, order='newest', folder='.',
                 added_from=None, added_until=None, filename='', quick=False, name_mode='auto'):
@@ -1047,16 +1112,14 @@ class Library:
         source = 'asset_catalog a'
         conditions = ['a.error IS NULL']
         parameters = []
-        prefix = self.is_prefix(filename, name_mode)
+        filename = filename.strip()
+        prefix = bool(filename) and name_mode == 'prefix'
         if filename:
             # Match SQLite's ASCII lower() and BINARY collation on the existing expression index.
             filename_query = 'SELECT rowid FROM asset_catalog INDEXED BY gallery_filename WHERE error IS NULL AND '
-            if prefix:
-                filename_query += f'{FILENAME_SQL} >= lower(?) AND {FILENAME_SQL} < lower(?)'
-                parameters.extend((filename, filename + chr(0x10ffff)))
-            else:
-                filename_query += f'instr({FILENAME_SQL},lower(?)) > 0'
-                parameters.append(filename)
+            expression, values = self._filename_filter(filename,name_mode)
+            filename_query += expression
+            parameters.extend(values)
             conditions.append(f'a.rowid IN ({filename_query})')
         if folder != '.':
             conditions.append('path >= ? AND path < ?')
@@ -1083,6 +1146,14 @@ class Library:
                 # Reuse the same compact hit list for counting and pagination.
                 # Broad searches can page the ordering index without reading
                 # thousands of catalog rows just to sort and discard them.
+                if not prefix:
+                    candidates = self._filename_candidates(db,filename,name_mode)
+                    if candidates is not None:
+                        db.execute('CREATE TEMP TABLE matched_names(name TEXT PRIMARY KEY) WITHOUT ROWID')
+                        db.executemany('INSERT INTO matched_names VALUES (?)', ((n,) for n in candidates))
+                        filename_query += f' AND {FILENAME_SQL} IN (SELECT name FROM matched_names)'
+                        conditions[1] = f'a.rowid IN ({filename_query})'
+                        where = ' AND '.join(conditions)
                 db.execute('CREATE TEMP TABLE filename_hits(id INTEGER PRIMARY KEY)')
                 hits = f'SELECT a.rowid FROM {source} WHERE {where}'
                 if prefix:

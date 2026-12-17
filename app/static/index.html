@@ -375,10 +375,10 @@
 
         <form id="search-filters" class="catalog-filters" hidden aria-label="图库筛选">
           <div class="filename-filter">
-            <select id="name-mode" aria-label="文件名匹配方式" title="自动识别编号并匹配开头，编号在中间时选任意位置">
-              <option value="auto">文件名 · 自动</option><option value="prefix">编号前缀</option><option value="contains">任意位置</option>
+            <select id="name-mode" aria-label="文件名匹配方式" title="默认匹配文件名任意位置，空格分隔多个关键词，编号可省略横线和下划线">
+              <option value="auto">文件名 · 模糊</option><option value="prefix">编号前缀</option><option value="contains">包含原文</option>
             </select>
-            <input id="gallery-filename" aria-label="文件名" type="search" maxlength="255" placeholder="名称、编号或扩展名">
+            <input id="gallery-filename" aria-label="文件名" type="search" maxlength="255" placeholder="名称、部分编号、格式">
           </div>
           <label>目录<input id="search-folder" aria-label="子目录" maxlength="1024" placeholder="全部子目录"></label>
           <label>格式<select id="search-format" aria-label="文件格式">
