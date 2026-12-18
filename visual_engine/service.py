@@ -1,5 +1,6 @@
 """Private, read-only image search HTTP API."""
-from hmac import compare_digest
+from hmac import compare_digest, digest
+import re
 import os
 from io import BytesIO
 from threading import BoundedSemaphore
@@ -45,9 +46,21 @@ def create_app(encoder, catalog, token):
     app.config['MAX_CONTENT_LENGTH'] = 4*1024*1024
     slot = BoundedSemaphore(1)
 
+    allowed = os.getenv('VISUAL_NAS_IP','')
+    if allowed:
+        @app.before_request
+        def restrict_client():
+            if request.remote_addr not in (allowed,'127.0.0.1','::1'):
+                return jsonify(error='Forbidden'),403
+
     @app.get('/healthz')
     def health():
-        return jsonify(ready=True, indexed=catalog.meta['count'], warmed_bytes=warmed)
+        nonce = request.headers.get('X-Visual-Challenge','')
+        count = catalog.meta['count']
+        info = dict(ready=True,indexed=count,warmed_bytes=warmed)
+        if re.fullmatch('[0-9a-f]{48}',nonce):
+            info['proof'] = digest(token.encode(),f'visual-v1/{nonce}/{count}'.encode(),'sha256').hex()
+        return jsonify(info)
 
     @app.post('/v1/search')
     def search():
@@ -60,12 +73,16 @@ def create_app(encoder, catalog, token):
             start = monotonic()
             try:
                 tiles = [] if catalog.prints else None
-                views = query_views(BytesIO(request.get_data(cache=False)),tiles=tiles,layouts=catalog.layouts)
+                views = query_views(BytesIO(request.get_data(cache=False)),tiles=tiles,layouts=catalog.layouts,skip_solid=True)
                 limit = min(200,max(1,int(request.args.get('limit',30))))
             except (OSError,ValueError,Image.DecompressionBombError):
                 return jsonify(error='Invalid image or limit'),400
-            features = encoder.encode(views)
-            hits = catalog.search(features,limit,tiles=tiles)
+            # Ignore solid backgrounds instead of returning arbitrary high similarities.
+            if not views:
+                hits = []
+            else:
+                features = encoder.encode(views)
+                hits = catalog.search(features,limit,tiles=tiles)
             return jsonify(items=hits, elapsed_ms=round((monotonic()-start)*1000),
                            indexed=catalog.meta['count'], engine=encoder.provider)
         finally:

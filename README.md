@@ -2,7 +2,7 @@
 
 面向手机壳设计与 TikTok Shop 运营的内部工作台。Docker 部署，默认端口 `6680`。
 
-[部署与更新](docs/guide.md) · [群晖 Compose](compose.nas.yaml) · [运营台数据来源](docs/product-radar.md) · [商品主图找设计稿 · 10 万张图库实测](docs/visual-search.md)
+[部署与更新](docs/guide.md) · [群晖 Compose](compose.nas.yaml) · [运营台数据来源](docs/product-radar.md) · [商品主图找设计稿 · 双索引与实测](docs/visual-search.md)
 
 ## 图库与搜图
 

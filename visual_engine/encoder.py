@@ -73,9 +73,11 @@ def canvas(rgb, detail=False):
     return _pad(rgb)
 
 
-def query_views(source, *, tiles=None, layouts=None):
+def query_views(source, *, tiles=None, layouts=None, skip_solid=False):
     """Always keep the full frame. Add a cutout only for consistent borders."""
     rgb = _rgb(source)
+    if skip_solid and all(low == high for low,high in rgb.getextrema()):
+        return []
     full = _pad(rgb)
     views = [full, np.ascontiguousarray(full[:, ::-1])]
     rgb.thumbnail((512, 512))

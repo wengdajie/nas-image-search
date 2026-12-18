@@ -4,11 +4,30 @@ from io import BytesIO
 from pathlib import Path
 import secrets
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import patch, MagicMock
+import hmac
+import json
 
 from PIL import Image, ImageDraw
 from app import create_app
 from app.visual import VisualClient, VisualHits
+
+
+# No image or bearer token may leave the gallery on a failed handshake.
+for count,valid,closing in [(9,True,False),(10,False,False),(10,True,True)]:
+    guarded = VisualClient('http://localhost',secrets.token_hex(32),10)
+    guarded.connection = MagicMock()
+    conn = guarded.connection.return_value
+    response = conn.getresponse.return_value
+    response.status,response.will_close = 200,closing
+    nonce = secrets.token_hex(24)
+    proof = hmac.digest(guarded.token.encode(),f'visual-v1/{nonce}/{count}'.encode(),'sha256').hex()
+    response.read.return_value = json.dumps(dict(indexed=count,ready=True,proof=proof if valid else 'bad'))
+    with patch('app.visual.secrets.token_hex',return_value=nonce):
+        assert guarded._search(Image.new('RGB',(8,8)))=={}
+    conn.request.assert_called_once_with('GET','/healthz',headers={'X-Visual-Challenge':nonce})
+    assert guarded.state['mode']=='local'
+    guarded.worker.shutdown()
 
 
 with TemporaryDirectory() as tmp:

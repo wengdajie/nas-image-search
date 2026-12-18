@@ -3,6 +3,10 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from http.client import HTTPConnection, HTTPSConnection
 from ipaddress import ip_address
 from io import BytesIO
+import hmac
+import secrets
+import ssl
+from functools import partial
 import json
 import logging
 import math
@@ -33,7 +37,7 @@ class VisualHits(dict):
 
 
 class VisualClient:
-    def __init__(self, endpoint, token):
+    def __init__(self, endpoint, token, minimum=0, cafile=None):
         url = urlsplit(endpoint)
         if (url.scheme not in ('http','https') or url.username or url.password or
                 url.path not in ('','/') or url.query or url.fragment or not url.hostname):
@@ -45,7 +49,15 @@ class VisualClient:
         if len(token)<32 or not token.isascii() or not token.isprintable():
             raise ValueError('Invalid visual token')
         self.connection = HTTPSConnection if url.scheme=='https' else HTTPConnection
+        if cafile:
+            if url.scheme != 'https':
+                raise ValueError('Custom trust requires HTTPS')
+            self.connection = partial(HTTPSConnection,context=ssl.create_default_context(cafile=cafile))
         self.host, self.port, self.token = url.hostname, url.port, token
+        self.minimum = int(minimum)
+        if self.minimum < 0:
+            raise ValueError('Invalid minimum snapshot size')
+        self.state = dict(mode='standby', indexed=None)
         self.worker = ThreadPoolExecutor(1,thread_name_prefix='visual')
         self.slot = BoundedSemaphore()
         self.retry_at = 0
@@ -61,9 +73,27 @@ class VisualClient:
         task.add_done_callback(lambda _:self.slot.release())
         return task
 
+    def check(self, conn):
+        # Authenticate this connection before sending a reference to a LAN host.
+        nonce = secrets.token_hex(24)
+        conn.request('GET','/healthz',headers={'X-Visual-Challenge':nonce})
+        response = conn.getresponse()
+        info = json.loads(response.read(4096))
+        count = info.get('indexed')
+        expected = hmac.digest(self.token.encode(),f'visual-v1/{nonce}/{count}'.encode(),'sha256').hex()
+        if (response.status != 200 or response.will_close or conn.sock is None
+                or info.get('ready') is not True or type(count) is not int
+                or not hmac.compare_digest(info.get('proof',''),expected)):
+            raise ValueError('Invalid worker response')
+        if count < self.minimum:
+            raise ValueError('Snapshot incomplete')
+        return count
+
     def _search(self,image):
         conn = self.connection(self.host,self.port,timeout=1.5)
         try:
+            if self.minimum:
+                count = self.check(conn)
             data = BytesIO()
             image.convert('RGB').save(data,format='PNG',compress_level=1)
             conn.request('POST','/v1/search?limit=30',data.getvalue(),
@@ -71,7 +101,10 @@ class VisualClient:
             response = conn.getresponse()
             if response.status != 200:
                 raise ValueError('Search unavailable')
-            hits = json.loads(response.read(32768))['items']
+            payload = json.loads(response.read(32768))
+            if self.minimum and payload.get('indexed') != count:
+                raise ValueError('Worker snapshot changed')
+            hits = payload['items']
             ids = VisualHits()
             for row in hits[:30]:
                 if re.fullmatch('[0-9a-f]{64}',row['id']) and math.isfinite(row['similarity']) and -1.01 <= row['similarity'] <= 1.01:
@@ -79,8 +112,10 @@ class VisualClient:
                     rank = row.get('print_rank')
                     if type(rank) is int and 1<=rank<=4:
                         ids.print_ranks[row['id']] = rank
+            self.state = dict(mode='joint',indexed=payload.get('indexed'))
             return ids
         except Exception:
+            self.state = dict(mode='local', indexed=None)
             self.retry_at = monotonic()+30
             LOG.warning('Visual service unavailable, using local results for 30 seconds')
             return {}

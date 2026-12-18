@@ -41,6 +41,9 @@ def create_app(config=None):
         GALLERY_VERSION=os.environ.get('GALLERY_VERSION', 'dev'),
         VISUAL_ENDPOINT=os.environ.get('VISUAL_ENDPOINT',''),
         VISUAL_TOKEN=os.environ.get('VISUAL_TOKEN',''),
+        VISUAL_CA_FILE=os.environ.get('VISUAL_CA_FILE',''),
+        VISUAL_TOKEN_FILE=os.environ.get('VISUAL_TOKEN_FILE',''),
+        VISUAL_MIN_INDEXED=os.environ.get('VISUAL_MIN_INDEXED','0'),
         DATA_DIR=os.environ.get('DATA_DIR', './data'),
         THUMBNAIL_DIR=os.environ.get('THUMBNAIL_DIR') or None,
         LIBRARY_SUBDIR=os.environ.get('LIBRARY_SUBDIR', '.'),
@@ -65,8 +68,12 @@ def create_app(config=None):
     visual = None
     if app.config['VISUAL_ENDPOINT']:
         try:
-            visual = VisualClient(app.config['VISUAL_ENDPOINT'],app.config['VISUAL_TOKEN'])
-        except ValueError:
+            token = app.config['VISUAL_TOKEN']
+            if app.config['VISUAL_TOKEN_FILE']:
+                token = Path(app.config['VISUAL_TOKEN_FILE']).read_text('ascii').strip()
+            visual = VisualClient(app.config['VISUAL_ENDPOINT'],token,
+                                  app.config['VISUAL_MIN_INDEXED'],app.config['VISUAL_CA_FILE'])
+        except (OSError,ValueError):
             app.logger.warning('Invalid visual service configuration. Local search only.')
     search_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="reference-search")
     search_slots = BoundedSemaphore(1)
@@ -152,7 +159,7 @@ def create_app(config=None):
 
     @app.get('/api/status')
     def status():
-        return jsonify(dict(library.status(),
+        return jsonify(dict(library.status(),visual_worker=visual.state if visual else None,
                             version=app.config['GALLERY_VERSION'], library_path=library.source_id))
 
     @app.get('/api/errors')

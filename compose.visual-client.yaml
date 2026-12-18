@@ -3,4 +3,5 @@ services:
   gallery:
     environment:
       VISUAL_ENDPOINT: ${VISUAL_ENDPOINT:?Set the private workstation URL}
+      VISUAL_MIN_INDEXED: "${VISUAL_MIN_INDEXED:-0}"
       VISUAL_TOKEN: ${VISUAL_TOKEN:?Set the same token as the visual service}

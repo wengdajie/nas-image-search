@@ -48,7 +48,7 @@ def _prefetch(db, files, batch, key, detail, product, pool):
         for path in paths:
             seen += 1
             if path.stem not in known:
-                waiting.append(pool.submit(_decode,path,detail,product))
+                waiting.append((path,pool.submit(_decode,path,detail,product)))
             if len(waiting)==batch:
                 if previous is not None:
                     yield previous
@@ -114,10 +114,23 @@ def encode_folder(source, target, encoder, batch=8, *, detail=False, manifest=No
         db.execute('CREATE TEMP TABLE selected(id TEXT PRIMARY KEY)')
         if product:
             db.execute('CREATE TABLE IF NOT EXISTS print_tiles_v1(id TEXT PRIMARY KEY, tile BLOB)')
+        failures = 0
+        rejected = target/'failed-previews.txt'
+        rejected.unlink(missing_ok=True)
         for length,tasks in _prefetch(db,files,batch,encoder.key,detail,product,pool):
             pending, added, tiles = {}, [], []
-            for task in tasks:
-                identity,digest,image,texture = task.result()
+            for path,task in tasks:
+                try:
+                    identity,digest,image,texture = task.result()
+                except (OSError, ValueError, SyntaxError):
+                    # A bad preview must not discard the other batches or publish a partial index.
+                    with rejected.open('a',encoding='ascii') as log:
+                        log.write(path.stem+'\n')
+                    failures += 1
+                    if failures >= 1024:
+                        db.commit()
+                        raise ValueError(f'Too many unreadable previews. Check {rejected}') from None
+                    continue
                 added.append((encoder.key,identity,digest))
                 if texture is not None:
                     tiles.append((identity,texture))
@@ -142,6 +155,8 @@ def encode_folder(source, target, encoder, batch=8, *, detail=False, manifest=No
             if count % 1000 < length:
                 print('indexed',count,'new vectors',new,'seconds',round(monotonic()-started,1),flush=True)
         db.commit()
+        if failures:
+            raise ValueError(f'{failures} unreadable previews. Repair IDs in {rejected} and resume. Existing snapshot retained.')
         if not count:
             raise ValueError('No SHA-256 named PNG previews. Existing snapshot retained.')
         if cache_only:

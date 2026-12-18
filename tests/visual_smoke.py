@@ -1,6 +1,8 @@
 """CPU container test. Only generated fixtures are used."""
 from hashlib import sha256
 import gc
+import hmac
+from unittest import mock
 import os
 from pathlib import Path
 import secrets
@@ -141,11 +143,20 @@ def run(root):
     assert catalog.search(encoder.encode(views),tiles=tiles)
     assert warm_snapshot(catalog,0)==0
     assert 0<warm_snapshot(catalog,8192)<=8192
-    client = create_app(encoder,catalog,token).test_client()
-    assert client.get('/healthz').json['ready']
+    with mock.patch.dict(os.environ, VISUAL_NAS_IP='192.168.1.2'):
+        client = create_app(encoder,catalog,token).test_client()
+    assert client.get('/healthz',environ_base={'REMOTE_ADDR':'192.168.1.3'}).status_code==403
+    assert 'proof' not in client.get('/healthz').json
+    nonce = secrets.token_hex(24)
+    health = client.get('/healthz',headers={'X-Visual-Challenge':nonce}).json
+    message = f"visual-v1/{nonce}/{catalog.meta['count']}".encode()
+    assert health['ready'] and health['proof']==hmac.digest(token.encode(),message,'sha256').hex()
     assert client.post('/v1/search').status_code==401
     headers = {'Authorization':'Bearer '+token}
     assert client.post('/v1/search',data=b'invalid',headers=headers).status_code==400
+    solid = BytesIO()
+    Image.new('RGB',(80,40),'navy').save(solid,format='PNG')
+    assert client.post('/v1/search',data=solid.getvalue(),headers=headers).json['items']==[]
     response = client.post('/v1/search',data=buf.getvalue(),headers=headers)
     assert response.status_code==200 and len(response.json['items'])==2
     for i, key in enumerate(keys):
@@ -199,8 +210,8 @@ def run(root):
     generation = current.read_bytes()
     try:
         encode_folder(source,index,encoder)
-    except OSError:
-        pass
+    except ValueError:
+        assert (index/'failed-previews.txt').read_text().splitlines()==['c'*64]
     else:
         raise AssertionError('Damaged preview accepted')
     assert generation==current.read_bytes()
@@ -212,6 +223,7 @@ def run(root):
         path = source/(sha256(f'duplicate-{n}'.encode()).hexdigest()+'.png')
         path.write_bytes(duplicate)
     checkpoint = encode_folder(source,index,encoder,64,workers=4,cache_only=True)
+    assert not (index/'failed-previews.txt').exists()
     assert checkpoint == dict(count=772,encoded=0,published=False)
     assert generation == current.read_bytes()
     meta = encode_folder(source,index,encoder,64,workers=4)
