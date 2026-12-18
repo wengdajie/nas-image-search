@@ -1,0 +1,32 @@
+name: nas-gallery-index
+services:
+  indexer:
+    image: nas-visual:cpu
+    build: ./visual_engine
+    working_dir: /job
+    entrypoint: ["python", "-u", "-m", "visual_engine.nas_index"]
+    command: ["run"]
+    user: "10001:10001"
+    restart: unless-stopped
+    read_only: true
+    network_mode: none
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    cpuset: "${NAS_INDEX_CPUSET:-1}"
+    cpu_shares: 64
+    mem_limit: 256m
+    memswap_limit: 256m
+    environment:
+      PYTHONPATH: /srv
+      OMP_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      VISUAL_THREADS: "1"
+    tmpfs:
+      - /tmp:size=8m
+    volumes:
+      - "${NAS_INDEX_PATH:-./visual-data/nas}:/job"
+      - "${NAS_DATA_PATH:-./data}:/source:ro"
+    logging:
+      options:
+        max-size: 2m
+        max-file: "2"

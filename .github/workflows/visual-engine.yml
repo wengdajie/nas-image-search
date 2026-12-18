@@ -6,6 +6,8 @@ on:
       - 'app/visual.py'
       - 'compose.visual*.yaml'
       - 'tests/visual*.py'
+      - 'tests/nas_worker.py'
+      - 'compose.nas-index.yaml'
       - '.github/workflows/visual-engine.yml'
   workflow_dispatch:
 permissions:
@@ -33,6 +35,7 @@ jobs:
         run: |
           export VISUAL_TOKEN=$(openssl rand -hex 32)
           export VISUAL_ENDPOINT=http://search:8671
+          docker compose -f compose.nas-index.yaml config -q
           docker compose -f compose.visual.yaml --profile jobs config -q
           docker compose -f compose.visual.yaml -f compose.visual.cuda.yaml --profile jobs config -q
           docker compose -f compose.nas.yaml -f compose.visual-client.yaml config -q
@@ -44,3 +47,8 @@ jobs:
           sudo chown 10001:10001 "$RUNNER_TEMP/models"
           docker run --rm -v "$RUNNER_TEMP/models:/models" nas-visual:smoke fetch
           docker run --rm -i --memory=1536m --cpus=2 -v "$RUNNER_TEMP/models:/models:ro" --entrypoint python nas-visual:smoke - < tests/visual_smoke.py
+      - name: Check memory-limited NAS snapshot publishing
+        run: |
+          mkdir -p "$RUNNER_TEMP/worker"
+          sudo chown 10001:10001 "$RUNNER_TEMP/worker"
+          docker run --rm -i --memory=256m --cpus=1 -v "$RUNNER_TEMP/worker:/job" -w /job -e PYTHONPATH=/srv --entrypoint python nas-visual:smoke - < tests/nas_worker.py
