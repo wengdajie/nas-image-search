@@ -1,0 +1,32 @@
+.pod-radar { margin:1rem 0 1.5rem; padding:18px; background:#f1f2e9; border:1px solid #dfe2d4; border-radius:16px; }
+.pod-radar header,.pod-foot,.pod-head,.pod-actions,.pod-theme,#pod-markets,#pod-markets label {
+  display:flex; align-items:center; flex-wrap:wrap; gap:8px 14px;
+}
+.pod-radar header,.pod-foot,.pod-head { justify-content:space-between; }
+.pod-radar h3,.pod-radar .feedback { margin:0; }
+#pod-tabs { justify-content:flex-start; margin:14px 0 6px; }
+#pod-cards { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin:14px 0; }
+.pod-card { background:var(--surface); border:1px solid var(--line); border-radius:12px; padding:14px; display:flex; gap:14px; align-items:center; }
+.pod-detail { flex:1; min-width:0; display:grid; gap:6px; overflow-wrap:anywhere; }
+.pod-pics { flex:0 0 29%; display:grid; grid-auto-flow:column; grid-auto-columns:1fr; gap:5px; }
+.pod-pics button { padding:0; }
+.pod-pics .pattern-image { height:142px; border-radius:8px; }
+.pod-pics .pattern-image img { object-fit:cover; }
+.pod-head a.text-button { font-size:16px; font-weight:750; text-decoration:none; }
+.pod-chart { display:flex; gap:6px; align-items:center; font:600 12px system-ui; color:#926449; }
+.pod-chart.positive { color:#287254; }
+.pod-chart svg { width:68px; height:24px; stroke:currentColor; stroke-width:2.6; fill:none; stroke-linejoin:round; }
+.pod-phrase { font:600 14px system-ui; color:#223629; }
+.pod-theme,.pod-actions,.pod-actions .text-button,.pod-theme .text-button,#pod-markets label { font-size:13px; }
+.pod-theme strong { color:#685634; }
+.pod-foot { font-size:12px; color:#596259; }
+#pod-markets label { flex-direction:row; gap:5px; }
+#pod-markets input { width:auto; }
+#pod-settings { margin-bottom:28px; }
+@media(max-width:1100px) { #pod-cards { grid-template-columns:minmax(0,1fr); } }
+@media(max-width:580px) {
+  .pod-radar { padding:10px; }
+  .pod-card { flex-direction:column; align-items:stretch; }
+  .pod-pics { flex:auto; }
+  .pod-pics .pattern-image { height:165px; }
+}

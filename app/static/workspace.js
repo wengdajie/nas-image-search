@@ -28,6 +28,7 @@ function loadMarket() {
 }
 
 async function loadMarketSettings() {
+  loadPodSettings().catch(error => feedback("catalog-feedback",error.message,true));
   const form = byId("market-settings");
   form.inert = true;
   try {

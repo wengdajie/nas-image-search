@@ -126,6 +126,7 @@ marketSelect.onchange = () => {
   label("shop-guide", "读取官方资料…");
   updateBriefButton();
   resetPatternBoard();
+  resetPodRadar();
   for (const id of ["crossborder-rows", "phone-upcoming", "phone-latest", "phone-history",
                     "pinterest-keywords", "pinterest-rows"]) byId(id).replaceChildren();
   label("crossborder-status", "正在加载站点情报…");
@@ -323,6 +324,7 @@ async function loadOperations() {
       operationRow(row.title, [row.source, dateText(row.time), "官方公告"].join(" · "), row.url)));
     renderKeywords(data);
     renderPatternBoard(data);
+    showPodRadar(data);
   } catch (error) {
     if (error.name !== "AbortError") {
       label("crossborder-status",error.message);

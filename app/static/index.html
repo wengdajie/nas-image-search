@@ -13,6 +13,8 @@
   <script defer src="/static/catalog.js"></script>
   <script defer src="/static/workspace.js"></script>
   <script defer src="/static/patterns.js"></script>
+  <link rel="stylesheet" href="/static/apify.css">
+  <script defer src="/static/apify.js"></script>
   <script defer src="/static/radar-admin.js"></script>
   <script defer src="/static/details.js"></script>
   <script defer src="/static/ai-workbench.js"></script>
@@ -139,6 +141,15 @@
           <h2 id="trend-title">📈 趋势发现 · 手机壳</h2>
           <button id="trend-settings" type="button" class="text-button" hidden>管理关键词</button>
         </div>
+        <section class="pod-radar" id="pod-radar" aria-label="TikTok 七日热点" hidden>
+          <header><div><h3>TikTok · 7 日图案选题</h3><p class="feedback" id="pod-meta"></p></div>
+            <div class="pattern-filters" id="pod-sites" aria-label="采集站点"></div></header>
+          <div class="pattern-filters" id="pod-tabs" aria-label="热度趋势"></div>
+          <p id="pod-note" class="feedback" role="status"></p>
+          <div id="pod-cards"></div>
+          <div class="pod-foot"><span>来源 · TikTok Creative Center via Apify　曲线为相对热度，非店铺搜索量或销量。图案为设计参考。</span>
+          <button type="button" class="text-button" id="pod-more">展开全部</button></div>
+        </section>
         <section aria-labelledby="hot-heading">
           <div class="pattern-head">
             <div><h3 id="hot-heading">图案灵感</h3><p id="pinterest-status" class="feedback" role="status">正在读取图案…</p></div>
@@ -508,6 +519,18 @@
             </form>
           </section>
           <section class="catalog-section" data-settings-panel="trends" hidden>
+            <h2>TikTok 热点 · Apify</h2>
+            <form id="pod-settings" class="catalog-entry" inert>
+              <p class="radar-wide feedback" id="pod-account"></p>
+              <p class="radar-wide feedback" id="pod-budget"></p>
+              <label class="trend-switch"><input name="enabled" type="checkbox">每日自动采集</label>
+              <label>替换 API Token<input name="token" type="password" placeholder="留空保留原令牌" autocomplete="new-password"></label>
+              <fieldset class="radar-wide"><legend>每日采集站点 · 最多 4 个</legend><div id="pod-markets"></div></fieldset>
+              <label>补充机型 · 每行一个，首行优先推荐<textarea name="devices" rows="3" placeholder="iphone 17 pro max"></textarea></label>
+              <label>标签与图案 · 每行一组<textarea name="styles" rows="3" placeholder="coquette=蝴蝶结 蕾丝&#10;mermaidcore=海岸 海浪"></textarea></label>
+              <p class="radar-wide feedback">北京时间 08:00 后每天一次，错过自动补采。每站最多 20 条，每次封顶 $0.036，项目每账期预留不超过 $4.50。英国暂无数据。</p>
+              <button type="submit" class="button primary">保存采集设置</button>
+            </form>
             <h2>手机壳趋势关键词</h2>
             <p class="feedback">输入豹纹、波点、花卉等图案关键词，匹配图片会优先展示。公开图片目录每 6 小时采集一次，下方间隔控制 NAS 同步频率。</p>
             <form id="market-settings" class="catalog-entry" inert>

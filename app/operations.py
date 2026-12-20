@@ -14,6 +14,7 @@ from flask import jsonify, request
 from .events import MARKETS, local_day
 from .markets import CASE_KEYWORDS
 from .pattern_feed import board
+from .apify_trends import bind_apify
 from .pinterest_public import TRENDS_URL
 from .phone_case_feed import (CASE_SIGNAL, FEED_ERRORS, LOCALES, case_news, fetch, plain,
                               public_url, rss, timestamp, SHOP_SIGNAL, shop_news, newsroom, trade_news)
@@ -170,6 +171,7 @@ def unique_stories(rows):
 
 
 def bind_operations(app, library):
+    bind_apify(app)
     # Feed writes must remain independent of the multi-hour asset scan.
     feed_path = Path(app.config['DATA_DIR']) / 'operations.sqlite3'
 
@@ -316,7 +318,7 @@ def bind_operations(app, library):
                        shop_guide=dict(title=guide, url='https://newsroom.tiktok.com/' + slug),
                        news_all=list(unique_stories(sorted(news, key=lambda row: -row['time'])))[:30],
                        news_updated=news_updated, news_retrying=news_attempted > (news_updated or 0),
-                       patterns=patterns, trends=cases[:12], trends_updated=cases_updated,
+                       apify=app.extensions['apify'].board(patterns), patterns=patterns, trends=cases[:12], trends_updated=cases_updated,
                        trends_retrying=cases_attempted > (cases_updated or 0),
                        pins=pins, keywords=words, regional_query=LOCALES[market][2],
                        pin_source=cfg['source'], phone_upcoming=upcoming, phone_history=past,
