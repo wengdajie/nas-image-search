@@ -26,6 +26,8 @@
 
 首页汇总手机新品、节日日历、跨境资讯、品牌畅销系列、流行图案和壁纸。钉钉、企业微信和飞书可按频道定时推送每日新增、趋势和 8 个站点的活动。
 
+**TikTok 全站热榜**　自动同步 [EinzzCookie / TikTok-Trends](https://huggingface.co/datasets/EinzzCookie/TikTok-Trends/tree/main) 的话题、视频和创作者榜单。保留北京时间近 7 天的所有历史批次，按原顺序展示，含达人作品和来源链接。每小时检查更新，主站不可用时尝试 HF Mirror，不消耗 Apify 额度。
+
 **TikTok 七日选题**　通过 [Apify Creative Center](https://apify.com/cliqtomedia/tiktok-creative-center) 采集行业标签，按机型、风格和 IP 筛选，展示热度曲线、图案搭配、POD 搜索词和视频标签。搜索词用于选题，需在 TikTok Shop 验证。
 
 管理设置 → 趋势 → 配置令牌和 1–4 个站点。默认美国、墨西哥、巴西、德国。北京时间每日 08:00 后采集，每站最多 20 条、单次上限 $0.036、每账期预留上限 $4.50。密钥仅在服务端保存，未配置时不发起采集。

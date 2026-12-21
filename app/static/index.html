@@ -16,6 +16,8 @@
   <link rel="stylesheet" href="/static/apify.css">
   <script defer src="/static/apify.js"></script>
   <script defer src="/static/radar-admin.js"></script>
+  <link rel="stylesheet" href="/static/tiktok-feed.css">
+  <script defer src="/static/tiktok-feed.js"></script>
   <script defer src="/static/details.js"></script>
   <script defer src="/static/ai-workbench.js"></script>
   <script defer src="/static/ai-workflows.js"></script>
@@ -149,6 +151,26 @@
           <div id="pod-cards"></div>
           <div class="pod-foot"><span>来源 · TikTok Creative Center via Apify　曲线为相对热度，非店铺搜索量或销量。图案为设计参考。</span>
           <button type="button" class="text-button" id="pod-more">展开全部</button></div>
+        </section>
+        <section class="tk-board" aria-labelledby="tk-title">
+          <div class="pattern-head">
+            <div><h3 id="tk-title">TikTok · 全站热榜</h3>
+            <p class="feedback" id="tk-status" role="status">读取近七日榜单…</p></div>
+            <div class="tk-selectors">
+              <label>站点<select id="tk-site"></select></label>
+              <label>批次（北京时间）<select id="tk-batch"></select></label>
+            </div>
+          </div>
+          <div class="tk-switches">
+            <div class="pattern-filters" id="tk-types" aria-label="榜单类型"></div>
+            <div class="pattern-filters" id="tk-days" aria-label="近七日"></div>
+          </div>
+          <div id="tk-items"></div>
+          <div class="tk-footer">
+            <a class="text-button" href="https://huggingface.co/datasets/EinzzCookie/TikTok-Trends/tree/main" target="_blank" rel="noopener noreferrer">EinzzCookie / TikTok-Trends ↗</a>
+            <span id="tk-sync"></span>
+            <a class="text-button" id="tk-original" target="_blank" rel="noopener noreferrer" hidden>本批原始数据 ↗</a>
+          </div>
         </section>
         <section aria-labelledby="hot-heading">
           <div class="pattern-head">
@@ -749,6 +771,10 @@
       <p id="detail-label-status" class="feedback" role="status"></p>
     </form>
     <ul id="detail-preview-images" class="detail-preview-images"></ul>
+  </dialog>
+  <dialog id="tk-modal" aria-labelledby="tk-name">
+    <div class="section-top"><h3 id="tk-name"></h3><form method="dialog"><button class="button secondary">关闭</button></form></div>
+    <div id="tk-content"></div>
   </dialog>
   <div id="toast" class="toast" role="status" hidden></div>
 </body>

@@ -15,6 +15,7 @@ from .events import MARKETS, local_day
 from .markets import CASE_KEYWORDS
 from .pattern_feed import board
 from .apify_trends import bind_apify
+from .tiktok_feed import bind_tiktok_feed
 from .pinterest_public import TRENDS_URL
 from .phone_case_feed import (CASE_SIGNAL, FEED_ERRORS, LOCALES, case_news, fetch, plain,
                               public_url, rss, timestamp, SHOP_SIGNAL, shop_news, newsroom, trade_news)
@@ -172,6 +173,7 @@ def unique_stories(rows):
 
 def bind_operations(app, library):
     bind_apify(app)
+    bind_tiktok_feed(app)
     # Feed writes must remain independent of the multi-hour asset scan.
     feed_path = Path(app.config['DATA_DIR']) / 'operations.sqlite3'
 
