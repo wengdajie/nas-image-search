@@ -26,7 +26,11 @@
 
 首页汇总手机新品、节日日历、跨境资讯、品牌畅销系列、流行图案和壁纸。钉钉、企业微信和飞书可按频道定时推送每日新增、趋势和 8 个站点的活动。
 
-**TikTok 全站热榜**　自动同步 [EinzzCookie / TikTok-Trends](https://huggingface.co/datasets/EinzzCookie/TikTok-Trends/tree/main) 的话题、视频和创作者榜单。保留北京时间近 7 天的所有历史批次，按原顺序展示，含达人作品和来源链接。每小时检查更新，主站不可用时尝试 HF Mirror，不消耗 Apify 额度。
+**世界时间与汇率**　14 个站点城市时钟，按当地时区显示日期和时间。每 5 分钟检查[中国银行牌价](https://www.boc.cn/sourcedb/whpj/)，显示每单位外币折合人民币的买卖均价。现钞与[每日备用报价](https://www.exchangerate-api.com/)单独标注，仅供参考。
+
+**手机新品**　每 30 分钟同步 IT之家、GSMArena、Gizmochina 和 FoneArena，按机型、品牌搜索，区分发布报道、新品预告和待核实爆料。最多保留近 90 天的 400 条报道。
+
+**TikTok 全站热榜**　预载各站最新榜单，历史批次和达人作品按需加载。源站采集出错时，可核对原始文件或切换视频榜。　自动同步 [EinzzCookie / TikTok-Trends](https://huggingface.co/datasets/EinzzCookie/TikTok-Trends/tree/main) 的话题、视频和创作者榜单。保留北京时间近 7 天的所有历史批次，按原顺序展示，含达人作品和来源链接。每小时检查更新，主站不可用时尝试 HF Mirror，不消耗 Apify 额度。
 
 **TikTok 七日选题**　通过 [Apify Creative Center](https://apify.com/cliqtomedia/tiktok-creative-center) 采集行业标签，按机型、风格和 IP 筛选，展示热度曲线、图案搭配、POD 搜索词和视频标签。搜索词用于选题，需在 TikTok Shop 验证。
 

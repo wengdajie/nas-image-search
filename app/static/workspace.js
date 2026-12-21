@@ -49,6 +49,7 @@ catalogAction(byId("market-settings"), async data => {
   const input = {enabled:data.has("enabled"), hours:Number(data.get("hours")),
     keywords:data.get("keywords").split(/\r?\n/).map(word => word.trim()).filter(Boolean)};
   await api("/api/admin/market", {method:"POST", headers:workspaceHeaders(), body:JSON.stringify(input)});
+  homeResponses.clear();
   feedback("catalog-feedback","更新计划已保存。");
   loadMarket();
 });

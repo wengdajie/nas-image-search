@@ -18,6 +18,8 @@
   <script defer src="/static/radar-admin.js"></script>
   <link rel="stylesheet" href="/static/tiktok-feed.css">
   <script defer src="/static/tiktok-feed.js"></script>
+  <link rel="stylesheet" href="/static/market-live.css">
+  <script defer src="/static/market-live.js"></script>
   <script defer src="/static/details.js"></script>
   <script defer src="/static/ai-workbench.js"></script>
   <script defer src="/static/ai-workflows.js"></script>
@@ -53,6 +55,16 @@
           <button type="button" class="button primary" id="export-brief" disabled>导出站点简报</button>
         </div>
       </header>
+      <section class="world-strip" aria-labelledby="world-title">
+        <div class="world-heading"><h2 id="world-title">世界时钟 · 人民币汇率</h2>
+          <span id="world-status" role="status"></span>
+          <button type="button" id="world-all" aria-expanded="false">全部站点 ▾</button>
+        </div>
+        <div id="world-clocks"></div>
+        <div class="world-meta"><span>1 单位外币折合人民币 · 箭头与上次报价比较</span>
+          <span><a href="https://www.boc.cn/sourcedb/whpj/" target="_blank" rel="noopener noreferrer">中行买卖均价 ↗</a> · <a href="https://www.exchangerate-api.com/" target="_blank" rel="noopener noreferrer">备用 ExchangeRate-API ↗</a></span>
+        </div>
+      </section>
       <section class="ops-library trend-panel" aria-labelledby="today-library">
         <div><h2 id="today-library">图库动态</h2><p id="today-index-status" class="feedback" role="status"></p></div>
         <dl class="overview-metrics">
@@ -87,7 +99,14 @@
           </section>
         <section class="trend-panel" aria-labelledby="launch-heading">
           <div class="section-top"><h2 id="launch-heading">📱 手机新品发布</h2></div>
-          <p class="feedback">关注已公布的发布和展会日期，按机型核对开孔、磁吸和折叠结构。</p>
+          <div class="launch-controls">
+            <input id="launch-search" type="search" aria-label="搜索机型或品牌" placeholder="搜索机型、品牌或发布关键词">
+            <select id="launch-kind" aria-label="资讯类型"><option value="">全部资讯</option><option>官方公告</option><option>发布报道</option><option>新品预告</option><option>爆料待核实</option></select>
+          </div>
+          <p id="launch-state" class="feedback" role="status"></p>
+          <ul id="launch-live" class="radar-items"></ul>
+          <button id="launch-more" type="button" class="text-button" hidden>查看更多</button>
+          <h3 class="launch-subtitle">发布会与行业日程</h3>
           <ul id="phone-upcoming" class="radar-items"></ul>
           <ul id="phone-latest" class="radar-items"></ul>
           <details><summary>近期发布与品牌动态</summary><ul id="phone-history" class="radar-items"></ul></details>

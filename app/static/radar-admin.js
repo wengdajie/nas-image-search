@@ -75,6 +75,19 @@ function renderEvents() {
   byId("event-filters").hidden = !expandedEvents;
 }
 
+// Switching back to a market within a minute should not compete with the scanner.
+const homeResponses=new Map();
+async function homeData(url,controller) {
+  const last=homeResponses.get(url);
+  if(last&&Date.now()-last.at<55000) return last.data;
+  const data=await api(url,{signal:controller.signal});
+  if(!controller.signal.aborted) {
+    if(homeResponses.size>=24) homeResponses.delete(homeResponses.keys().next().value);
+    homeResponses.set(url,{at:Date.now(),data});
+  }
+  return data;
+}
+
 async function loadOverview() {
   const market = marketSelect.value;
   overviewRequest?.abort();
@@ -83,7 +96,7 @@ async function loadOverview() {
   try {
     const params = new URLSearchParams({market});
     if (expandedEvents && eventYear.value) params.set("year",eventYear.value);
-    const data = await api("/api/events?" + params, {signal:controller.signal});
+    const data = await homeData("/api/events?" + params,controller);
     if (overviewRequest !== controller) return;
     if (!params.has("year")) {
       dailyOverview = data;
@@ -309,7 +322,7 @@ async function loadOperations() {
   operationsRequest = controller;
   const market = marketSelect.value;
   try {
-    const data = await api("/api/operations?" + new URLSearchParams({market}), {signal:controller.signal});
+    const data = await homeData("/api/operations?" + new URLSearchParams({market}),controller);
     if (operationsRequest !== controller) return;
     operationsData = data;
     renderShoot();
@@ -322,6 +335,7 @@ async function loadOperations() {
       launchRow({...row, kind: "最近发布"})));
     byId("phone-history").replaceChildren(...data.phone_history.slice(1).map(launchRow), ...data.phone_news.map(row =>
       operationRow(row.title, [row.source, dateText(row.time), "官方公告"].join(" · "), row.url)));
+    window.dispatchEvent(new CustomEvent("phone-reports",{detail:data}));
     renderKeywords(data);
     renderPatternBoard(data);
     showPodRadar(data);

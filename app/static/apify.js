@@ -137,6 +137,7 @@ catalogAction(byId("pod-settings"),async data=>{
   payload.sites=data.getAll("sites");
   await api("/api/admin/apify",{method:"POST",headers:workspaceHeaders(),body:JSON.stringify(payload)});
   await loadPodSettings();
+  homeResponses.clear();
   feedback("catalog-feedback","已保存。后台每 5 分钟检查采集计划。");
   loadOperations();
 });

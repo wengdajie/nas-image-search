@@ -3,9 +3,10 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from threading import Thread
+from threading import Lock, Thread
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
+import gzip
 import json
 import logging
 import re
@@ -64,10 +65,27 @@ def pack(kind, document):
     return len(items), zlib.compress(json.dumps(items,ensure_ascii=False,separators=(',',':'),allow_nan=False).encode(),3)
 
 
+def summaries(items,kind):
+    out=[]
+    for row in items:
+        brief={k:row[k] for k in ('Title','Desc','ScoreSeries','Play','ItemName','ItemId','UniqueId','NickName',
+               'PlayCount','LikeCount','FollowerCount','BioDescription','IsVerified') if k in row}
+        if not brief.get('UniqueId') and row.get('Author'):
+            brief['UniqueId']=row['Author'].get('UniqueId')
+        image=row
+        if kind=='creator':
+            image=(row.get('ProfileVideoList') or [{}])[0]
+        brief['CoverOrigin']=(image.get('CoverOrigin') or image.get('CoverCropped') or [])[:1]
+        out.append(brief)
+    return out
+
+
 class Feed:
     def __init__(self,root):
         self.path = Path(root)/'tiktok-feed.sqlite3'
         self.retry = {}
+        self.bundle = None
+        self.bundle_lock = Lock()
         with closing(self.connect()) as db:
             db.executescript('''
                 PRAGMA journal_mode=WAL;
@@ -134,6 +152,42 @@ class Feed:
             count = db.execute('SELECT count(*) FROM snapshots').fetchone()[0]
         return count>=len(files)
 
+    def latest(self):
+        # Serialize cold builds across the background worker and HTTP threads.
+        with self.bundle_lock:
+            return self._latest()
+
+    def _latest(self):
+        # One query for the time selector metadata and one indexed lookup per
+        # default batch. Read the heavy creator video lists only on demand.
+        days=window(time.time())
+        with closing(self.connect()) as db:
+            version=db.execute('SELECT checked,expected FROM sync WHERE id=1').fetchone()
+            size=db.execute('SELECT count(*) FROM snapshots WHERE date BETWEEN ? AND ?', (days[-1],days[0])).fetchone()[0]
+            key=(days[0],version,size)
+            cached=self.bundle
+            if cached and cached[0]==key:
+                return cached[1]
+            sites=dict(SITES)
+            groups={}
+            rows=db.execute('SELECT site,kind,date,stamp,n,path FROM snapshots WHERE date BETWEEN ? AND ? ORDER BY stamp DESC',
+                            (days[-1],days[0]))
+            for site,kind,date,stamp,n,path in rows:
+                sites.setdefault(site,site)
+                group=groups.setdefault((site,kind),dict(site=site,kind=kind,days=days,sites=sites,
+                    batches={d:[] for d in days},checked=version[0] if version else None,
+                    total=version[1] if version else None,cached=size,items=[]))
+                group['batches'][date].append(dict(stamp=stamp,count=max(n,0),error=n<0))
+                if not group.get('path') or (n>0 and not group.get('available')):
+                    group.update(date=date,stamp=stamp,path=path,available=n>0)
+            for group in groups.values():
+                if group['available']:
+                    blob=db.execute('SELECT content FROM snapshots WHERE path=?',(group['path'],)).fetchone()[0]
+                    group['items']=summaries(json.loads(zlib.decompress(blob)),group['kind'])
+        packed=gzip.compress(json.dumps(list(groups.values()),ensure_ascii=False,separators=(',',':')).encode(),compresslevel=3)
+        self.bundle=(key,packed)
+        return packed
+
     def read(self,site,kind,date=None,stamp=None):
         days=window(time.time())
         with closing(self.connect()) as db:
@@ -168,12 +222,30 @@ def bind_tiktok_feed(app):
     from flask import jsonify, request
     feed=Feed(app.config['DATA_DIR'])
 
+    @app.get('/api/tiktok-feed/latest')
+    def latest():
+        packed=feed.latest()
+        use_gzip=request.accept_encodings['gzip']>0
+        response=app.response_class(packed if use_gzip else gzip.decompress(packed),mimetype='application/json')
+        if use_gzip:
+            response.headers['Content-Encoding']='gzip'
+        response.headers['Vary']='Accept-Encoding'
+        return response
+
     @app.get('/api/tiktok-feed')
     def snapshots():
         params=request.args
         try:
-            return jsonify(feed.read(params.get('site','US'),params.get('kind','topic'),params.get('date'),
-                                      int(params['stamp']) if 'stamp' in params else None))
+            data=feed.read(params.get('site','US'),params.get('kind','topic'),params.get('date'),
+                           int(params['stamp']) if 'stamp' in params else None)
+            if params.get('compact')=='1':
+                data['items']=summaries(data['items'],data['kind'])
+            elif 'creator' in params:
+                i=int(params['creator'])
+                if data['kind']!='creator' or not 0<=i<len(data['items']):
+                    raise ValueError
+                data['items']=[data['items'][i]]
+            return jsonify(data)
         except ValueError:
             return jsonify(error='请选择近七天内已有的站点和批次'),400
 
@@ -184,6 +256,10 @@ def bind_tiktok_feed(app):
             except Exception as exc:
                 LOG.warning('TikTok dataset sync: %s',type(exc).__name__)
                 complete=False
+            try:
+                feed.latest()
+            except Exception as exc:
+                LOG.warning('TikTok summary cache: %s',type(exc).__name__)
             time.sleep(3600 if complete else 300)
 
     if app.config['START_SCANNER']:
