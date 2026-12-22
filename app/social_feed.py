@@ -1,4 +1,5 @@
 """Public-only snapshot producer. Runs in CI with the Python standard library."""
+from datetime import datetime, timezone, timedelta
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from html import unescape
@@ -105,7 +106,17 @@ def collect(job):
             continue
     if platform == 'x':
         rows = [r for r in rows if r['source'].casefold() in ('x','x.com')]
-    return job,post_topics(rows,platform,now)
+    result = post_topics(rows,platform,now)
+    if platform == 'tiktok':
+        # Retain the actual post day. Never copy a weekly total into a daily cell.
+        days = defaultdict(list)
+        for row in rows:
+            day = datetime.fromtimestamp(row['time'],timezone(timedelta(hours=8))).date()
+            days[day.isoformat()].append(row)
+        result['days'] = {day:[dict(title=r['title'],count=r['count'],time=r['time'])
+                             for r in post_topics(posts,platform,now)['items']]
+                          for day,posts in days.items()}
+    return job,result
 
 
 def generate():

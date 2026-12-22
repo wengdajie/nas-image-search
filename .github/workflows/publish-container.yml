@@ -58,6 +58,7 @@ jobs:
           docker run --rm --interactive --network none --entrypoint python nas-gallery-smoke - < tests/test_tiktok_feed.py
           docker run --rm --interactive --network none --entrypoint python nas-gallery-smoke - < tests/test_market_live.py
           docker run --rm --interactive --network none --entrypoint python nas-gallery-smoke - < tests/test_social_feed.py
+          docker run --rm --interactive --network none --entrypoint python nas-gallery-smoke - < tests/test_daily_topics.py
           storage=$(mktemp -d)
           mkdir "$storage/data" "$storage/thumbnails" "$storage/previous-data"
           # Preserve a committed row that exists only in the WAL. The old mount

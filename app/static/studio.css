@@ -355,16 +355,6 @@ main.frame:has(> #ai-workspace:not([hidden])) { width:min(100% - 48px,1840px); }
 .shop-reference { font-size:.86rem; border-top:1px solid var(--line); padding-top:12px; gap:8px; }
 .shop-reference span { background:#e7efdc; color:#365533; padding:3px 7px; font-size:.75rem; border-radius:5px; font-weight:650; }
 .shop-reference a { color:var(--blue); text-underline-offset:3px; }
-.shoot-card { background:#1e352b; color:#fffef1; border-radius:13px; padding:21px 23px; position:relative; isolation:isolate; overflow:hidden; }
-.shoot-art { position:absolute; z-index:-1; right:8px; top:14%; width:31%; max-height:80%; }
-.shoot-card .section-top,.shoot-card > p,.shoot-card > strong { width:68%; }
-.shoot-card > strong { display:block; font-size:1.2rem; line-height:1.48; margin:14px 0 6px; }
-.shoot-card p { font-size:.89rem; line-height:1.7; color:#e0e7de; }
-#home-workspace .shoot-card h2,.shoot-card a,.shoot-card .text-button { color:#d9eca8; }
-.shoot-card .ops-actions { margin-top:18px; gap:16px; }
-.shoot-card a { font-size:.82rem; text-underline-offset:4px; }
-.shoot-card #shoot-search { color:#203528; background:#e0edbc; text-decoration:none; padding:7px 12px; border-radius:7px; font-weight:650; }
-.shoot-card textarea { width:100%; min-height:90px; margin-top:10px; }
 .ops-stack .radar-items li { font-size:.93rem; padding:10px 0; line-height:1.42; }
 .ops-stack small { color:var(--muted); font-size:.79rem; margin-top:3px; }
 .overview-events { flex:1; }
@@ -376,8 +366,6 @@ main.frame:has(> #ai-workspace:not([hidden])) { width:min(100% - 48px,1840px); }
 @media(max-width:1000px) {
   .overview-metrics { flex-basis:340px; }
   .ops-board { grid-template-columns:repeat(2,minmax(0,1fr)); }
-  .shoot-art { display:none; }
-  .shoot-card .section-top,.shoot-card > p,.shoot-card > strong { width:100%; }
 }
 @media(max-width:800px) {
   .ops-board { grid-template-columns:minmax(0,1fr); }
@@ -390,7 +378,7 @@ main.frame:has(> #ai-workspace:not([hidden])) { width:min(100% - 48px,1840px); }
   .workspace-tabs button { padding:8px 4px; white-space:nowrap; font-size:.78rem; }
   .workspace-tabs { overflow-x:auto; max-width:100%; }
   .ops-stack { display:contents; }
-  .shoot-card { grid-row:2; }
+  .pod-radar { grid-row:2; }
   .overview-events { grid-row:3; }
 }
 .ops-controls { display:flex; gap:8px; flex-wrap:wrap; margin:10px 0; }

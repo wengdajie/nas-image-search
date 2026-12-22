@@ -1,14 +1,16 @@
 "use strict";
-const pod = {site:"", group:"rising", all:false, data:null};
+const pod = {site:"", date:"", cache:new Map(), pool:new Map()};
 const podStatuses = {ok:"同步完成", off:"采集已关闭", unset:"待管理员配置令牌",
   running:"正在采集",starting:"正在启动",pending:"待采集或额度不足",unknown:"请求未确认，今日不重试",
   failed:"采集失败",empty:"本次未返回标签"};
 function resetPodRadar() {
-  Object.assign(pod,{site:"",group:"rising",all:false,data:null});
-  byId("pod-radar").hidden=true;
+  pod.pool.clear();
+  selectPod(byId("event-market").value);
 }
 
 function podChart(card) {
+  if(card.source!=="apify") return element("span","pod-badge",
+    {posts:"公开帖",topic:"TikTok 热榜",video:"视频样本"}[card.source]);
   const wrap=element("div","pod-chart");
   const delta=card.delta;
   if (delta===null) return element("span","feedback","7 日数据不足");
@@ -45,18 +47,31 @@ function podCopy(text,caption) {
 function podCard(card, pool) {
   const root=element("article","pod-card");
   const head=element("div","pod-head");
-  head.append(patternLink("https://www.tiktok.com/tag/"+encodeURIComponent(card.tag),"#"+card.tag+" ↗"),podChart(card));
+  const topic=card.source==="topic";
+  head.append(patternLink((topic?"https://www.tiktok.com/search?q=":"https://www.tiktok.com/tag/")+
+    encodeURIComponent(card.tag),(topic?"":"#")+card.tag+" ↗"),podChart(card));
   const number=value=>Number.isFinite(value)?value.toLocaleString("zh-CN"):"—";
   const detail=element("div","pod-detail");
-  detail.append(head,element("div","feedback","行业 #"+(card.rank??"—")+" · "+number(card.posts)+" 帖 · "+number(card.views)+" 浏览"));
+  const stats={
+    topic:"话题 #"+card.rank+" · "+number(card.views)+" 播放",
+    posts:number(card.posts)+" 条公开帖提及",
+    video:number(card.posts)+" 个视频 · "+number(card.views)+" 累计播放",
+    apify:"行业 #"+(card.rank??"—")+" · "+number(card.posts)+" 帖 · "+number(card.views)+" 浏览"
+  };
+  detail.append(head,element("div","feedback",stats[card.source]));
   if (card.kind) {
     const group=element("div","pod-pics");
-    for (const url of card.pics) {
-      const row=pool.get(url);
-      if(!row) continue;
+    const score=row=>card.motifs.reduce((sum,tag,i)=>sum+(row.tags?.includes(tag)?card.motifs.length-i:0),0);
+    const images=[...pool.values()].filter(r=>r.image&&score(r)).sort((a,b)=>score(b)-score(a));
+    for (const row of images.slice(0,2)) {
       const btn=catalogButton("",()=>openPattern(row,null));
       btn.title="查看图案 · "+row.title;
-      btn.append(patternPhoto(row));
+      const photo=patternPhoto(row);
+      photo.querySelector("img").addEventListener("error",()=>{
+        btn.remove();
+        if(!group.childElementCount) group.remove();
+      });
+      btn.append(photo);
       group.append(btn);
     }
     if (group.childElementCount) root.append(group);
@@ -65,7 +80,7 @@ function podCard(card, pool) {
     info.append(element("strong","",card.ip?card.ip+" · 需核实授权":card.kind+"搭配"),
                 patternSearch("pinterest",theme.replaceAll(" / "," ")+" 手机壳 图案",theme+" ↗",pod.site));
     detail.append(info);
-    if(card.group==="rising") {
+    if(card.phrase) {
       detail.append(element("div","pod-phrase",card.phrase));
       const actions=element("div","pod-actions");
       actions.append(element("span","feedback",card.model_source),podCopy(card.phrase,"复制搜索词"),
@@ -79,36 +94,110 @@ function podCard(card, pool) {
   return root;
 }
 
-function showPodRadar(data) {
-  if(!data.apify?.length) return resetPodRadar();
-  pod.data=data;
-  const current=data.apify.find(r=>r.site===(pod.site||data.market))||data.apify[0];
-  pod.site=current.site;
-  byId("pod-radar").hidden=false;
-  const count=current.cards.length;
-  const info=[current.sites[pod.site]+"站",current.date, count+" 个标签",podStatuses[current.state],
-    current.date&&current.state!=="ok"?"显示上次快照":"", data.market!==pod.site?"独立站点数据":""];
-  label("pod-meta",info.filter(Boolean).join(" · "));
-  byId("pod-sites").replaceChildren(...data.apify.map(r=>patternButton(r.sites[r.site],r.site===pod.site,()=>{
-    Object.assign(pod,{site:r.site,group:"rising",all:false});showPodRadar(data);
-  })));
-  const groups={rising:"上升选题",watch:"观察",raw:"未匹配"};
-  const rows=key=>current.cards.filter(c=>c.group===key);
-  byId("pod-tabs").replaceChildren(...Object.entries(groups).map(([key,title])=>
-    patternButton(title+" · "+rows(key).length,key===pod.group,()=>{
-      pod.group=key;pod.all=false;showPodRadar(data);
-    })));
-  const selected=rows(pod.group);
-  const pool=new Map(["hot","motifs","wallpapers","scenes"].flatMap(k=>data.patterns[k]||[]).map(r=>[r.image,r]));
-  label("pod-note",!selected.length ? (count?"该组暂无标签，可切换分组或站点。":"尚无可用数据。") :
-    pod.group==="rising"?"末两日平均热度高于第 3、4 日。建议搜索词需在 TikTok Shop 验证。":
-    pod.group==="watch"?"热度持平、回落或曲线不足 7 天，暂不推荐上架。":"行业榜原始标签，尚未匹配机型或风格。可在管理设置补充映射。");
-  byId("pod-cards").replaceChildren(...selected.slice(0,pod.all?20:4).map(c=>podCard(c,pool)));
-  const more=byId("pod-more");
-  more.hidden=selected.length<=4;
-  more.textContent=pod.all?"收起":"展开全部 "+selected.length+" 项";
-  more.onclick=()=>{pod.all=!pod.all;showPodRadar(data);};
+function podChoices(group) {
+  const cards=pod.current?.cards||[];
+  if(group==="ideas") return cards.filter(c=>c.kind);
+  return cards.filter(c=>c.group===group);
 }
+
+function podBrief(market) {
+  if(pod.current?.site!==market) return [];
+  return podChoices("ideas").slice(0,5).map(c=>[pod.current.date,"#"+c.tag,
+    c.motifs.join(" / "),c.phrase].filter(Boolean).join(" · "));
+}
+
+function showPodRadar(data) {
+  pod.pool=new Map(["hot","motifs","wallpapers","scenes"].flatMap(k=>data.patterns?.[k]||[]).map(r=>[r.image,r]));
+  if(pod.current) drawDaily();
+}
+
+function drawDaily() {
+  const current=pod.current;
+  if(!current) return;
+  const picker=byId("pod-sites");
+  if(!picker.options.length) {
+    for(const [code,name] of Object.entries(current.sites)) picker.add(new Option(name,code));
+  }
+  picker.value=current.site;
+  label("pod-meta",current.sites[current.site]+" · "+current.date+" · 北京时间 · "+current.cards.length+" 个标签");
+  byId("pod-days").replaceChildren(...current.days.map((day,i)=>{
+    const button=patternButton(i===0?"今天":i===1?"昨天":day.slice(5).replace("-","/"),day===current.date,
+      ()=>selectPod(current.site,i?day:""));
+    button.disabled=i>0&&!current.available.includes(day);
+    button.title=day+(button.disabled?" · 暂无样本":"");
+    return button;
+  }));
+  const groups={ideas:"图案搭配",rising:"上升",watch:"观察",raw:"未匹配"};
+  if(!pod.group||!podChoices(pod.group).length) pod.group=podChoices("ideas").length?"ideas":"raw";
+  byId("pod-tabs").replaceChildren(...Object.entries(groups).map(([key,title])=>{
+    const count=podChoices(key).length;
+    const btn=patternButton(title+" "+count,key===pod.group,()=>{
+      pod.group=key;pod.all=false;drawDaily();
+    });
+    btn.disabled=!count;
+    return btn;
+  }));
+  const selected=podChoices(pod.group);
+  const note={ideas:"从当日热榜、达人作品和公开帖提取图案方向。",rising:"Apify 七日曲线 · 末两日均值高于第 3、4 日。",
+    watch:"Apify 七日曲线持平、回落或数据不足。",raw:"暂无匹配的图案，可在管理设置补充标签映射。"};
+  label("pod-note",selected.length?note[pod.group]:current.cards.length?"当前分组暂无选题。":"当天暂无样本，可切换日期。");
+  const grid=byId("pod-cards");
+  grid.replaceChildren(...selected.slice(0,pod.all?selected.length:2).map(c=>podCard(c,pod.pool)));
+  if(!pod.all) grid.scrollTop=0;
+  const more=byId("pod-more");
+  more.hidden=selected.length<=2;
+  more.textContent=pod.all?"收起":"展开全部 "+selected.length+" 项";
+  more.onclick=()=>{pod.all=!pod.all;drawDaily();};
+}
+
+function selectPod(site,date="") {
+  Object.assign(pod,{site,date,group:"",all:false,current:null});
+  byId("pod-cards").replaceChildren();
+  byId("pod-tabs").replaceChildren();
+  byId("pod-days").replaceChildren();
+  byId("pod-sites").value=site;
+  byId("pod-more").hidden=true;
+  label("pod-meta","正在读取每日选题…");
+  label("pod-note","");
+  loadDaily();
+}
+
+async function loadDaily() {
+  pod.request?.abort();
+  const ctl=pod.request=new AbortController();
+  const today=new Date(Date.now()+28800000).toISOString().slice(0,10);
+  if(pod.date && pod.date<new Date(Date.now()+28800000-6*86400000).toISOString().slice(0,10)) {
+    pod.date=""; pod.group="";
+  }
+  const key=pod.site+"/"+(pod.date||today);
+  const hit=pod.cache.get(key);
+  if(hit&&hit.data.days[0]===today&&Date.now()-hit.at<240000) {
+    pod.current=hit.data;drawDaily();return;
+  }
+  const params=new URLSearchParams({site:pod.site});
+  if(pod.date) params.set("date",pod.date);
+  try {
+    const data=await api("/api/daily-topics?"+params,{signal:ctl.signal});
+    if(ctl!==pod.request) return;
+    if(pod.cache.size>=24) pod.cache.delete(pod.cache.keys().next().value);
+    pod.cache.set(key,{at:Date.now(),data});
+    if(pod.current && (pod.current.date!==data.date||!pod.current.cards.length)) {
+      pod.group="";pod.all=false;
+    }
+    pod.current=data;
+    drawDaily();
+  } catch(error) {
+    if(ctl!==pod.request) return;
+    if(error.status===400&&pod.date) return selectPod(pod.site);
+    label("pod-note","暂时无法更新 · "+error.message);
+    if(!pod.current) label("pod-meta","等待重试");
+  }
+}
+
+byId("pod-sites").onchange=event=>selectPod(event.target.value,pod.date);
+document.addEventListener("DOMContentLoaded",()=>selectPod(byId("event-market").value));
+setInterval(()=>{if(!document.hidden&&state.view==="home") loadDaily();},300000);
+document.addEventListener("visibilitychange",()=>{if(!document.hidden&&state.view==="home") loadDaily();});
 
 async function loadPodSettings() {
   const form=byId("pod-settings");
@@ -137,6 +226,8 @@ catalogAction(byId("pod-settings"),async data=>{
   payload.sites=data.getAll("sites");
   await api("/api/admin/apify",{method:"POST",headers:workspaceHeaders(),body:JSON.stringify(payload)});
   await loadPodSettings();
+  pod.cache.clear();
+  loadDaily();
   homeResponses.clear();
   feedback("catalog-feedback","已保存。后台每 5 分钟检查采集计划。");
   loadOperations();

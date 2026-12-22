@@ -31,7 +31,7 @@ briefButton.onclick = () => {
   const story = row => [row.title, row.source, dateText(row.time), row.url].filter(Boolean).join(" · ");
   section("TikTok Shop · 近 7 天", data.shop.map(row => (row.fresh ? "24h · " : "") + story(row)));
   section("官方解读", [data.shop_guide.title + " " + data.shop_guide.url]);
-  section("手机壳短视频脚本", [byId("shoot-text").value, byId("shoot-search").href]);
+  section("TikTok · 每日图案选题", podBrief(market));
   section("未来 30 天活动与节日", items.filter(item => item.days >= 0 && item.days <= 30)
     .map(item => [item.date, item.name, item.local, item.themes].filter(Boolean).join(" · ")));
   section("手机发布与展会", data.phone_upcoming.map(item => [item.date, item.title, item.note, item.url].join(" · ")));
@@ -100,7 +100,6 @@ async function loadOverview() {
     if (overviewRequest !== controller) return;
     if (!params.has("year")) {
       dailyOverview = data;
-      renderShoot();
       updateBriefButton();
     }
     label("market-date", data.today + " · " + marketSelect.selectedOptions[0].textContent);
@@ -130,11 +129,8 @@ async function loadOverview() {
 marketSelect.onchange = () => {
   dailyOverview = null;
   operationsData = null;
-  shootIndex = 0;
   newsPage = 0;
   byId("shop-pages").hidden = true;
-  byId("shoot-text").hidden = true;
-  renderShoot();
   byId("shop-guide").removeAttribute("href");
   label("shop-guide", "读取官方资料…");
   updateBriefButton();
@@ -178,53 +174,6 @@ function feedStatus(description, updated, retrying) {
   return [description, updated ? "最近同步 " + dateText(updated) : "", retrying ? "等待重试" : ""]
     .filter(Boolean).join(" · ");
 }
-
-const localHooks = {
-  MX: "¿Cuál elegirías?", BR: "Qual você escolheria?", DE: "Welche Hülle passt zu dir?",
-  FR: "Tu préfères laquelle ?", JP: "どっちのケースが好き？"
-};
-let shootIndex = 0;
-function renderShoot() {
-  const market = marketSelect.value;
-  const events = (dailyOverview?.items || []).filter(item => item.themes && item.days <= 45).slice(0, 4);
-  const themes = [...events, {name:"透明壳叠色", themes:"原机色、透明印花", local:"clear"},
-    {name:"磁吸支架", themes:"支架开合、横竖屏切换", local:"MagSafe"}];
-  const shot = themes[shootIndex % themes.length];
-  const hook = localHooks[market] || "Which case would you pick?";
-  const query = [operationsData?.regional_query || "phone case", shot.local].join(" ");
-  const title = shot.name + " · " + shot.themes;
-  const script = shot.local === "MagSafe" ? "先拍支架一秒展开，再横竖切换展示追剧和视频通话，最后并排展示两款配色。" :
-    shot.local === "clear" ? "用同一款透明印花壳套上两台不同颜色的手机。贴近镜头展示叠色，再左右分屏让观众投票。" :
-    "前 3 秒用「" + shot.themes.split("、")[0] + "」做遮镜转场，切到手机壳同款印花。最后并排展示两种配色，让观众选 A 或 B。";
-  label("shoot-name", title);
-  label("shoot-script", script + "  “" + hook + "”");
-  byId("shoot-search").href = "https://www.tiktok.com/search?q=" + encodeURIComponent(query);
-  byId("shoot-text").value = [title, script, hook, query].join("\n");
-}
-byId("next-shoot").onclick = () => {
-  shootIndex++;
-  byId("shoot-text").hidden = true;
-  renderShoot();
-};
-byId("copy-shoot").onclick = async () => {
-  const field = byId("shoot-text");
-  try {
-    if (navigator.clipboard) await navigator.clipboard.writeText(field.value);
-    else {
-      field.hidden = false;
-      field.select();
-      if (!document.execCommand("copy")) throw new Error();
-    }
-    field.hidden = true;
-    label("copy-shoot", "已复制 ✓");
-  } catch {
-    field.hidden = false;
-    field.select();
-    label("copy-shoot", "请手动复制");
-  }
-  setTimeout(() => label("copy-shoot", "复制脚本"), 2000);
-};
-renderShoot();
 
 const marketSignals = {MX:/méxico|mexico|mexican|buen fin/i, BR:/brasil|brazil/i, DE:/deutsch|german/i,
   JP:/日本|japan/i, FR:/france|français/i, GB:/british|britain|\buk\b|united kingdom/i,
@@ -325,7 +274,6 @@ async function loadOperations() {
     const data = await homeData("/api/operations?" + new URLSearchParams({market}),controller);
     if (operationsRequest !== controller) return;
     operationsData = data;
-    renderShoot();
     updateBriefButton();
     renderCrossborder(data);
     const launchRow = row => operationRow(row.title, [row.date, row.kind, row.note].join(" · "), row.url);

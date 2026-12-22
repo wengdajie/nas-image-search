@@ -22,6 +22,15 @@ INDUSTRIES = ['Tech & Electronics', 'Apparel & Accessories', 'Beauty & Personal 
               'Games', 'News & Entertainment', 'Pets', 'Sports & Outdoor', 'Travel']
 DEVICES = ['iphone duo','infinix note 60','galaxy z flip','galaxy z fold','google pixel']
 STYLES = [
+    ('noel|natale|クリスマス|크리스마스|nochebuena|snowflake|雪景','winter','圣诞 雪景 针织'),
+    ('newyear|felizano|capodanno|silvester|年越し|新年|새해','celebration','星辰 闪粉 复古'),
+    ('baseball|golf|tennis|boxing|volley|calcio|motorsport|rugby|fussball|축구|야구|복싱|野球|サッカー','sporty','条纹 几何 复古'),
+    ('foodie|baking|recipe|cooking|receta|ricetta|kuliner|ベーキング|スイーツ|베이킹|먹방','bakery','手绘 糖果 草莓'),
+    ('fruit|cherry|cerise|ciliegia|frutas|フルーツ|いちご|딸기','fruity','樱桃 草莓 果冻色'),
+    ('concert|kpop|dance|singer|music|rapper|choir|musica|ライブ|歌ってみた|アイドル|ダンス|콘서트|댄스','music','星辰 闪粉 霓虹'),
+    ('illustration|artwork|drawing|sketch|dibujo|dessin|イラスト|アニメ|그림','illustration','手绘 复古 几何'),
+    ('gamer|gaming|videogame|gameplay|pixelart|ゲーム|게임','pixel','几何 复古 星空'),
+    ('猫咪|ねこ|にゃんこ|고양이|gattini|chaton','cat','猫咪 手绘'),
     ('aura|gradient|aurora','aura','晕染 极光 梦幻'),
     ('coquette|bowcore|bows|ribbon|balletcore','coquette','蝴蝶结 蕾丝 爱心'),
     ('y2k|chrome|cyberpunk|cameradigital','y2k','复古 闪粉 星辰'),
@@ -80,20 +89,22 @@ def curve(rows):
     return series,round((sum(series[-2:])-sum(series[2:4]))/2,2)
 
 
-def analyze(rows, site, cfg, patterns):
+def analyze(rows, site, cfg, patterns, *, public=False):
     devices = cfg['devices'].splitlines()
     custom = [s.split('=',1) for s in cfg['styles'].splitlines() if '=' in s]
     cards = []
     seen = set()
     for r in rows:
-        if not isinstance(r,dict) or r.get('country')!=site or str(r.get('period'))!='7' or r.get('status')!='ok':
+        if not isinstance(r,dict):
+            continue
+        if not public and (r.get('country')!=site or str(r.get('period'))!='7' or r.get('status')!='ok'):
             continue
         word = str(r.get('hashtag') or '').lstrip('#')[:80]
         tag = norm(word)
         if not tag or tag in seen:
             continue
         seen.add(tag)
-        series,delta = curve(r.get('popularityCurve') or [])
+        series,delta = ([],None) if public else curve(r.get('popularityCurve') or [])
         device = model(tag,devices)
         ip = next((name for token,name in IP.items() if token in tag),'')
         style,motifs = next(((k,v) for k,v in custom if norm(k) in tag), ('',''))
@@ -104,8 +115,11 @@ def analyze(rows, site, cfg, patterns):
                             'Sanrio':('pastel','糖果 梦幻 立体'),'Shopkins':('pastel','糖果 梦幻 立体')}.get(ip,('graphic','手绘 星空 几何'))
         kind = 'IP' if ip else '机型' if device else '风格' if style else ''
         group = ('rising' if delta is not None and delta>0 else 'watch') if kind else 'raw'
+        if public and kind:
+            group='daily'
         cards.append(dict(tag=word, device=device, ip=ip, style=style, motifs=motifs.split(),
                           curve=series, delta=delta, kind=kind, group=group,
+                          source=r.get('source') if public else 'apify',
                           **{k:r.get(k) for k in ('rank','views','posts','industries')}))
     cards.sort(key=lambda c: (c['delta'] is not None,c['delta'] or 0),reverse=True)
     rising = [c for c in cards if c['group']=='rising']
@@ -127,10 +141,10 @@ def analyze(rows, site, cfg, patterns):
                 card['pics'].append(p['image'])
                 if len(card['pics'])==2:
                     break
-        if card['group']!='rising':
+        if card['group'] not in ('rising','daily'):
             continue
         name = card['device'] or suggested_model
-        noun = {'MX':'funda para','BR':'capinha para','DE':'Handyhülle für','FR':'coque pour','JP':'スマホケース'}.get(site)
+        noun = {'MX':'funda para','BR':'capinha para','DE':'Handyhülle für','FR':'coque pour','JP':'スマホケース','IT':'custodia per','ES':'funda para','KR':'폰케이스','ID':'casing HP'}.get(site)
         card['model_source'] = '标签机型' if card['device'] else '同站上升机型' if any(c['device'] for c in rising) else '预设机型'
         card['phrase'] = f'{noun} {name} {style}' if noun else f'{name} {style} phone case'
         card['caption'] = ' '.join(dict.fromkeys(['#'+card['tag'],'#'+norm(style)+'case','#phonecase',
@@ -317,6 +331,8 @@ class Trends:
 def bind_apify(app):
     from flask import jsonify, request
     service = Trends(app.config['DATA_DIR'])
+    from .daily_topics import bind_daily
+    bind_daily(app,service)
     app.extensions['apify']=service
 
     @app.route('/api/admin/apify',methods=['GET','POST'])

@@ -36,9 +36,9 @@
 
 **TikTok 全站热榜**　预载各站最新榜单，历史批次和达人作品按需加载。源站采集出错时，可核对原始文件或切换视频榜。　自动同步 [EinzzCookie / TikTok-Trends](https://huggingface.co/datasets/EinzzCookie/TikTok-Trends/tree/main) 的话题、视频和创作者榜单。保留北京时间近 7 天的所有历史批次，按原顺序展示，含达人作品和来源链接。每小时检查更新，主站不可用时尝试 HF Mirror，不消耗 Apify 额度。
 
-**TikTok 七日选题**　通过 [Apify Creative Center](https://apify.com/cliqtomedia/tiktok-creative-center) 采集行业标签，按机型、风格和 IP 筛选，展示热度曲线、图案搭配、POD 搜索词和视频标签。搜索词用于选题，需在 TikTok Shop 验证。
+**TikTok 每日图案选题**　首页右侧切换 14 个站点，按北京时间回看今天和前 6 天。每天汇总 TikTok 热榜、达人视频和公开帖，按机型、风格或 IP 匹配参考图，可复制搜索词和标签。无样本的日期留空。
 
-管理设置 → 趋势 → 配置令牌和 1–4 个站点。默认美国、墨西哥、巴西、德国。北京时间每日 08:00 后采集，每站最多 20 条、单次上限 $0.036、每账期预留上限 $4.50。密钥仅在服务端保存，未配置时不发起采集。
+公开选题无需令牌。可在管理设置 → 趋势中配置 [Apify](https://apify.com/cliqtomedia/tiktok-creative-center) 补充 1–4 个站点的行业热度曲线。默认美国、墨西哥、巴西、德国。北京时间每日 08:00 后采集，每站最多 20 条、单次上限 $0.036、每账期预留上限 $4.50。密钥仅在服务端保存，未配置时不发起采集。
 
 ![消息推送与站点多选](docs/screens/notifications.jpg)
 
