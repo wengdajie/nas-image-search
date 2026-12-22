@@ -14,6 +14,8 @@ import sqlite3
 import time
 import zlib
 
+from .social_board import add_extras, bind_social
+
 ROOT = '/datasets/EinzzCookie/TikTok-Trends'
 HOSTS = ('https://huggingface.co', 'https://hf-mirror.com')
 KINDS = {'topic':'TrendingTopics', 'video':'TrendingVideos', 'creator':'TrendingCreators'}
@@ -180,10 +182,15 @@ class Feed:
                 group['batches'][date].append(dict(stamp=stamp,count=max(n,0),error=n<0))
                 if not group.get('path') or (n>0 and not group.get('available')):
                     group.update(date=date,stamp=stamp,path=path,available=n>0)
+            samples={}
             for group in groups.values():
                 if group['available']:
                     blob=db.execute('SELECT content FROM snapshots WHERE path=?',(group['path'],)).fetchone()[0]
-                    group['items']=summaries(json.loads(zlib.decompress(blob)),group['kind'])
+                    rows=json.loads(zlib.decompress(blob))
+                    group['items']=summaries(rows,group['kind'])
+                    if group['kind']!='topic':
+                        samples[group['site'],group['date'],group['kind']]=rows
+            add_extras(db,groups.values(),samples)
         packed=gzip.compress(json.dumps(list(groups.values()),ensure_ascii=False,separators=(',',':')).encode(),compresslevel=3)
         self.bundle=(key,packed)
         return packed
@@ -221,6 +228,7 @@ class Feed:
 def bind_tiktok_feed(app):
     from flask import jsonify, request
     feed=Feed(app.config['DATA_DIR'])
+    bind_social(app)
 
     @app.get('/api/tiktok-feed/latest')
     def latest():
@@ -240,6 +248,9 @@ def bind_tiktok_feed(app):
                            int(params['stamp']) if 'stamp' in params else None)
             if params.get('compact')=='1':
                 data['items']=summaries(data['items'],data['kind'])
+                if data['kind']!='creator':
+                    with closing(feed.connect()) as db:
+                        add_extras(db,[data])
             elif 'creator' in params:
                 i=int(params['creator'])
                 if data['kind']!='creator' or not 0<=i<len(data['items']):

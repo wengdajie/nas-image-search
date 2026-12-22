@@ -41,6 +41,7 @@ jobs:
           node --check app/static/patterns.js
           node --check app/static/apify.js
           node --check app/static/tiktok-feed.js
+          node --check app/static/social.js
           node --check app/static/market-live.js
           node --check app/static/radar-admin.js
           node --check app/static/login.js
@@ -56,6 +57,7 @@ jobs:
           docker run --rm --interactive --network none --entrypoint python nas-gallery-smoke - < tests/test_apify_trends.py
           docker run --rm --interactive --network none --entrypoint python nas-gallery-smoke - < tests/test_tiktok_feed.py
           docker run --rm --interactive --network none --entrypoint python nas-gallery-smoke - < tests/test_market_live.py
+          docker run --rm --interactive --network none --entrypoint python nas-gallery-smoke - < tests/test_social_feed.py
           storage=$(mktemp -d)
           mkdir "$storage/data" "$storage/thumbnails" "$storage/previous-data"
           # Preserve a committed row that exists only in the WAL. The old mount

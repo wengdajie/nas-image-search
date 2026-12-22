@@ -116,11 +116,12 @@
     label("tk-sync",data.checked?"每小时检查 · "+new Date(data.checked*1000).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai"})+
       (data.cached<data.total?" · 同步中 "+data.cached+" / "+data.total:""):"等待首次同步");
     grid.replaceChildren(...data.items.map((r,i)=>card(r,i,data)));
+    window.dispatchEvent(new CustomEvent('tk-board-drawn',{detail:data}));
     const all=Object.values(data.batches).flat();
     if(data.kind==="topic"&&all.length&&all.every(b=>b.error)) {
       const note=element("div","tk-reason");
       note.append(element("strong","",data.sites[data.site]+"近七日 "+all.length+" 批话题榜均未返回数据"),
-        element("span","","源站采集报错，刷新无法补齐。可查看本批原始数据或切换至本站视频榜。"),
+        element("span","","源站采集报错。可查看下方补充话题，或切换至本站视频榜。"),
         patternButton("查看热门视频",false,()=>{kind="video";date=stamp="";refresh();}));
       grid.append(note);
     } else if(!data.items.length) grid.append(element("p","feedback",selected?.error?"源站该批未返回"+kinds[data.kind]+"榜单，可切换至其他分类或批次。":
@@ -166,6 +167,7 @@
       label("tk-status","正在读取榜单…");
       grid.replaceChildren();
       grid.inert=true;
+      byId('tk-extra').hidden=true;
       byId("tk-original").hidden=true;
     }
     try {

@@ -30,6 +30,10 @@
 
 **手机新品**　每 30 分钟同步 IT之家、GSMArena、Gizmochina 和 FoneArena，按机型、品牌搜索，区分发布报道、新品预告和待核实爆料。最多保留近 90 天的 400 条报道。
 
+**跨平台热门话题**　14 个站点，X 优先展示 GetDayTrends。Facebook、Instagram、TikTok 按 Google News 近七日收录的公开帖样本统计提及次数，点击查看代表帖。每小时更新，检索地区不代表发帖所在地或官方排名。
+
+**TikTok 补充榜**　从同站点、同一天的最新热榜视频和达人作品提取话题，每条视频只计一次。达人视频按播放量排序，排除当天最新视频榜已有作品。每类最多补充 24 条，不改变原始榜单。
+
 **TikTok 全站热榜**　预载各站最新榜单，历史批次和达人作品按需加载。源站采集出错时，可核对原始文件或切换视频榜。　自动同步 [EinzzCookie / TikTok-Trends](https://huggingface.co/datasets/EinzzCookie/TikTok-Trends/tree/main) 的话题、视频和创作者榜单。保留北京时间近 7 天的所有历史批次，按原顺序展示，含达人作品和来源链接。每小时检查更新，主站不可用时尝试 HF Mirror，不消耗 Apify 额度。
 
 **TikTok 七日选题**　通过 [Apify Creative Center](https://apify.com/cliqtomedia/tiktok-creative-center) 采集行业标签，按机型、风格和 IP 筛选，展示热度曲线、图案搭配、POD 搜索词和视频标签。搜索词用于选题，需在 TikTok Shop 验证。

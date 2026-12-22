@@ -1,0 +1,62 @@
+name: Refresh public social trends
+on:
+  schedule:
+    - cron: '12 * * * *'
+  push:
+    branches: [main]
+    paths: ['app/social_feed.py', '.github/workflows/social-feed.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+concurrency:
+  group: operations-public-feed
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Sample public trends
+        run: python -X utf8 app/social_feed.py > /tmp/social.json
+      - name: Publish the public summary
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python - <<'PY'
+          import base64, json, os, time
+          from pathlib import Path
+          from urllib.request import Request, urlopen
+          from urllib.error import HTTPError
+          url = os.environ['GITHUB_API_URL']+'/repos/'+os.environ['GITHUB_REPOSITORY']+'/contents/social.json'
+          headers = {'Authorization':'Bearer '+os.environ['GH_TOKEN'], 'Content-Type':'application/json'}
+          branch = 'operations-data'
+          payload = dict(branch=branch,message='Refresh social trends')
+          fresh = json.loads(Path('/tmp/social.json').read_bytes())
+          count = sum(map(len, fresh.values()))
+          if not count:
+              raise SystemExit('No public sources returned data, retaining last snapshot')
+          print('Updated sections:',count)
+          try:
+              with urlopen(Request(url+'?ref='+branch, headers=headers),timeout=25) as r:
+                  previous = json.load(r)
+          except HTTPError as error:
+              if error.code != 404:
+                  raise
+          else:
+              payload['sha'] = previous['sha']
+              for site, sections in json.loads(base64.b64decode(previous['content'])).items():
+                  for source, data in sections.items():
+                      if site in fresh and 0 <= time.time()-data['updated'] < 7*86400:
+                          fresh[site].setdefault(source, data)
+          raw = json.dumps(fresh, ensure_ascii=False, separators=(',',':')).encode()
+          if len(raw) >= 1000000:
+              raise SystemExit('Unexpected snapshot size')
+          payload['content'] = base64.b64encode(raw).decode()
+          with urlopen(Request(url,data=json.dumps(payload).encode(),method='PUT',headers=headers),timeout=25) as r:
+              print('Publish status',r.status)
+          PY

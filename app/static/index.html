@@ -18,6 +18,8 @@
   <script defer src="/static/radar-admin.js"></script>
   <link rel="stylesheet" href="/static/tiktok-feed.css">
   <script defer src="/static/tiktok-feed.js"></script>
+  <link rel="stylesheet" href="/static/social.css">
+  <script defer src="/static/social.js"></script>
   <link rel="stylesheet" href="/static/market-live.css">
   <script defer src="/static/market-live.js"></script>
   <script defer src="/static/details.js"></script>
@@ -185,11 +187,23 @@
             <div class="pattern-filters" id="tk-days" aria-label="近七日"></div>
           </div>
           <div id="tk-items"></div>
+          <div id="tk-extra" hidden></div>
           <div class="tk-footer">
             <a class="text-button" href="https://huggingface.co/datasets/EinzzCookie/TikTok-Trends/tree/main" target="_blank" rel="noopener noreferrer">EinzzCookie / TikTok-Trends ↗</a>
             <span id="tk-sync"></span>
             <a class="text-button" id="tk-original" target="_blank" rel="noopener noreferrer" hidden>本批原始数据 ↗</a>
           </div>
+        </section>
+        <section id="social-board" aria-labelledby="social-title">
+          <div class="pattern-head">
+            <div><h3 id="social-title">跨平台 · 热门话题</h3>
+            <p class="feedback">近 7 日公开样本 · 站点决定检索地区，帖子可能来自其他国家</p></div>
+            <div class="tk-selectors">
+              <label>站点<select id="social-site"></select></label>
+              <button class="button secondary" type="button" id="social-more" aria-expanded="false">展开全部</button>
+            </div>
+          </div>
+          <div id="social-columns" aria-live="polite"></div>
         </section>
         <section aria-labelledby="hot-heading">
           <div class="pattern-head">
