@@ -3,6 +3,10 @@
 import hmac
 import io
 import json
+import os
+import secrets
+from threading import Lock
+from time import monotonic
 from contextlib import closing
 from pathlib import Path
 
@@ -10,6 +14,7 @@ from flask import Blueprint, jsonify, request, send_file, session
 from PIL import Image, ImageOps
 
 from .imaging import export_image, png_bytes
+from .library import _stamp
 
 
 SCHEMA = """
@@ -32,7 +37,44 @@ CREATE TABLE IF NOT EXISTS mockup_straps (
 """
 
 
+class SearchPreview:
+    """Reuse only the most recent gallery PNG, never an uploaded reference."""
+
+    def __init__(self):
+        self.lock = Lock()
+        self.entry = None
+
+    def offer(self, library, identity, data):
+        # Spend at most two of the bytes saved per indexed asset. Small libraries
+        # and oversized previews keep the existing browser upload path.
+        if library.search_index is None or len(data) > min(1536 * 1024, library.search_loaded_count * 2):
+            return None
+        version = secrets.token_urlsafe(18)
+        with self.lock:
+            self.entry = (session['nas_csrf'], identity, version, monotonic(), data)
+        return version
+
+    def resolve(self, library, identity, version):
+        with self.lock:
+            if self.entry and monotonic() - self.entry[3] > 60:
+                self.entry = None
+            if not self.entry or self.entry[:3] != (session['nas_csrf'], identity, version):
+                return None
+            data = self.entry[4]
+        # A rescan can replace the ID, or the file can change before the scan.
+        with closing(library.connect()) as db:
+            row = db.execute('SELECT path,mtime,ctime,size FROM assets WHERE id=? AND error IS NULL',
+                             (identity,)).fetchone()
+        if not row:
+            raise FileNotFoundError
+        with library._open_file(str(Path(library.folder) / row[0])) as stream:
+            if _stamp(os.fstat(stream.fileno())) != tuple(row[1:]):
+                raise FileNotFoundError
+        return data
+
+
 def bind_catalog(app, library):
+    preview = app.extensions['search_preview'] = SearchPreview()
     routes = Blueprint('catalog', __name__, url_prefix='/api/catalog')
     with closing(library.connect()) as db:
         db.executescript(SCHEMA)
@@ -411,15 +453,26 @@ def bind_catalog(app, library):
         if len(identity) != 64 or any(char not in '0123456789abcdef' for char in identity):
             return jsonify(error='找不到此素材'), 404
         with closing(library.connect()) as db:
-            row = db.execute('SELECT path FROM assets WHERE id=? AND error IS NULL', (identity,)).fetchone()
+            row = db.execute('SELECT path,mtime,ctime,size FROM assets WHERE id=? AND error IS NULL',
+                             (identity,)).fetchone()
         if not row:
             return jsonify(error='找不到此素材'), 404
         path = row[0]
         try:
             with library._open_file(str(Path(library.folder) / path)) as original:
+                reuse = (request.headers.get('X-Search-Preview') == '1'
+                         and app.config['REUSE_SEARCH_PREVIEW']
+                         and _stamp(os.fstat(original.fileno())) == tuple(row[1:]))
                 image, _ = export_image(original, path, 1000, alpha=True)
+                reuse = reuse and _stamp(os.fstat(original.fileno())) == tuple(row[1:])
         except (OSError, ValueError, RuntimeError, Image.DecompressionBombError):
             return jsonify(error='素材暂时无法生成样机预览'), 422
-        return send_file(io.BytesIO(png_bytes(image)), mimetype='image/png')
+        data = png_bytes(image)
+        response = send_file(io.BytesIO(data), mimetype='image/png')
+        if reuse:
+            version = preview.offer(library, identity, data)
+            if version:
+                response.headers['X-Search-Preview'] = version
+        return response
 
     app.register_blueprint(routes)

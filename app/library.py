@@ -1314,9 +1314,15 @@ class Library:
         started = monotonic()
         region_ready = (regions is not None and len(regions.rows) > 0
                         and (self.region_complete or not self.search_background))
-        ranked = index.search(query, limit, include, recent, original=analysis is not None and not crop and not similar,
+        local_timing = {}
+        ranked = index.search(query, limit, include, recent, timing=local_timing,
+                              original=analysis is not None and not crop and not similar,
                               minimum=ORIGINAL_MIN_SCORE if region_ready and not include and not similar else None)
         shortlist_ms = round((monotonic() - started) * 1000)
+        metrics = dict(ranked=len(ranked), region_candidates=0, verified=0,
+                       read_batches=0, read_rows=0, read_bytes=0)
+        local_timing['counts'] = metrics
+
         def payload(matches):
             # Normal scan batches have a complete path -> live identity delta.
             # Avoid a second random SQL lookup for every search result. Deletes,
@@ -1334,8 +1340,20 @@ class Library:
             return dict(items=[dict(_asset(*asset), score=score, evidence=evidence)
                                for asset, score, evidence in matches], folder=self.folder)
 
+        def finish(matches):
+            assembling = monotonic()
+            result = payload(matches)
+            end = monotonic()
+            local_timing.pop('counts')
+            local_timing['verification'] = round(local_timing.get('verification', 0))
+            local_timing['live_check'] = round((end - assembling) * 1000)
+            result['timing_ms'] = dict(shortlist=shortlist_ms,
+                                       local=round((end - started) * 1000) - shortlist_ms, **local_timing)
+            result['counts'] = metrics
+            return result
+
         if analysis is None:
-            return payload([(asset, score, None) for asset, score in ranked])
+            return finish([(asset, score, None) for asset, score in ranked])
         whole = [(asset, score, 'whole') for asset, score in ranked if score >= ORIGINAL_MIN_SCORE]
         exact = [item for item in whole if item[1] >= 98.5]
         def publish(matches):
@@ -1344,7 +1362,7 @@ class Library:
                 on_candidates(first)
 
         if similar and (whole or regions is None or include):
-            return payload([(asset,score,'whole' if score>=ORIGINAL_MIN_SCORE else None) for asset,score in ranked])
+            return finish([(asset,score,'whole' if score>=ORIGINAL_MIN_SCORE else None) for asset,score in ranked])
         if similar and on_candidates and ranked:
             publish([(asset,score,None) for asset,score in ranked[:6]])
         elif on_candidates and whole:
@@ -1353,19 +1371,13 @@ class Library:
             regions = None
         allowed = ({a[1] for block in index.blocks.values() for a in block.assets if include(a)}
                    if include and regions is not None else None)
-        local_timing = {}
         refined = self._verify_regions(analysis, ranked, regions, limit, allowed, local_timing,
                                        publish if on_candidates else None, index)
         if similar:
             # Keep the verified design ahead of globally similar backgrounds.
             matched = {a[1] for a,_,_ in refined}
             refined = (refined + [(a,score,None) for a,score in ranked if a[1] not in matched])[:limit]
-        assembling = monotonic()
-        result = payload(refined)
-        local_timing['live_check'] = round((monotonic() - assembling) * 1000)
-        result['timing_ms'] = dict(shortlist=shortlist_ms,
-                                   local=round((monotonic() - started) * 1000) - shortlist_ms, **local_timing)
-        return result
+        return finish(refined)
 
     def _verify_regions(self, query, ranked, regions, limit, allowed=None, timing=None, publish=None, index=None):
         results = {asset[1]: (asset, score, 'whole') for asset, score in ranked if score >= ORIGINAL_MIN_SCORE}
@@ -1380,6 +1392,7 @@ class Library:
         candidates = [asset[1] for asset, score in ranked[:12] if score >= 80]
         locations = {}
         metadata = {asset[1]: asset for asset, _ in ranked}
+        counts = timing.get('counts') if timing is not None else None
         verifier = Verifier(packed)
         # Try only previously verified *library* descriptors on repeat crops.
         # No uploaded pixels or user-specific results are stored. Require a
@@ -1392,10 +1405,15 @@ class Library:
                 warm = [(asset,self.region_features.get(key))
                         for key,(revision,asset) in self.verified_regions.items()
                         if revision==self.cached_revision]
+            warm_start = monotonic()
             for asset,features in warm:
+                if counts is not None and features:
+                    counts['verified'] += 1
                 score = verifier.score(features) if features else 0
                 if score >= 90 and asset[1] not in results:
                     results[asset[1]] = (asset,score,'region')
+            if timing is not None:
+                timing['verification'] = round((monotonic() - warm_start) * 1000)
             if any(evidence=='region' for _,_,evidence in results.values()):
                 return sorted(results.values(),key=lambda row:(row[2]!='region',-row[1],row[0][0]))[:limit]
         alternates = []
@@ -1414,6 +1432,8 @@ class Library:
             locations = regions.candidates(sketch, limit=depth, allowed=allowed, secondary=tuple(secondary))
             if timing is not None:
                 timing['sketches'] = round((monotonic() - started) * 1000)
+            if counts is not None:
+                counts['region_candidates'] = len(locations)
             local = list(locations)
             if index is not None and len(local) > local_budget:
                 local = index.local_order(query, local, metadata)[:local_budget]
@@ -1432,7 +1452,11 @@ class Library:
 
         for step, batch in enumerate(batches):
             verified = {}
-            for identity, features in self._region_rows(batch, locations, timing):
+            rows = self._region_rows(batch, locations, timing)
+            checking = monotonic()
+            for identity, features in rows:
+                if counts is not None and features:
+                    counts['verified'] += 1
                 score = verifier.score(features) if features else 0
                 for alternate in alternates:
                     if not features or score >= LOCAL_MIN_SCORE:
@@ -1440,6 +1464,8 @@ class Library:
                     score = alternate.score(features)
                 if score >= LOCAL_MIN_SCORE and (identity not in results or results[identity][1] < 98.5):
                     verified[identity] = score
+            if timing is not None:
+                timing['verification'] = timing.get('verification', 0) + (monotonic() - checking) * 1000
             extra = verified.keys() - metadata.keys()
             if extra:
                 marks = ','.join('?' for _ in extra)
@@ -1480,6 +1506,11 @@ class Library:
                     self.region_features.popitem(last=False)
             rows.extend(fresh)
             if timing is not None:
+                if 'counts' in timing:
+                    counts = timing['counts']
+                    counts['read_batches'] += 1
+                    counts['read_rows'] += len(fresh)
+                    counts['read_bytes'] += sum(len(data) for _, data in fresh)
                 timing['region_reads'] = timing.get('region_reads', 0) + round((monotonic() - started) * 1000)
         return rows
 

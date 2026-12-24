@@ -125,23 +125,23 @@ class VisualClient:
     @staticmethod
     def merge(task, result, library):
         if task is None:
-            return
+            return 'skipped'
         try:
             ai = task.result(timeout=.45)
         except TimeoutError:
-            return
+            return 'timeout'
         except Exception:
             LOG.warning('Visual lookup failed, retaining gallery results')
-            return
+            return 'error'
         if not ai:
-            return
+            return 'empty' if isinstance(ai, VisualHits) else 'unavailable'
         local = {row['thumbnail'].rsplit('/',1)[-1]:row for row in result['items']}
         preserved = [key for key,row in local.items() if row.get('evidence') in ('region','whole')]
         print_ranks = getattr(ai,'print_ranks',{})
         visible = library.visual_assets(list(ai))
         ai = {key:value for key,value in ai.items() if key in visible}
         if not ai:
-            return
+            return 'stale'
         scores = [row['score'] for row in local.values()]
         order = combine(list(local),list(ai),max(scores,default=0))
         for key,score in ai.items():
@@ -153,3 +153,4 @@ class VisualClient:
         first = preserved[:1]+prints+preserved[1:] if len(preserved)>=3 else preserved
         result['items'] = [local[k] for k in dict.fromkeys(first+order)][:30]
         result['visual'] = True
+        return 'joint'

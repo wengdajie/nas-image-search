@@ -50,6 +50,7 @@ def create_app(config=None):
         LIBRARY_SOURCE_ID=os.environ.get('LIBRARY_SOURCE_ID', ''),
         SCAN_INTERVAL_SECONDS=int(os.environ.get('SCAN_INTERVAL_SECONDS', '300')),
         START_SCANNER=True,
+        REUSE_SEARCH_PREVIEW=_enabled(os.environ.get('GALLERY_REUSE_PREVIEW', 'true')),
         MAX_CONTENT_LENGTH=32 * 1024**2,
         AI_ARCHIVE_ROOT=os.environ.get('AI_ARCHIVE_ROOT'),
         AI_ARCHIVE_SOURCE_ID=os.environ.get('AI_ARCHIVE_SOURCE_ID',''),
@@ -77,6 +78,7 @@ def create_app(config=None):
             app.logger.warning('Invalid visual service configuration. Local search only.')
     search_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="reference-search")
     search_slots = BoundedSemaphore(1)
+    poll_slot = BoundedSemaphore(1)
     thumb_slots = BoundedSemaphore(2)
     jobs = {}
     jobs_lock = Lock()
@@ -250,18 +252,24 @@ def create_app(config=None):
             return error('当前扫描正在进行，请稍后重试', 409)
         return jsonify(library.status()), 202
 
+    def milliseconds(start):
+        return round((perf_counter() - start) * 1000)
+
+    def search_error(start, message, status, reason):
+        return jsonify(error=message, search_status=reason, timing_ms={'server': milliseconds(start)}), status
+
     def search_response(job, wait=0):
         try:
             result = job['task'].result(timeout=wait)
         except SearchTimeout:
             if not job.get('progressive'):
-                return error('处理时间较长，请通过以图搜图页面查看进度', 503)
+                return search_error(job['request_start'], '处理时间较长，请通过以图搜图页面查看进度', 503, 'timeout')
             return jsonify(ticket=job['ticket'], partial=job.get('partial')), 202
         except LookupError as exc:
-            return error(str(exc), 503)
+            return search_error(job['request_start'], str(exc), 503, 'not_ready')
         except Exception:
             app.logger.exception('Image retrieval failed')
-            return error('以图搜图暂时无法使用，请查看服务日志', 503)
+            return search_error(job['request_start'], '以图搜图暂时无法使用，请查看服务日志', 503, 'error')
         return jsonify(result) if isinstance(result, dict) else result
 
     @app.get('/api/search/jobs/<ticket>')
@@ -270,16 +278,27 @@ def create_app(config=None):
             job = jobs.get(ticket)
         if not job or job['owner'] != session.get('nas_csrf') or perf_counter()-job['start'] > 180:
             return error('搜索已过期，请重新搜索', 404)
+        # Only one of the four HTTP threads may wait. Older clients keep polling.
+        if request.args.get('wait') == '1' and not job['task'].done() and poll_slot.acquire(False):
+            try:
+                return search_response(job, .20)
+            finally:
+                poll_slot.release()
         return search_response(job)
 
     @app.post('/api/search')
     def search():
+        request_start = perf_counter()
         image_file = request.files.get('image')
-        if image_file is None or not image_file.filename:
-            return error('请选择一张参考图片', 400)
+        asset_id = request.form.get('asset_id')
+        if asset_id is not None:
+            if image_file is not None or len(asset_id) != 64 or not request.form.get('asset_version'):
+                return search_error(request_start, '无效的图库参考图', 400, 'invalid')
+        elif image_file is None or not image_file.filename:
+            return search_error(request_start, '请选择一张参考图片', 400, 'invalid')
         mode = request.form.get('mode', 'original')
         if mode not in ('original', 'similar'):
-            return error('请选择找原稿或找相似素材', 400)
+            return search_error(request_start, '请选择找原稿或找相似素材', 400, 'invalid')
         try:
             include = search_filter(request.form.get('folder', ''), request.form.get('format', ''),
                                     request.form.get('category', ''))
@@ -290,22 +309,40 @@ def create_app(config=None):
                         or min(crop[2] - crop[0], crop[3] - crop[1]) < .019999):
                     raise ValueError('请框选有效的截图区域')
         except ValueError as exception:
-            return error(str(exception), 400)
+            return search_error(request_start, str(exception), 400, 'invalid')
         started = perf_counter()
-        if not search_slots.acquire(blocking=False):
-            return error('图像搜索正在处理其他请求，请稍后再试', 503)
         progressive = request.form.get('progressive') == '1'
         need_preview = request.form.get('preview') != '0'
-        job = dict(ticket=secrets.token_urlsafe(20), owner=session.get('nas_csrf'), start=started, progressive=progressive)
+        job = dict(ticket=secrets.token_urlsafe(20), owner=session.get('nas_csrf'), start=started,
+                   request_start=request_start, progressive=progressive)
+        task = None
+        if not search_slots.acquire(blocking=False):
+            return search_error(request_start, '图像搜索正在处理其他请求，请稍后再试', 503, 'busy')
         try:
-            original = io.BytesIO(image_file.read())
-            filename = Path(image_file.filename).name
+            if asset_id is not None:
+                try:
+                    cached = app.extensions['search_preview'].resolve(
+                        library, asset_id, request.form['asset_version'])
+                except OSError:
+                    return search_error(request_start, '素材已变化，请重新打开预览', 409, 'stale_asset')
+                if cached is None:
+                    return search_error(request_start, '预览已过期，请使用图片搜索', 409, 'preview_expired')
+                original = io.BytesIO(cached)
+                filename = 'preview.png'
+            else:
+                original = io.BytesIO(image_file.read())
+                filename = Path(image_file.filename).name
+
+            timings = {'prepare': milliseconds(request_start)}
+            submitted = perf_counter()
 
             def match_reference():
+                timings['queue'] = milliseconds(submitted)
+                decoding = perf_counter()
                 try:
                     image, analysis = search_images(original, filename, interactive=True)
                 except Exception as exc:
-                    return error(render_error_message(exc), 422)
+                    return search_error(request_start, render_error_message(exc), 422, 'decode_error')
                 preview = analysis
                 focus = crop and crop != [0, 0, 1, 1]
                 if focus:
@@ -313,23 +350,41 @@ def create_app(config=None):
                     analysis = analysis.crop(tuple(round(edge * size)
                                                    for edge, size in zip(crop, (width, height) * 2)))
                     if min(analysis.size) < 1:
-                        return error('所选区域太小', 400)
+                        return search_error(request_start, '所选区域太小', 400, 'invalid')
                     image = analysis.resize((WIDTH, max(1, round(WIDTH * analysis.height / analysis.width))))
+                timings['decode'] = milliseconds(decoding)
                 limit = 30 if mode == 'similar' else 60
                 def report(first):
                     job['partial'] = dict(first, mode=mode, elapsed_ms=round((perf_counter()-started)*1000))
+                waiting = perf_counter()
                 if progressive and library.search_background:
                     while library.search_index is None and perf_counter()-started < 90:
                         sleep(.25)
-                ai = visual.submit(analysis) if visual and mode=='similar' and include is None else None
+                timings['index_wait'] = milliseconds(waiting)
+                submitting = perf_counter()
+                eligible = mode == 'similar' and include is None
+                ai = visual.submit(analysis) if visual and eligible else None
+                timings['visual_submit'] = milliseconds(submitting)
+                matching = perf_counter()
                 result = library.search(image, limit, include=include,
                                          analysis=analysis, similar=mode == 'similar', crop=bool(focus),
                                          interactive=True, on_candidates=report if progressive else None)
-                if ai is not None:
-                    VisualClient.merge(ai, result, library)
+                timings['matching'] = milliseconds(matching)
+                merging = perf_counter()
+                visual_status = 'disabled' if visual is None else 'bypassed'
+                if visual and eligible:
+                    visual_status = VisualClient.merge(ai, result, library)
+                timings['visual_wait'] = milliseconds(merging)
+                result['visual_status'] = visual_status
+                result['reference_source'] = 'gallery' if asset_id is not None else 'upload'
+                encoding = perf_counter()
                 result['elapsed_ms'] = max(1, round((perf_counter() - started)*1000))
                 if need_preview:
                     result['preview'] = 'data:image/png;base64,'+b64encode(png_bytes(preview)).decode('ascii')
+                timings['preview'] = milliseconds(encoding)
+                timings['server'] = milliseconds(request_start)
+                result.setdefault('timing_ms', {}).update(timings)
+                result['search_status'] = 'ok' if result['items'] else 'empty'
                 result['mode'] = mode
                 result['region_indexing'] = library.search_background and not library.region_complete
                 return result
@@ -344,9 +399,9 @@ def create_app(config=None):
 
             task = search_pool.submit(with_context)
             task.add_done_callback(lambda _: search_slots.release())
-        except Exception:
-            search_slots.release()
-            raise
+        finally:
+            if task is None:
+                search_slots.release()
         job['task'] = task
         if progressive:
             with jobs_lock:

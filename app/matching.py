@@ -1,11 +1,13 @@
 """Rank near-duplicate images using compact, crop-aware visual signatures."""
 
+from bisect import bisect_left, bisect_right
 import hashlib
 import json
 import os
 from array import array
 from sys import intern
 from tempfile import NamedTemporaryFile
+from time import perf_counter
 from itertools import groupby, islice
 
 import numpy as np
@@ -148,7 +150,13 @@ class BlockAssets:
             self.names.extend(name.encode('utf-8'))
             self.offsets.append(len(self.names))
         self.prefixes = [name + '/' if name else '' for name in self.directories]
-        self.formats = [intern(row[2]) for row in metadata]
+        # A one-byte code replaces a Python pointer per file. Preserve arbitrary
+        # format strings from older packs, even if there are more than 256.
+        codes = dict.fromkeys(intern(row[2]) for row in metadata)
+        self.format_names = tuple(codes)
+        codes = {name: i for i, name in enumerate(self.format_names)}
+        self.format_codes = array('B' if len(codes) <= 256 else 'H',
+                                  (codes[row[2]] for row in metadata))
         try:
             self.identities = memoryview(bytes.fromhex(''.join(row[1] for row in metadata)))
             if any(len(row[1]) != 64 for row in metadata) or len(self.identities) != 32 * len(metadata):
@@ -157,7 +165,11 @@ class BlockAssets:
             self.identities = [row[1] for row in metadata]
 
     def __len__(self):
-        return len(self.formats)
+        return len(self.format_codes)
+
+    @property
+    def formats(self):
+        return map(self.format_names.__getitem__, self.format_codes)
 
     def path(self, index):
         start = self.offsets[index]
@@ -170,7 +182,7 @@ class BlockAssets:
     def __getitem__(self, index):
         identity = (self.identities[32 * index:32 * (index + 1)].hex()
                     if isinstance(self.identities, memoryview) else self.identities[index])
-        return self.path(index), identity, self.formats[index]
+        return self.path(index), identity, self.format_names[self.format_codes[index]]
 
 
 class SignatureBlock:
@@ -180,9 +192,9 @@ class SignatureBlock:
             data = np.frombuffer(b''.join(row['search_features'] for row in rows), dtype=SIGNATURE).reshape(-1, VIEW_COUNT)
         self.assets = BlockAssets(metadata)
         if isinstance(self.assets.identities, memoryview):
-            keys = np.frombuffer(self.assets.identities,dtype='>u8')[::4]
-            self.id_order = np.argsort(keys).astype(np.int32)
-            self.id_keys = keys[self.id_order]
+            keys = np.frombuffer(self.assets.identities, dtype='>u4')[::8]
+            self.id_order = np.argsort(keys).astype(np.uint16)
+            self.id_keys = keys[self.id_order].astype(np.uint32, copy=False)
         self.bits = data['bits'].transpose(2, 1, 0)
         self.phashes = np.ascontiguousarray(self.bits[0])
         self.colors = data['colors']
@@ -307,10 +319,35 @@ def _mostly_solid(query):
 # SQLite rowid ranges stay stable across scans. Only ranges touched by a committed
 # mutation are replaced; an in-flight search keeps its immutable snapshot.
 BLOCK_SIZE = 2048
+# Each immutable shard covers exactly the range representable by uint16 slots.
+EXACT_BLOCKS = 65536 // BLOCK_SIZE
+
+
+def _exact_shard(blocks, base):
+    parts = [(k, blocks[k]) for k in range(base, base + EXACT_BLOCKS) if k in blocks]
+    count = sum(len(block.assets) for _, block in parts)
+    prefixes = np.empty(count, dtype=np.uint32)
+    slots = np.empty(count, dtype=np.uint16)
+    start = 0
+    for k, block in parts:
+        n = len(block.assets)
+        prefixes[start:start+n] = block.phashes[0] >> 32
+        slots[start:start+n] = np.arange(n, dtype=np.uint16) + (k - base) * BLOCK_SIZE
+        start += n
+    order = np.argsort(prefixes)
+    keys = prefixes[order]
+    # 1 KiB per shard bounds the binary search by the first byte of the hash.
+    starts = np.searchsorted(keys, np.arange(256, dtype=np.uint32) << 24)
+    offsets = np.append(starts, count).astype(np.uint32)
+    return memoryview(keys), memoryview(slots[order]), memoryview(offsets)
 
 
 class SearchIndex:
+    exact_shards = None
+
     def __init__(self, db, previous=None, *, cache_dir=None, namespace='', progress=None):
+        if previous is not None and previous.namespace != namespace:
+            previous = None
         self.versions = dict(db.execute('SELECT block,version FROM search_blocks'))
         self.namespace = namespace
         self.cache_dir = cache_dir
@@ -324,8 +361,10 @@ class SearchIndex:
             keys = range(db.execute('SELECT coalesce(max(rowid),0) FROM assets').fetchone()[0] // BLOCK_SIZE + 1)
         else:
             keys = (k for k,v in self.versions.items() if previous.versions.get(k) != v)
+        dirty = set()
         loaded = 0
         for key in keys:
+            dirty.add(key - key % EXACT_BLOCKS)
             path = cache_dir / f'{key}.pack' if cache_dir else None
             version = f'1/{namespace}/{self.versions.get(key,0)}\n'.encode()
             block = None
@@ -394,21 +433,81 @@ class SearchIndex:
             loaded += len(block.assets)
             if progress and previous is None:
                 progress(loaded)
+        self._prepare_exact(previous, dirty)
         if progress:
             progress(sum(len(b.assets) for b in self.blocks.values()))
 
+    def _prepare_exact(self, previous, dirty):
+        # The table is optional and never persisted. Old snapshots remain usable
+        # during refresh. Avoid allocating tables for tiny or very sparse ranges.
+        self.exact_shards = {}
+        self.exact_fallback = tuple(self.blocks)
+        if os.getenv("GALLERY_FAST_ORIGINAL", "1").lower() in ("0", "no", "off", "false"):
+            return
+        prior = getattr(previous, 'exact_shards', None) or {}
+        sizes = {}
+        for key, block in self.blocks.items():
+            base = key - key % EXACT_BLOCKS
+            sizes[base] = sizes.get(base, 0) + len(block.assets)
+        for base, size in sizes.items():
+            if size < BLOCK_SIZE:
+                continue
+            if base in prior and base not in dirty:
+                self.exact_shards[base] = prior[base]
+            else:
+                try:
+                    self.exact_shards[base] = _exact_shard(self.blocks, base)
+                except MemoryError:
+                    break  # uncovered blocks use the original exhaustive check
+
+        self.exact_fallback = tuple(k for k in self.blocks if k - k % EXACT_BLOCKS not in self.exact_shards)
+
+    def _exact_candidates(self, blocks, first_recent, phash):
+        prefix = int(phash) >> 32
+        if self.exact_shards:
+            fallback = list(self.exact_fallback)
+            # Recent rows have synthetic, consecutive keys not in the snapshot.
+            fallback.extend(range(first_recent, first_recent + len(blocks) - len(self.blocks)))
+        else:
+            fallback = blocks
+        bucket = prefix >> 24
+        for base, (keys, slots, offsets) in (self.exact_shards or {}).items():
+            end = offsets[bucket + 1]
+            start = bisect_left(keys, prefix, offsets[bucket], end)
+            if start == end or keys[start] != prefix:
+                continue
+            stop = bisect_right(keys, prefix, start, end)
+            if stop - start > 256:
+                # Common hashes are cheaper to scan with vector operations.
+                fallback.extend(k for k in range(base, base + EXACT_BLOCKS) if k in self.blocks)
+                continue
+            for slot in slots[start:stop]:
+                offset, i = divmod(slot, BLOCK_SIZE)
+                key = base + offset
+                if blocks[key].phashes[0, i] == phash:
+                    yield key, i
+        for key in fallback:
+            for i in np.flatnonzero(blocks[key].phashes[0] == phash):
+                yield key, i
+
     def locate(self, ids):
         """Resolve external hints only against this gallery's resident IDs."""
-        keys = np.array([int(identity[:16],16) for identity in ids],dtype='>u8')
+        keys = np.array([int(identity[:8], 16) for identity in ids], dtype=np.uint32)
         for block in self.blocks.values():
             if not isinstance(block.assets.identities, memoryview):
                 continue
             pos = np.searchsorted(block.id_keys, keys)
             mask = np.flatnonzero(block.id_keys[pos.clip(max=len(block.id_keys)-1)] == keys)
-            for j,i in zip(mask,block.id_order[pos[mask]]):
-                asset = block.assets[int(i)]
-                if asset[1] == ids[j]:
-                    yield j,block,i,asset
+            for j in mask:
+                cursor = pos[j]
+                # Prefixes route the lookup only. Multiple IDs can share one.
+                while cursor < len(block.id_keys) and block.id_keys[cursor] == keys[j]:
+                    i = int(block.id_order[cursor])
+                    asset = block.assets[i]
+                    if asset[1] == ids[j]:
+                        yield j, block, i, asset
+                        break
+                    cursor += 1
 
     def _detail_digest(self, key, assets, payload):
         token = f'gallery-v1/{self.namespace}/{key}/{self.versions.get(key,0)}'.encode()
@@ -513,10 +612,14 @@ class SearchIndex:
         by_color = [ids[i] for i in np.argsort(costs,kind='stable') if np.isfinite(costs[i])]
         return list(dict.fromkeys(by_color[:3]+ids[:2]+by_color[:7]+ids[:8]+by_color[:12]+ids))
 
-    def search(self, image, limit, include=None, recent=None, *, original=False, minimum=None):
+    def search(self, image, limit, include=None, recent=None, *, original=False, minimum=None,
+               timing=None):
         if (not self.blocks and not recent) or limit <= 0:
             return []
+        start = perf_counter()
         queries, penalties = _query_views(image)
+        if timing is not None:
+            timing['query_features'] = round((perf_counter() - start) * 1000, 3)
         if not original and minimum is None:
             # Mirrored prints are as useful as direct matches in similarity mode.
             penalties = [min(p,.012) for p in penalties]
@@ -533,17 +636,20 @@ class SearchIndex:
             bits, colors, ratio = queries[0]
             if int(bits[0]).bit_count() >= 10 and np.ptp(colors.reshape(16, 3), axis=0).max() >= 30:
                 exact = []
-                for key, block in blocks.items():
+                lookup_start = perf_counter()
+                for key, i in self._exact_candidates(blocks, first_recent, bits[0]):
+                    block = blocks[key]
                     shadowed = recent if key < first_recent else None
-                    for i in np.flatnonzero(block.phashes[0] == bits[0]):
-                        if (block.ratios[0, i] == ratio and np.array_equal(block.bits[:, 0, i], bits)
-                                and np.array_equal(block.colors[i, 0], colors)):
-                            asset = block.assets[i]
-                            if (not shadowed or asset[0] not in shadowed) and (not include or include(asset)):
-                                exact.append(asset)
+                    if (block.ratios[0, i] == ratio and np.array_equal(block.bits[:, 0, i], bits)
+                            and np.array_equal(block.colors[i, 0], colors)):
+                        asset = block.assets[i]
+                        if (not shadowed or asset[0] not in shadowed) and (not include or include(asset)):
+                            exact.append(asset)
                     if len(exact) > limit * 2:
                         exact.sort()
                         del exact[limit:]
+                if timing is not None:
+                    timing['exact_lookup'] = round((perf_counter() - lookup_start) * 1000, 3)
                 if exact:
                     return [(asset, 100.) for asset in sorted(exact)[:limit]]
         count = max(limit * 8, 256)

@@ -16,6 +16,8 @@ async function api(url, options) {
     const payload = await response.json().catch(() => ({}));
     const error = new Error(payload.error || "请求失败，请稍后重试");
     error.status = response.status;
+    error.searchStatus = payload.search_status;
+    error.searchTiming = payload.timing_ms;
     throw error;
   }
   return response.json();
@@ -98,14 +100,18 @@ function openAsset(item, folder) {
   large.onerror = () => {
     if (ticket === state.assetPreview) feedback("asset-feedback", "大图无法预览，可下载原图。", true);
   };
-  const art = fetch("/api/catalog/art/" + item.thumbnail.split("/").pop()).then(async response => {
+  const assetId = item.thumbnail.split("/").pop();
+  const art = fetch("/api/catalog/art/" + assetId, {headers: {"X-Search-Preview": "1"}}).then(async response => {
     if (!response.ok) throw new Error("无法读取预览图，请确认原文件仍可用。");
     const blob = await response.blob();
     if (ticket === state.assetPreview) {
       state.largeUrl = URL.createObjectURL(blob);
       large.src = state.largeUrl;
     }
-    return new File([blob], item.name.replace(/\.[^.]+$/, "") + ".png", {type:"image/png"});
+    const file = new File([blob], item.name.replace(/\.[^.]+$/, "") + ".png", {type:"image/png"});
+    const version = response.headers.get("X-Search-Preview");
+    if (version) galleryPreviews.set(file, {assetId, version});
+    return file;
   });
   art.catch(() => large.onerror());
   const actions = [byId("asset-similar"), byId("asset-remix")];
@@ -114,6 +120,7 @@ function openAsset(item, folder) {
     button.onclick = async () => {
       actions.forEach(node => node.disabled = true);
       try {
+        const started = performance.now();
         const file = await art;
         if (!dialog.open || ticket !== state.assetPreview) return;
         dialog.close();
@@ -122,7 +129,7 @@ function openAsset(item, folder) {
           state.match = "similar";
           document.querySelectorAll("[data-match]").forEach(node =>
             node.setAttribute("aria-pressed", String(node.dataset.match === "similar")));
-          await search(file);
+          await search(file, null, started);
         } else {
           await openView("ai");
           if (state.view === "ai" && aiState.catalog?.tools.fission) remixArtwork(file);
@@ -562,7 +569,69 @@ function releaseReferenceUrl() {
   state.referenceUrl = null;
 }
 
-async function search(file, crop = null) {
+const galleryPreviews = new WeakMap();
+
+async function submitSearch(form, file, signal, metrics) {
+  const preview = galleryPreviews.get(file);
+  if (preview) {
+    form.set("asset_id", preview.assetId);
+    form.set("asset_version", preview.version);
+    try {
+      metrics.values.uploadBytes = 0;
+      return await api("/api/search", {method:"POST", body:form, signal});
+    } catch (error) {
+      if (error.searchStatus !== "preview_expired" || signal.aborted) throw error;
+      galleryPreviews.delete(file);
+      form.delete("asset_id");
+      form.delete("asset_version");
+    }
+  }
+  form.set("image", file, file.name || "clipboard.png");
+  metrics.values.uploadBytes = file.size;
+  return api("/api/search", {method:"POST", body:form, signal});
+}
+
+// Per-request diagnostics stay in this tab. No URLs, tickets or image identifiers.
+function searchMetrics(started, revision) {
+  const values = { polls: 0 };
+  const elapsed = () => Math.round(performance.now() - started);
+  function report() {
+    if (revision !== state.revision) return;
+    results.searchMetrics = {...values};
+    results.dispatchEvent(new CustomEvent("nas-search-metrics", {detail: results.searchMetrics}));
+  }
+  function rendered(payload, final) {
+    if (payload.items.length) values.firstCandidates ??= elapsed();
+    if (final) {
+      Object.assign(values, { final: elapsed(), status: payload.search_status,
+        server: payload.timing_ms, counts: payload.counts, visual: payload.visual_status });
+    }
+    report();
+    const paint = state.paint;
+    requestAnimationFrame(() => {
+      if (paint !== state.paint || revision !== state.revision) return;
+      const images = [...byId("grid").querySelectorAll("figure img")].filter(img => {
+        const box = img.getBoundingClientRect();
+        return box.top < innerHeight && box.bottom > 0;
+      });
+      let pending = images.length;
+      for (const img of images) {
+        const decoded = () => {
+          if (paint !== state.paint || revision !== state.revision) return;
+          values.firstThumbnail ??= elapsed();
+          if (--pending === 0 && final) values.firstScreen = elapsed();
+          report();
+        };
+        const loaded = () => img.decode ? img.decode().then(decoded, () => {}) : decoded();
+        if (img.complete && img.naturalWidth) loaded();
+        else img.addEventListener("load", loaded, {once:true});
+      }
+    });
+  }
+  return {values, elapsed, rendered, report};
+}
+
+async function search(file, crop = null, started = performance.now()) {
   if (!file) return;
   const isNewFile = file !== state.image;
   const preview = byId("reference");
@@ -586,6 +655,7 @@ async function search(file, crop = null) {
     return;
   }
   const revision = ++state.revision;
+  const metrics = searchMetrics(started, revision);
   state.image = file;
   state.crop = crop;
   byId("online-image-tools").hidden = false;
@@ -604,7 +674,6 @@ async function search(file, crop = null) {
   results.hidden = true;
   results.setAttribute("aria-busy", "true");
   const form = new FormData();
-  form.set("image", file, file.name || "clipboard.png");
   form.set("mode", state.match);
   form.set("progressive", "1");
   if (state.referenceUrl) form.set("preview", "0");
@@ -621,18 +690,26 @@ async function search(file, crop = null) {
       await new Promise(resolve => setTimeout(resolve, 1200));
       if (controller.signal.aborted || revision !== state.revision) return;
     }
-    let payload = await api("/api/search", { method: "POST", body: form, signal: controller.signal });
+    metrics.values.beforePost = metrics.elapsed();
+    let payload = await submitSearch(form, file, controller.signal, metrics);
+    metrics.values.firstResponse = metrics.elapsed();
     let displayed = 0;
     while (payload.ticket) {
       if (controller.signal.aborted || revision !== state.revision) return;
       if (payload.partial && payload.partial.items.length > displayed) {
         render(payload.partial, true);
+        metrics.rendered(payload.partial, false);
         displayed = payload.partial.items.length;
       }
       feedback("search-feedback", displayed ? "已显示候选，正在核对局部图案…" : "正在匹配参考图…");
-      await new Promise(resolve => setTimeout(resolve, displayed ? 600 : 350));
+      // Keep the old polling cadence on long jobs, but allow a pending GET
+      // to return immediately on completion during the first two intervals.
+      const wait = metrics.values.polls < 2;
+      await new Promise(resolve => setTimeout(resolve, (displayed ? 600 : 350) - (wait ? 200 : 0)));
       if (controller.signal.aborted) return;
-      payload = await api("/api/search/jobs/" + encodeURIComponent(payload.ticket), {signal:controller.signal});
+      metrics.values.polls++;
+      payload = await api("/api/search/jobs/" + encodeURIComponent(payload.ticket) + (wait ? "?wait=1" : ""),
+        {signal:controller.signal});
     }
     if (revision !== state.revision) return;
     if (payload.folder !== state.folder) {
@@ -653,7 +730,11 @@ async function search(file, crop = null) {
     byId("crop-clear").hidden = !crop;
     feedback("search-feedback", crop ? "在所选区域内匹配" : "使用完整参考图");
     render(payload, true);
+    metrics.rendered(payload, true);
   } catch (error) {
+    Object.assign(metrics.values, { status: error.searchStatus || error.name, server: error.searchTiming,
+      final: metrics.elapsed() });
+    metrics.report();
     if (revision !== state.revision || error.name === "AbortError") return;
     feedback("search-feedback", error.message, true);
     results.setAttribute("aria-busy", "false");
