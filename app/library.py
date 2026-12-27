@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from itertools import chain, islice
 from pathlib import Path, PureWindowsPath
 from threading import Event, Lock, Thread
-from time import monotonic, sleep, time_ns
+from time import monotonic, sleep, time_ns, thread_time
 from tempfile import NamedTemporaryFile
 
 from PIL import Image
@@ -25,6 +25,12 @@ from PIL import Image
 from .geometry import RegionIndex, Verifier, describe
 from .imaging import ImageRenderError, SUFFIXES, image_dimensions
 from .matching import BLOCK_SIZE, SearchIndex, signatures
+
+
+try:
+    from resource import getrusage, RUSAGE_THREAD
+except ImportError:  # Windows and older non-Linux hosts
+    getrusage = None
 
 
 LOG = logging.getLogger(__name__)
@@ -434,6 +440,9 @@ class Library:
             self.search_refresh.wait()
             self.search_refresh.clear()
             try:
+                # An initial load may itself be awaited by the search request.
+                if self.search_index is not None:
+                    self._wait_for_search()
                 index, _ = self._current_search_index(throttle=True)
                 if index is not None and not self.gallery_warmed:
                     with closing(self.connect()) as db:
@@ -536,7 +545,8 @@ class Library:
 
     def _wait_for_search(self):
         # Release the disk to interactive searches between scan batches.
-        while self.search_active.is_set():
+        deadline = monotonic() + 5
+        while self.search_active.is_set() and monotonic() < deadline:
             sleep(.05)
 
     @contextmanager
@@ -1295,7 +1305,7 @@ class Library:
             return {asset[1]: _asset(*asset) for asset in found if asset[0] not in self.recent_search}
 
     def search(self, query, limit=60, *, analysis=None, include=None, interactive=False, crop=False,
-               on_candidates=None, similar=False):
+               on_candidates=None, similar=False, product=False):
         recent = None
         stable_revision = None
         if interactive:
@@ -1310,14 +1320,34 @@ class Library:
             if index is None:
                 raise LookupError('图库检索索引正在装载，请稍后再试')
         else:
-            index, regions = self._current_search_index(need_regions=analysis is not None, throttle=interactive)
+            index, regions = self._current_search_index(need_regions=analysis is not None and not product, throttle=interactive)
         started = monotonic()
         region_ready = (regions is not None and len(regions.rows) > 0
                         and (self.region_complete or not self.search_background))
         local_timing = {}
-        ranked = index.search(query, limit, include, recent, timing=local_timing,
-                              original=analysis is not None and not crop and not similar,
-                              minimum=ORIGINAL_MIN_SCORE if region_ready and not include and not similar else None)
+        if product:
+            from .print_search import search_prints
+            with self._query_reader(None) as reader:
+                def read(identity):
+                    if self.thumbnails:
+                        if not re.fullmatch('[0-9a-f]{64}', identity):
+                            return None
+                        path = self.thumbnails / (identity + '.png')
+                        if path.is_symlink() or path.stat().st_size > 4 * 1024 * 1024:
+                            return None
+                        return path.read_bytes()
+                    row = reader().execute('SELECT image FROM thumbnails WHERE id=?', (identity,)).fetchone()
+                    return row[0] if row else None
+
+                ranked, method = search_prints(index, analysis or query, self.db_path.parent,
+                                               crop, include, recent, read, local_timing)
+            # Always validate print results against the live catalog, even
+            # when a region snapshot or the external worker is unavailable.
+            stable_revision = None
+        else:
+            ranked = index.search(query, limit, include, recent, timing=local_timing,
+                                  original=analysis is not None and not crop and not similar,
+                                  minimum=ORIGINAL_MIN_SCORE if region_ready and not include and not similar else None)
         shortlist_ms = round((monotonic() - started) * 1000)
         metrics = dict(ranked=len(ranked), region_candidates=0, verified=0,
                        read_batches=0, read_rows=0, read_bytes=0)
@@ -1352,6 +1382,10 @@ class Library:
             result['counts'] = metrics
             return result
 
+        if product:
+            result = finish([(asset, score, 'print') for asset, score in ranked[:limit]])
+            result['print_location'] = method
+            return result
         if analysis is None:
             return finish([(asset, score, None) for asset, score in ranked])
         whole = [(asset, score, 'whole') for asset, score in ranked if score >= ORIGINAL_MIN_SCORE]
@@ -1450,55 +1484,88 @@ class Library:
             return sorted(results.values(), key=lambda value: (
                 -(value[1] >= 98.5 and value[2] == 'whole'), -(value[2] == 'region'), -value[1], value[0][0]))[:limit]
 
-        for step, batch in enumerate(batches):
-            verified = {}
-            rows = self._region_rows(batch, locations, timing)
-            checking = monotonic()
-            for identity, features in rows:
-                if counts is not None and features:
-                    counts['verified'] += 1
-                score = verifier.score(features) if features else 0
-                for alternate in alternates:
-                    if not features or score >= LOCAL_MIN_SCORE:
-                        break
-                    score = alternate.score(features)
-                if score >= LOCAL_MIN_SCORE and (identity not in results or results[identity][1] < 98.5):
-                    verified[identity] = score
-            if timing is not None:
-                timing['verification'] = timing.get('verification', 0) + (monotonic() - checking) * 1000
-            extra = verified.keys() - metadata.keys()
-            if extra:
-                marks = ','.join('?' for _ in extra)
-                with closing(self.connect()) as db:
-                    metadata.update((row[1], tuple(row)) for row in db.execute(
+        with self._query_reader(timing) as reader:
+            for step, batch in enumerate(batches):
+                verified = {}
+                before = monotonic()
+                cpu = thread_time()
+                faults = getrusage(RUSAGE_THREAD).ru_majflt if getrusage else None
+                rows = self._region_rows(batch, locations, timing, reader)
+                checking = monotonic()
+                read_cpu = thread_time() - cpu
+                for identity, features in rows:
+                    if counts is not None and features:
+                        counts['verified'] += 1
+                    score = verifier.score(features) if features else 0
+                    for alternate in alternates:
+                        if not features or score >= LOCAL_MIN_SCORE:
+                            break
+                        score = alternate.score(features)
+                    if score >= LOCAL_MIN_SCORE and (identity not in results or results[identity][1] < 98.5):
+                        verified[identity] = score
+                if timing is not None:
+                    verify_ms = (monotonic() - checking) * 1000
+                    timing['verification'] = timing.get('verification', 0) + verify_ms
+                    if counts is not None:
+                        elapsed = checking - before
+                        counts.setdefault('batches', []).append(dict(
+                            candidates=len(batch), read_ms=round(elapsed * 1000, 2),
+                            off_cpu_ms=round(max(0, elapsed - read_cpu) * 1000, 2),
+                            verify_ms=round(verify_ms, 2),
+                            major_faults=getrusage(RUSAGE_THREAD).ru_majflt - faults if getrusage else None))
+                extra = verified.keys() - metadata.keys()
+                if extra:
+                    marks = ','.join('?' for _ in extra)
+                    metadata.update((row[1], tuple(row)) for row in reader().execute(
                         f'SELECT path,id,format FROM assets WHERE id IN ({marks})', tuple(extra)))
-            results.update((identity, (metadata[identity], score, 'region'))
-                           for identity, score in verified.items() if identity in metadata)
-            if reuse and verified and index is self.search_index:
-                with self.region_features_lock:
-                    for key,score in verified.items():
-                        if key in metadata and score >= 90:
-                            self.verified_regions[key] = (self.cached_revision, metadata[key])
-                            self.verified_regions.move_to_end(key)
-                    while len(self.verified_regions)>16:
-                        self.verified_regions.popitem(last=False)
-            if (len(locations) >= 16 and (step or not streaming)
-                    and any(score >= 90 and evidence == 'region' for _,score,evidence in results.values())):
-                break
-            if verified and publish and step + 1 < len(batches):
-                publish(ordered())
+                results.update((identity, (metadata[identity], score, 'region'))
+                               for identity, score in verified.items() if identity in metadata)
+                if reuse and verified and index is self.search_index:
+                    with self.region_features_lock:
+                        for key,score in verified.items():
+                            if key in metadata and score >= 90:
+                                self.verified_regions[key] = (self.cached_revision, metadata[key])
+                                self.verified_regions.move_to_end(key)
+                        while len(self.verified_regions)>16:
+                            self.verified_regions.popitem(last=False)
+                if (len(locations) >= 16 and (step or not streaming)
+                        and any(score >= 90 and evidence == 'region' for _,score,evidence in results.values())):
+                    break
+                if verified and publish and step + 1 < len(batches):
+                    publish(ordered())
         return ordered()
 
-    def _region_rows(self, candidates, locations, timing):
+    @contextmanager
+    def _query_reader(self, timing):
+        # Each SELECT is exhausted before CPU work or callbacks. Do not hold
+        # an explicit transaction across batches (the scanner writes to WAL).
+        with ExitStack() as stack:
+            db = None
+
+            def reader():
+                nonlocal db
+                if db is None:
+                    started = monotonic()
+                    db = stack.enter_context(closing(self.connect()))
+                    db.execute('PRAGMA query_only=ON')
+                    if timing is not None:
+                        timing['region_connect'] = round((monotonic() - started) * 1000, 3)
+                return db
+
+            yield reader
+
+    def _region_rows(self, candidates, locations, timing, reader):
         with self.region_features_lock:
             rows = [(key, self.region_features[key]) for key in candidates if key in self.region_features]
             for key, _ in rows:
                 self.region_features.move_to_end(key)
             missing = set(candidates).difference(self.region_features)
+        counts = timing.get('counts') if timing is not None else None
+        if counts is not None:
+            counts['region_cache_hits'] = counts.get('region_cache_hits', 0) + len(rows)
         if missing:
             started = monotonic()
-            with closing(self.connect()) as db:
-                fresh = self._load_region_features(db, missing, locations)
+            fresh = self._load_region_features(reader(), missing, locations)
             with self.region_features_lock:
                 for identity, features in fresh:
                     self.region_features[identity] = features
@@ -1512,7 +1579,8 @@ class Library:
                     counts['read_rows'] += len(fresh)
                     counts['read_bytes'] += sum(len(data) for _, data in fresh)
                 timing['region_reads'] = timing.get('region_reads', 0) + round((monotonic() - started) * 1000)
-        return rows
+        by_id = dict(rows)
+        return [(key, by_id[key]) for key in candidates if key in by_id]
 
     @staticmethod
     def _load_region_features(db, missing, locations):

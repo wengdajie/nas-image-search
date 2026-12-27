@@ -235,7 +235,7 @@ function makeCard(item, folder, first, downloadOnly) {
   if (item.width && item.height) meta.append(element("span", "dimension", item.width + " × " + item.height));
   if (item.score !== undefined) {
     if (first) card.classList.add("top-match");
-    const score = element("span", "score", item.evidence === "region" ? "局部吻合" :
+    const score = element("span", "score", item.evidence === "print" ? "印花相似" : item.evidence === "region" ? "局部吻合" :
       item.evidence === "whole" ? "整体吻合" : item.evidence === "visual" ? "AI 相似" : item.score.toFixed(1) + "%");
     if (!item.evidence) score.setAttribute("aria-label", "相似度 " + score.textContent);
     figure.append(score);
@@ -272,9 +272,9 @@ function makeCard(item, folder, first, downloadOnly) {
 function render(payload, search) {
   results.hidden = false;
   const filtered = !search && Object.values(state.galleryFilters).some(Boolean);
-  label("results-title", payload.mode === "original" ? "原稿候选" : search ? "相似素材" : filtered ? "筛选结果" : "全部素材");
+  label("results-title", payload.mode === "product" ? "可能的设计稿" : payload.mode === "original" ? "原稿候选" : search ? "相似素材" : filtered ? "筛选结果" : "全部素材");
   label("results-summary", search
-    ? payload.items.length + " 个结果 · " + (payload.mode === "original" ? "仅显示可信匹配" : payload.visual ? "AI 与本地联合排序" : "按相似度排序") +
+    ? payload.items.length + " 个结果 · " + (payload.mode === "original" ? "仅显示可信匹配" : payload.mode === "product" ? "按印花纹理排序，仅供比对" : payload.visual ? "AI 与本地联合排序" : "按相似度排序") +
       " · 匹配 " + payload.elapsed_ms + " ms" + (payload.region_indexing ? " · 局部索引补建中" : "")
     : payload.total == null ? "本页 " + payload.items.length + " 张 · 还有更多素材"
     : payload.total + (filtered ? " 个匹配素材" : " 个已索引素材") + (payload.prefix ? " · 按编号前缀匹配" : ""));
@@ -298,9 +298,9 @@ function render(payload, search) {
   }
   append(0);
   byId("empty").hidden = payload.items.length !== 0;
-  label("empty-title", payload.mode === "original" ? "未找到可信的原稿" : search || filtered
+  label("empty-title", payload.mode === "product" ? "没有找到相近的竖版设计稿" : payload.mode === "original" ? "未找到可信的原稿" : search || filtered
     ? "索引中没有符合条件的结果" : state.running ? "正在建立索引" : "图库暂无可用素材");
-  label("empty-description", payload.mode === "original" ? "可以框选主体图案后重试，或切换「找相似素材」。" : search || filtered
+  label("empty-description", payload.mode === "product" ? "请框选完整壳面，或切换「找原稿」查找整张商品图。" : payload.mode === "original" ? "可以框选主体图案后重试，或切换「找相似素材」。" : search || filtered
     ? "可以调整筛选条件或更换搜索内容。" : state.running ? "缩略图生成后会逐步显示。" :
     "请确认 Docker 项目中设置的图库目录，或点击「扫描更新」。");
   byId("pager").hidden = search || (payload.pages != null && payload.pages <= 1);
@@ -472,6 +472,7 @@ function scanControls() {
 function applyStatus(value) {
   if (state.view === "gallery") renderGalleryDays();
   state.searchReady = value.search_ready;
+  document.querySelector('[data-match="product"]').hidden = value.print_search === false;
   const changedFolder = state.folder !== null && value.folder !== state.folder;
   const signature = [value.folder, value.status, value.indexed, value.finished_at].join("|");
   state.folder = value.folder;
@@ -670,7 +671,7 @@ async function search(file, crop = null, started = performance.now()) {
   state.mode = "search";
   byId("crop-open").hidden = true;
   byId("crop-clear").hidden = true;
-  feedback("search-feedback", state.match === "original" ? "正在查找原稿…" : "正在查找相似素材…");
+  feedback("search-feedback", state.match === "product" ? "正在定位壳面并比对印花…" : state.match === "original" ? "正在查找原稿…" : "正在查找相似素材…");
   results.hidden = true;
   results.setAttribute("aria-busy", "true");
   const form = new FormData();
@@ -728,7 +729,9 @@ async function search(file, crop = null, started = performance.now()) {
     }
     byId("crop-open").hidden = false;
     byId("crop-clear").hidden = !crop;
-    feedback("search-feedback", crop ? "在所选区域内匹配" : "使用完整参考图");
+    const locationHint = { missing: "未能定位壳面，请框选完整手机壳", manual: "已使用框选的壳面",
+      layout: "已按样机机位定位壳面", edges: "已自动定位壳面，可框选修正", portrait: "按竖版壳面比对" };
+    feedback("search-feedback", locationHint[payload.print_location] || (crop ? "在所选区域内匹配" : "使用完整参考图"));
     render(payload, true);
     metrics.rendered(payload, true);
   } catch (error) {

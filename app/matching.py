@@ -612,6 +612,19 @@ class SearchIndex:
         by_color = [ids[i] for i in np.argsort(costs,kind='stable') if np.isfinite(costs[i])]
         return list(dict.fromkeys(by_color[:3]+ids[:2]+by_color[:7]+ids[:8]+by_color[:12]+ids))
 
+    def snapshot(self, recent):
+        """Overlay the live delta without changing the published blocks."""
+        blocks = self.blocks.copy()
+        first_recent = max(blocks, default=-1) + 1
+        changed_dirs = {path.rpartition('/')[0] for path in recent} if recent else set()
+        if recent:
+            rows = (r for r in recent.values() if r['search_features'] is not None)
+            key = first_recent
+            while batch := list(islice(rows, BLOCK_SIZE)):
+                blocks[key] = SignatureBlock(batch)
+                key += 1
+        return blocks, first_recent, changed_dirs
+
     def search(self, image, limit, include=None, recent=None, *, original=False, minimum=None,
                timing=None):
         if (not self.blocks and not recent) or limit <= 0:
@@ -623,15 +636,7 @@ class SearchIndex:
         if not original and minimum is None:
             # Mirrored prints are as useful as direct matches in similarity mode.
             penalties = [min(p,.012) for p in penalties]
-        blocks = self.blocks.copy()
-        first_recent = max(blocks, default=-1) + 1
-        changed_dirs = {path.rpartition('/')[0] for path in recent} if recent else set()
-        if recent:
-            rows = (r for r in recent.values() if r['search_features'] is not None)
-            key = first_recent
-            while batch := list(islice(rows, BLOCK_SIZE)):
-                blocks[key] = SignatureBlock(batch)
-                key += 1
+        blocks, first_recent, changed_dirs = self.snapshot(recent)
         if original:
             bits, colors, ratio = queries[0]
             if int(bits[0]).bit_count() >= 10 and np.ptp(colors.reshape(16, 3), axis=0).max() >= 30:

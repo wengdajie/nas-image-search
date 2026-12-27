@@ -50,6 +50,7 @@ def create_app(config=None):
         LIBRARY_SOURCE_ID=os.environ.get('LIBRARY_SOURCE_ID', ''),
         SCAN_INTERVAL_SECONDS=int(os.environ.get('SCAN_INTERVAL_SECONDS', '300')),
         START_SCANNER=True,
+        PRINT_SEARCH=_enabled(os.environ.get('GALLERY_PRINT_SEARCH', 'true')),
         REUSE_SEARCH_PREVIEW=_enabled(os.environ.get('GALLERY_REUSE_PREVIEW', 'true')),
         MAX_CONTENT_LENGTH=32 * 1024**2,
         AI_ARCHIVE_ROOT=os.environ.get('AI_ARCHIVE_ROOT'),
@@ -162,7 +163,8 @@ def create_app(config=None):
     @app.get('/api/status')
     def status():
         return jsonify(dict(library.status(),visual_worker=visual.state if visual else None,
-                            version=app.config['GALLERY_VERSION'], library_path=library.source_id))
+                            version=app.config['GALLERY_VERSION'], print_search=app.config['PRINT_SEARCH'],
+                            library_path=library.source_id))
 
     @app.get('/api/errors')
     def errors():
@@ -297,8 +299,10 @@ def create_app(config=None):
         elif image_file is None or not image_file.filename:
             return search_error(request_start, '请选择一张参考图片', 400, 'invalid')
         mode = request.form.get('mode', 'original')
-        if mode not in ('original', 'similar'):
-            return search_error(request_start, '请选择找原稿或找相似素材', 400, 'invalid')
+        if mode == 'product' and not app.config['PRINT_SEARCH']:
+            return search_error(request_start, '商品图找设计稿暂未启用', 400, 'disabled')
+        if mode not in ('original', 'similar', 'product'):
+            return search_error(request_start, '请选择有效的搜图模式', 400, 'invalid')
         try:
             include = search_filter(request.form.get('folder', ''), request.form.get('format', ''),
                                     request.form.get('category', ''))
@@ -353,7 +357,7 @@ def create_app(config=None):
                         return search_error(request_start, '所选区域太小', 400, 'invalid')
                     image = analysis.resize((WIDTH, max(1, round(WIDTH * analysis.height / analysis.width))))
                 timings['decode'] = milliseconds(decoding)
-                limit = 30 if mode == 'similar' else 60
+                limit = 60 if mode == 'original' else 30
                 def report(first):
                     job['partial'] = dict(first, mode=mode, elapsed_ms=round((perf_counter()-started)*1000))
                 waiting = perf_counter()
@@ -368,6 +372,7 @@ def create_app(config=None):
                 matching = perf_counter()
                 result = library.search(image, limit, include=include,
                                          analysis=analysis, similar=mode == 'similar', crop=bool(focus),
+                                         product=mode == 'product',
                                          interactive=True, on_candidates=report if progressive else None)
                 timings['matching'] = milliseconds(matching)
                 merging = perf_counter()
@@ -386,7 +391,7 @@ def create_app(config=None):
                 result.setdefault('timing_ms', {}).update(timings)
                 result['search_status'] = 'ok' if result['items'] else 'empty'
                 result['mode'] = mode
-                result['region_indexing'] = library.search_background and not library.region_complete
+                result['region_indexing'] = mode != 'product' and library.search_background and not library.region_complete
                 return result
 
             def with_context():

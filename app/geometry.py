@@ -251,7 +251,11 @@ class RegionIndex:
                 n = min(depth, len(eligible) if eligible is not None else len(page))
                 if not n:
                     continue
-                matrix = np.ascontiguousarray(page['matrix'])
+                # A single scale can read the strided view directly. Pack
+                # once only when multiple scales will reuse the same page.
+                matrix = page['matrix']
+                if len(queries) > 1:
+                    matrix = np.ascontiguousarray(matrix)
                 density = np.maximum(page['density'], 1)
                 for (query, selective), pool in zip(queries, pools):
                     hits = np.bitwise_count(matrix & query).sum(axis=1,dtype=np.uint16)

@@ -8,7 +8,6 @@ from tempfile import NamedTemporaryFile
 import numpy as np
 from PIL import Image
 
-from .encoder import _rgb
 
 FILE = 'case-layouts.json'
 BORDER = np.pad(np.zeros((14,14),bool),3,constant_values=True)
@@ -51,6 +50,7 @@ def register(directory, name, source, points):
     entries = read(path)
     if not 1 <= len(name.strip()) <= 64 or (name not in entries and len(entries)>=MAX_LAYOUTS):
         raise ValueError('Use a short layout name and at most 128 layouts')
+    from .encoder import _rgb
     rgb = _rgb(source)
     entry = dict(quad=(np.asarray(points).reshape(4,2)/rgb.size).tolist(),
                  aspect=rgb.width/rgb.height,border=stamp(rgb).tolist())

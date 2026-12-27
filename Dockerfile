@@ -24,6 +24,7 @@ RUN sed -n '/^tokenizers[>=]/p' requirements.txt | pip install --no-cache-dir -r
 
 ARG GALLERY_VERSION=dev
 ENV GALLERY_VERSION=${GALLERY_VERSION}
+COPY visual_engine/__init__.py visual_engine/layouts.py visual_engine/product.py visual_engine/print_core.py visual_engine/
 COPY app app
 COPY start.py .
 USER 10001:10001

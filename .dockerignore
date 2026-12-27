@@ -5,3 +5,9 @@
 !app/**
 **/__pycache__
 **/*.pyc
+!visual_engine/
+visual_engine/**
+!visual_engine/__init__.py
+!visual_engine/product.py
+!visual_engine/layouts.py
+!visual_engine/print_core.py
