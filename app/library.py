@@ -704,6 +704,35 @@ class Library:
             db.execute('DROP TABLE repair_dates')
 
     @staticmethod
+    def _compare_scan(db, manual, upload_only):
+        # A scheduled pass normally needs only a handful of the 64-byte IDs.
+        # Keep rowids until a change is found. Both SELECTs run in one snapshot.
+        # Manual repairs need every ID to check region coverage, so copy them
+        # inline in that case. Reference has no affinity to preserve both types.
+        db.execute("""CREATE TEMP TABLE scan_previous(
+            path TEXT PRIMARY KEY,mtime INTEGER,ctime INTEGER,size INTEGER,
+            failed INTEGER,added_at INTEGER,reference) WITHOUT ROWID""")
+        if not upload_only:
+            db.execute("""INSERT INTO scan_previous
+                SELECT path,mtime,ctime,size,error IS NOT NULL,added_at,
+                       CASE WHEN ? THEN id ELSE rowid END
+                FROM asset_catalog NOT INDEXED""", (manual,))
+        db.execute("""CREATE TEMP TABLE scan_work AS
+            SELECT s.path,s.suffix,s.mtime,s.ctime,s.size,p.added_at,p.mtime AS old_mtime,
+                   CASE WHEN :manual THEN p.reference
+                        WHEN p.reference IS NOT NULL THEN
+                            (SELECT id FROM asset_catalog WHERE rowid=p.reference AND path=s.path)
+                   END AS id,
+                   p.reference IS NOT NULL AND p.added_at IS NULL AND p.mtime=s.mtime
+                   AND p.ctime=s.ctime AND p.size=s.size AND NOT p.failed AS metadata_only,s.arrived
+            FROM scan_seen s LEFT JOIN scan_previous p USING(path)
+            WHERE p.reference IS NULL OR p.mtime IS NOT s.mtime OR p.ctime IS NOT s.ctime
+               OR p.size IS NOT s.size OR p.added_at IS NULL
+               OR (:manual AND (p.failed OR NOT EXISTS(
+                   SELECT 1 FROM regions WHERE id=p.reference)))""", dict(manual=manual))
+        db.execute('DROP TABLE scan_previous')
+
+    @staticmethod
     def _scan_work(db):
         # Finish each SELECT before decoding or writing. A cursor open across
         # batches can pin an obsolete WAL snapshot when other services commit.
@@ -750,9 +779,6 @@ class Library:
             db.execute('PRAGMA temp.cache_size=-12288')
             db.execute("""CREATE TEMP TABLE scan_seen(
                           path TEXT PRIMARY KEY,suffix TEXT,mtime INTEGER,ctime INTEGER,size INTEGER,arrived INTEGER) WITHOUT ROWID""")
-            db.execute("""CREATE TEMP TABLE scan_previous(
-                          path TEXT PRIMARY KEY,mtime INTEGER,ctime INTEGER,size INTEGER,error TEXT,
-                          added_at INTEGER,id TEXT) WITHOUT ROWID""")
             with self.lock:
                 self.progress.update(phase='discover', discovered=0, to_process=None, processed=0)
             entries = iter(()) if upload_only else self._scan_files(root, on_walk_error)
@@ -774,19 +800,7 @@ class Library:
             # the compact catalog once avoids random lookups for every source entry.
             self._wait_for_search()
             with db, self._yield_during_reads(db):
-                if not upload_only:
-                    db.execute("""INSERT INTO scan_previous SELECT path,mtime,ctime,size,error,added_at,id
-                                  FROM asset_catalog NOT INDEXED""")
-                db.execute("""CREATE TEMP TABLE scan_work AS
-                    SELECT s.path,s.suffix,s.mtime,s.ctime,s.size,p.added_at,p.mtime AS old_mtime,p.id,
-                           p.id IS NOT NULL AND p.added_at IS NULL AND p.mtime=s.mtime AND p.ctime=s.ctime
-                           AND p.size=s.size AND p.error IS NULL AS metadata_only,s.arrived
-                    FROM scan_seen s LEFT JOIN scan_previous p USING(path)
-                    WHERE p.id IS NULL OR p.mtime IS NOT s.mtime OR p.ctime IS NOT s.ctime
-                       OR p.size IS NOT s.size OR p.added_at IS NULL
-                       OR (? AND (p.error IS NOT NULL OR NOT EXISTS(SELECT 1 FROM regions WHERE id=p.id)))""",
-                           (manual,))
-                db.execute('DROP TABLE scan_previous')
+                self._compare_scan(db, manual, upload_only)
             if not upload_only and not incomplete:
                 self._repair_arrivals(db)
             work_total = db.execute('SELECT count(*) FROM scan_work').fetchone()[0]
@@ -1306,6 +1320,22 @@ class Library:
                 return {}
             return {asset[1]: _asset(*asset) for asset in found if asset[0] not in self.recent_search}
 
+    @staticmethod
+    def _print_thumbnail(path):
+        # Check the open file itself. On Linux the same open also rejects
+        # symlinks and won't wait for a writer if a FIFO replaces a thumbnail.
+        if not hasattr(os, 'O_NOFOLLOW') and path.is_symlink():
+            return None
+
+        def open_cached(name, flags):
+            return os.open(name, flags | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0))
+
+        with open(path, 'rb', opener=open_cached) as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_size > 4 * 1024 * 1024:
+                return None
+            return stream.read(info.st_size)
+
     def search(self, query, limit=60, *, analysis=None, include=None, interactive=False, crop=False,
                on_candidates=None, similar=False, product=False):
         recent = None
@@ -1335,9 +1365,11 @@ class Library:
                         if not re.fullmatch('[0-9a-f]{64}', identity):
                             return None
                         path = self.thumbnails / (identity + '.png')
-                        if path.is_symlink() or path.stat().st_size > 4 * 1024 * 1024:
-                            return None
-                        return path.read_bytes()
+                        try:
+                            return self._print_thumbnail(path)
+                        except (FileNotFoundError, PermissionError):
+                            # Same ID and live-catalog validation as the SQL-only path.
+                            pass
                     row = reader().execute('SELECT image FROM thumbnails WHERE id=?', (identity,)).fetchone()
                     return row[0] if row else None
 

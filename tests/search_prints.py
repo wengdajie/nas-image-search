@@ -77,6 +77,17 @@ def check(base):
     assert run(crop=crop, format='jpg')['items'] == []
     assert run(crop=crop, folder='prints')['items'] == result['items']
     assert run('original')['items'][0]['name'] == 'photo.png'
+    original_cache = lib.thumbnails
+    lib.thumbnails = base/'empty-cache'
+    lib.thumbnails.mkdir()
+    assert run(crop=crop)['items'] == result['items']
+    with patch.object(lib, '_print_thumbnail', side_effect=PermissionError):
+        assert run(crop=crop)['items'] == result['items']
+    with (base/'oversized').open('wb') as stream:
+        stream.truncate(4 * 1024 * 1024 + 1)
+    assert lib._print_thumbnail(base/'oversized') is None
+    assert lib._print_thumbnail(root/'photo.png') == (root/'photo.png').read_bytes()
+    lib.thumbnails = original_cache
     recent = {'prints/design.png': dict(search_features=None)}
     assert not list(shortlist(index, [design], None, recent))
     recent['new.png'] = dict(path='new.png', id='b'*64, format='PNG', search_features=signatures(design).tobytes())
