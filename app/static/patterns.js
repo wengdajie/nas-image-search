@@ -25,6 +25,7 @@ function patternSearch(target, query, title, market) {
 }
 
 function resetPatternBoard() {
+  patternTopics.clear();
   Object.assign(patternState, {source:"", motif:"", page:0, event:"", data:null, signature:""});
   byId("motif-filters").replaceChildren();
   if (patternViewer.open) patternViewer.close();
@@ -70,6 +71,7 @@ function openPattern(row, event) {
     event ? event.themes : row.time ? "发布于 " + patternDate(row.time) :
     "畅销系列 · " + patternDate(row.updated) + " 采集"].filter(Boolean).join(" · "));
   const refs = [patternLink(row.url,"查看图片出处 ↗")];
+  if(row.localTopic) refs.push(patternSearch("tiktok","#"+row.localTopic,"本站选题 · #"+row.localTopic+" ↗",data.market));
   if (row.evidence) refs.push(patternLink(row.evidence.url,row.evidence.label + " · 相关话题 ↗"));
   byId("pattern-links").replaceChildren(...refs);
   const query = [event?.local || event?.name, row.kind==="wallpapers" ? "phone wallpaper" : "", row.source === "Pinterest" ?
@@ -94,6 +96,7 @@ function patternCard(row, event=null) {
     row.focused ? "已关注" : row.shared ? "双品牌畅销纹样" : row.evidence ? "话题相关" : "";
   if (badge) photo.append(element("span","pattern-badge",badge));
   card.append(photo,element("strong","",title),element("small","",source));
+  if(row.localTopic) card.append(element("small","", "本站灵感 · #"+row.localTopic));
   if (row.palette?.length) {
     const strip = element("span","wall-colors");
     for (const value of row.palette.slice(0,5)) {
@@ -110,6 +113,22 @@ function patternCard(row, event=null) {
   return card;
 }
 
+// The daily picker also supports sites absent from the main dashboard.
+// Never promote yesterday's topics or another market's signals.
+let patternTopics = new Map();
+function updatePatternTopics(current) {
+  const signals = new Map();
+  if(current && current.site===patternState.data?.market && current.date===current.days[0]) {
+    for(const card of current.cards) {
+      if(!card.kind || !card.style) continue;
+      for(const tag of card.motifs) if(!signals.has(tag)) signals.set(tag,card.tag);
+    }
+  }
+  if(signals.size===patternTopics.size && [...signals].every(([k,v])=>patternTopics.get(k)===v)) return;
+  patternTopics=signals;
+  if(patternState.data && !patternState.source) renderPopular();
+}
+
 function renderPopular() {
   const {data,source} = patternState;
   if (!data) return;
@@ -118,6 +137,13 @@ function renderPopular() {
   const mixed = [];
   for (let i=0; i<Math.max(hot.length,motifs.length,wallpapers.length,scenes.length); i++) {
     for (const list of [motifs,scenes,wallpapers,hot]) if (list[i]) mixed.push(list[i]);
+  }
+  if(!source && patternTopics.size) {
+    for(let i=0;i<mixed.length;i++) {
+      const signal=mixed[i].tags.find(tag=>patternTopics.has(tag));
+      if(signal) mixed[i]={...mixed[i],localTopic:patternTopics.get(signal)};
+    }
+    mixed.sort((a,b)=>Number(!!b.focused)-Number(!!a.focused) || Number(!!b.localTopic)-Number(!!a.localTopic));
   }
   const selected = !source ? mixed : channels[source] || hot.filter(item=>item.source===source);
   const counts = new Map();

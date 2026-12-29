@@ -44,7 +44,29 @@ function podCopy(text,caption) {
   return btn;
 }
 
-function podCard(card, pool) {
+// Only break ties. Keep the original motif weights, even when a high
+// scoring example has already appeared in another card.
+function podExamples(card, pool, used, site, date) {
+  const ranked=[];
+  const start = Math.floor(Date.parse(date+"T00:00:00Z")/86400000)
+    + site.charCodeAt(0)*31 + site.charCodeAt(1);
+  let i=0;
+  for(const row of pool.values()) {
+    const score=card.motifs.reduce((sum,tag,j)=>sum+(row.tags?.includes(tag)?card.motifs.length-j:0),0);
+    if(row.image && score) ranked.push({row,score,uses:used.get(row.image)||0,order:i++});
+  }
+  const count=ranked.length;
+  if(!count) return [];
+  const offset=start%count;
+  const order=item=>(item.order+count-offset)%count;
+  ranked.sort((a,b)=>b.score-a.score || a.uses-b.uses || order(a)-order(b));
+  return ranked.slice(0,2).map(({row,uses})=>{
+    used.set(row.image,uses+1);
+    return row;
+  });
+}
+
+function podCard(card, pool, used) {
   const root=element("article","pod-card");
   const head=element("div","pod-head");
   const topic=card.source==="topic";
@@ -61,9 +83,7 @@ function podCard(card, pool) {
   detail.append(head,element("div","feedback",stats[card.source]));
   if (card.kind) {
     const group=element("div","pod-pics");
-    const score=row=>card.motifs.reduce((sum,tag,i)=>sum+(row.tags?.includes(tag)?card.motifs.length-i:0),0);
-    const images=[...pool.values()].filter(r=>r.image&&score(r)).sort((a,b)=>score(b)-score(a));
-    for (const row of images.slice(0,2)) {
+    for (const row of podExamples(card,pool,used,pod.current.site,pod.current.date)) {
       const btn=catalogButton("",()=>openPattern(row,null));
       btn.title="查看图案 · "+row.title;
       const photo=patternPhoto(row);
@@ -142,7 +162,9 @@ function drawDaily() {
     watch:"Apify 七日曲线持平、回落或数据不足。",raw:"暂无匹配的图案，可在管理设置补充标签映射。"};
   label("pod-note",selected.length?note[pod.group]:current.cards.length?"当前分组暂无选题。":"当天暂无样本，可切换日期。");
   const grid=byId("pod-cards");
-  grid.replaceChildren(...selected.slice(0,pod.all?selected.length:2).map(c=>podCard(c,pod.pool)));
+  const used = new Map();
+  grid.replaceChildren(...selected.slice(0,pod.all?selected.length:2).map(c=>podCard(c,pod.pool,used)));
+  updatePatternTopics(current);
   if(!pod.all) grid.scrollTop=0;
   const more=byId("pod-more");
   more.hidden=selected.length<=2;
@@ -152,6 +174,7 @@ function drawDaily() {
 
 function selectPod(site,date="") {
   Object.assign(pod,{site,date,group:"",all:false,current:null});
+  updatePatternTopics(null);
   byId("pod-cards").replaceChildren();
   byId("pod-tabs").replaceChildren();
   byId("pod-days").replaceChildren();

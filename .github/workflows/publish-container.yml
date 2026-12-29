@@ -40,6 +40,7 @@ jobs:
           node --check app/static/mockups.js
           node --check app/static/patterns.js
           node --check app/static/apify.js
+          node tests/home_signals.cjs
           node --check app/static/tiktok-feed.js
           node --check app/static/social.js
           node --check app/static/market-live.js

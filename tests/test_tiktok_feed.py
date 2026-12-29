@@ -71,6 +71,26 @@ class SnapshotTests(unittest.TestCase):
             self.assertEqual(client.get(url+extra).status_code,400)
         self.assertEqual(client.get('/api/tiktok-feed?site=ZZ').status_code,400)
 
+    def test_bundle_revalidation_and_rollover(self):
+        app=Flask(__name__)
+        app.config.update(DATA_DIR=self.root,START_SCANNER=False)
+        tk.bind_tiktok_feed(app)
+        client=app.test_client()
+        url='/api/tiktok-feed/latest'
+        first=client.get(url)
+        headers={'If-None-Match':first.headers['ETag']}
+        self.assertEqual(client.get(url,headers=headers).status_code,304)
+        with patch.object(tk,'fetch',side_effect=[self.listing,{'TrendingTopics':[{'Title':'new'}]}]):
+            self.feed.refresh()
+        changed=client.get(url,headers=headers)
+        self.assertEqual(changed.status_code,200)
+        self.assertEqual(changed.json[0]['items'][0]['Title'],'new')
+        headers['If-None-Match']=changed.headers['ETag']
+        with patch.object(tk.Feed,'connect',side_effect=AssertionError('unnecessary database access')):
+            self.assertEqual(client.get(url,headers=headers).status_code,304)
+        with patch.object(tk.time,'time',return_value=self.now+86400*7):
+            self.assertEqual(client.get(url,headers=headers).json,[])
+
     def test_creator_videos_intact(self):
         import zlib,json
         rows=[{'ProfileVideoList':[{'ItemId':str(i)} for i in range(6)]}]

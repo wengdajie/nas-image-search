@@ -214,7 +214,7 @@ function renderCrossborder(data) {
     shop||extra ? "7 天内 "+rows.length+" 条 · 24h 内 "+rows.filter(r=>r.fresh).length+" 条" :
     rows.length ? "近 24h · " + rows.length + " 条" : "近 24h 暂无新消息";
   const latest=Math.max(0,...rows.map(r=>r.time));
-  const stamp=latest ? " · 最新 "+dateText(latest) : "";
+  const stamp=latest ? " · 最新发布 "+dateText(latest) : "";
   label("crossborder-status", feedStatus(description+stamp, extra ? extra.updated : shop ? data.shop_updated : data.news_updated,
     extra ? extra.retrying : shop ? data.shop_retrying : data.news_retrying));
   const list = byId("crossborder-rows");
@@ -271,7 +271,7 @@ async function loadOperations() {
   operationsRequest = controller;
   const market = marketSelect.value;
   try {
-    const data = await homeData("/api/operations?" + new URLSearchParams({market}),controller);
+    const data = await homeData("/api/operations?" + new URLSearchParams({market,view:"home"}),controller);
     if (operationsRequest !== controller) return;
     operationsData = data;
     updateBriefButton();

@@ -7,6 +7,7 @@ from threading import Lock, Thread
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 import gzip
+import hashlib
 import json
 import logging
 import re
@@ -154,22 +155,40 @@ class Feed:
             count = db.execute('SELECT count(*) FROM snapshots').fetchone()[0]
         return count>=len(files)
 
-    def latest(self):
-        # Serialize cold builds across the background worker and HTTP threads.
-        with self.bundle_lock:
-            return self._latest()
+    def _revision(self):
+        # Include the WAL while a sync is running, and the main file after
+        # checkpoint/replace. A partial write invalidates the bundle as well.
+        stamps = []
+        for path in (self.path, self.path.with_suffix('.sqlite3-wal')):
+            try:
+                info = path.stat()
+                stamps.append((info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
+            except FileNotFoundError:
+                stamps.append(None)
+        return tuple(stamps)
 
-    def _latest(self):
+    def latest(self):
+        return self.summary()[0]
+
+    def summary(self):
+        with self.bundle_lock:
+            days = window(time.time())
+            key = (days[0], self._revision())
+            if self.bundle and self.bundle[0] == key:
+                return self.bundle[1]
+            packed = self._latest(days)
+            packet = (packed, hashlib.sha256(packed).hexdigest())
+            # Never publish a snapshot under a version captured after a write.
+            self.bundle = (key, packet)
+            return packet
+
+    def _latest(self, days):
         # One query for the time selector metadata and one indexed lookup per
         # default batch. Read the heavy creator video lists only on demand.
-        days=window(time.time())
         with closing(self.connect()) as db:
+            db.execute('BEGIN')
             version=db.execute('SELECT checked,expected FROM sync WHERE id=1').fetchone()
             size=db.execute('SELECT count(*) FROM snapshots WHERE date BETWEEN ? AND ?', (days[-1],days[0])).fetchone()[0]
-            key=(days[0],version,size)
-            cached=self.bundle
-            if cached and cached[0]==key:
-                return cached[1]
             sites=dict(SITES)
             groups={}
             rows=db.execute('SELECT site,kind,date,stamp,n,path FROM snapshots WHERE date BETWEEN ? AND ? ORDER BY stamp DESC',
@@ -191,8 +210,7 @@ class Feed:
                     if group['kind']!='topic':
                         samples[group['site'],group['date'],group['kind']]=rows
             add_extras(db,groups.values(),samples)
-        packed=gzip.compress(json.dumps(list(groups.values()),ensure_ascii=False,separators=(',',':')).encode(),compresslevel=3)
-        self.bundle=(key,packed)
+        packed=gzip.compress(json.dumps(list(groups.values()),ensure_ascii=False,separators=(',',':')).encode(),compresslevel=3,mtime=0)
         return packed
 
     def read(self,site,kind,date=None,stamp=None):
@@ -232,11 +250,15 @@ def bind_tiktok_feed(app):
 
     @app.get('/api/tiktok-feed/latest')
     def latest():
-        packed=feed.latest()
-        use_gzip=request.accept_encodings['gzip']>0
-        response=app.response_class(packed if use_gzip else gzip.decompress(packed),mimetype='application/json')
-        if use_gzip:
-            response.headers['Content-Encoding']='gzip'
+        packed, tag = feed.summary()
+        if request.if_none_match.contains_weak(tag):
+            response = app.response_class(status=304)
+        else:
+            use_gzip=request.accept_encodings['gzip']>0
+            response=app.response_class(packed if use_gzip else gzip.decompress(packed),mimetype='application/json')
+            if use_gzip:
+                response.headers['Content-Encoding']='gzip'
+        response.set_etag(tag, weak=True)
         response.headers['Vary']='Accept-Encoding'
         return response
 

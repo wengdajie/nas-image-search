@@ -109,7 +109,10 @@
       btn.title=day+" · "+data.batches[day].length+" 批";
       return btn;
     }));
-    label("tk-status",data.sites[data.site]+" · "+data.date+" · "+batches.length+" 批 · 当前 "+data.items.length+" 条，按来源顺序展示");
+    const homeSite=byId("event-market").value;
+    const unavailable = !data.sites[homeSite] && data.site==="US"
+      ? "当前运营站点暂无全站榜，显示美国榜 · " : "";
+    label("tk-status",unavailable+data.sites[data.site]+" · "+data.date+" · "+batches.length+" 批 · 当前 "+data.items.length+" 条，按来源顺序展示");
     const link=byId("tk-original");
     link.hidden=!data.path;
     if(data.path) link.href="https://huggingface.co/datasets/EinzzCookie/TikTok-Trends/blob/main/"+data.path;
@@ -137,11 +140,19 @@
     const batches=data.batches[d];
     if(t===(batches.find(b=>b.count)||batches[0])?.stamp) cache.set(key(s,k,d),data);
   }
+  let bundleTag = "";
   async function preload() {
     try {
-      const payload=await api("/api/tiktok-feed/latest");
+      const headers = bundleTag ? {"If-None-Match":bundleTag} : {};
+      const response = await fetch("/api/tiktok-feed/latest", {headers});
+      if (response.status === 401) return location.replace("/");
+      if (response.status === 304 && cache.size) return;
+      if (!response.ok) throw new Error("榜单暂不可用");
+      const payload = await response.json();
       cache.clear();
+      signature="";
       for(const data of payload) remember(data,true);
+      bundleTag = cache.size ? response.headers.get("ETag") : "";
       if(!modal.open) refresh(true);
     } catch { refresh(true); }
   }

@@ -103,7 +103,12 @@ class TestTrends(unittest.TestCase):
         response=admin.post(url,headers=headers,json=dict(feed.DEFAULTS,styles='test=蝴蝶结'))
         self.assertEqual(response.status_code,200)
         self.assertNotIn('token',response.json)
-        self.assertEqual(len(client.get('/api/operations?market=GB').json['apify']),4)
+        full = client.get('/api/operations?market=GB').json
+        self.assertEqual(len(full['apify']),4)
+        with patch.object(feed.Trends,'board',side_effect=AssertionError('unused on homepage')):
+            home = client.get('/api/operations?market=GB&view=home').json
+        self.assertEqual(home['apify'],[])
+        self.assertEqual(home['patterns'],full['patterns'])
 
 
 if __name__=='__main__':
