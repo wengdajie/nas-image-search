@@ -21,7 +21,7 @@ from psd_tools import PSDImage
 from app.matching import SearchIndex
 from app import create_app
 from app.geometry import Verifier, describe
-from app.imaging import _merged_rgb, detail_png, image_dimensions
+from app.imaging import _merged_rgb, _srgb, detail_png, image_dimensions
 from app.pinterest_public import parse_trends
 from app.pattern_cache import PatternCache, parse_packet
 from app.pattern_feed import board, event_groups, seed, pins, products, VC
@@ -46,6 +46,19 @@ with TemporaryDirectory() as temp:
             + struct.pack('>IIIIhH', 0, 0, 6, 2, -1, 1) + struct.pack('>8H', *([3] * 8)) + planes)
     assert _merged_rgb(BytesIO(rgba), len(rgba)) is None
     assert _merged_rgb(BytesIO(rgba), len(rgba), white_canvas=True)[0].getpixel((0, 0)) == (200, 180, 140)
+    # Every value/alpha combination must round identically to the historical
+    # white composite. The export path keeps the original straight alpha.
+    gradient = Image.new('RGBA', (256, 256))
+    gradient.putdata([(v, 255-v, v//2, a) for a in range(256) for v in range(256)])
+    pixels = gradient.tobytes()
+    expected = Image.composite(gradient.convert('RGB'), Image.new('RGB', gradient.size, 'white'),
+                               gradient.getchannel('A'))
+    assert _srgb(gradient).tobytes() == expected.tobytes()
+    assert _srgb(gradient, preserve_alpha=True).tobytes() == pixels
+    gradient.info['icc_profile'] = b'invalid'
+    assert _srgb(gradient).tobytes() == expected.tobytes()
+    assert _srgb(gradient, preserve_alpha=True).tobytes() == pixels
+    assert gradient.tobytes() == pixels
     layered_tiff = BytesIO()
     tags = TiffImagePlugin.ImageFileDirectory_v2()
     tags[37724] = b'x' * (2 * 1024**2)

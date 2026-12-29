@@ -124,11 +124,16 @@ def _merged_rgb(stream, file_size, *, white_canvas=False):
                 end = offset + int(length)
                 planes.append(Image.frombytes('L', size, data.data[offset:end], 'packbits', 'L'))
                 offset = end
+            del lengths  # view into the compressed input
         else:
             planes = [Image.frombytes('L', size, raw) for raw in data.get_data(header, max_output_bytes=DECODE_BUDGET)]
-        floor = ImageOps.invert(planes[3])
-        channels = [ImageChops.lighter(plane, floor) for plane in planes[:3]]
-        image = Image.merge('RGB', channels)
+        # Release the compressed input before allocating the merged RGB canvas.
+        del data
+        floor = ImageOps.invert(planes.pop())
+        for channel in range(3):
+            planes[channel] = ImageChops.lighter(planes[channel], floor)
+        del floor
+        image = Image.merge('RGB', planes)
         profile = resources.get_data(Resource.ICC_PROFILE)
         if profile:
             image.info['icc_profile'] = profile
@@ -295,6 +300,7 @@ def search_images(stream, filename, *, interactive=False, scan_dimensions=None):
         else:
             image, ratio, _ = _decode(stream, filename, ANALYSIS_SIDE)
         prepared = _srgb(image)
+        del image
         return _thumbnail(prepared, ratio), _bounded(prepared, ratio, ANALYSIS_SIDE)
 
 
@@ -365,7 +371,15 @@ def _srgb(image, preserve_alpha=False):
     if image.mode in ('RGB', 'RGBA') and not image.info.get('icc_profile'):
         if (image.mode == 'RGB' and not image.has_transparency_data) or (image.mode == 'RGBA' and preserve_alpha):
             return image
-    alpha = image.convert('RGBA').getchannel('A') if image.has_transparency_data else None
+        if image.mode == 'RGBA':
+            # Pillow can read the alpha mask directly from the source. No
+            # separate RGBA copy, alpha plane or full-sized RGB conversion.
+            canvas = Image.new('RGB', image.size, 'white')
+            canvas.paste(image, mask=image)
+            return canvas
+    alpha = None
+    if image.has_transparency_data:
+        alpha = (image if image.mode == 'RGBA' else image.convert('RGBA')).getchannel('A')
     if image.mode.startswith('I;16') or image.mode in ('I', 'F'):
         return image
     profile = image.info.get('icc_profile')
@@ -381,7 +395,9 @@ def _srgb(image, preserve_alpha=False):
         if preserve_alpha:
             image.putalpha(alpha)
         else:
-            image = Image.composite(image, Image.new('RGB', image.size, 'white'), alpha)
+            canvas = Image.new('RGB', image.size, 'white')
+            canvas.paste(image, mask=alpha)
+            image = canvas
     image.info.clear()
     return image
 
