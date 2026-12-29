@@ -34,14 +34,16 @@ def locate(rgb, directory, manual):
     return (found, 'edges') if found else ([], 'missing')
 
 
-def make_query(face):
+def make_query(face, *, calibrated=False):
     # Shift the visible lower windows together to tolerate small location
     # errors. Edge padding avoids artificial black stripes at the sides.
     canvas = np.asarray(face.resize((50, 100)))
     padded = Image.fromarray(np.pad(canvas, ((0, 0), (3, 3), (0, 0)), mode='edge'))
     gray = padded.convert('L')
     pairs = []
-    for y in (20, 24, 28):
+    # Smaller vertical shifts are an opt-in trial for known studio layouts.
+    shift = 3 if calibrated else 4
+    for y in (24 - shift, 24, 24 + shift):
         for x in (0, 3, 6):
             pairs.append(tuple(_perceptual_hash(gray.crop((left, y, left + 36, y + 72)))
                                for left in (x, x + 14)))
@@ -66,8 +68,8 @@ def distance(block, query):
     return scores
 
 
-def shortlist(index, detected, include, recent):
-    queries = [make_query(face) for face in detected]
+def shortlist(index, detected, include, recent, *, calibrated=False):
+    queries = [make_query(face, calibrated=calibrated) for face in detected]
     blocks, first_recent, changed = index.snapshot(recent)
     pool = []
     for key, block in blocks.items():
@@ -106,7 +108,7 @@ def shortlist(index, detected, include, recent):
             yield block.assets[i]
 
 
-def search_prints(index, rgb, directory, manual, include, recent, read, timing):
+def search_prints(index, rgb, directory, manual, include, recent, read, timing, *, layout_trial=False):
     start = monotonic()
     detected, method = locate(rgb, directory, manual)
     if not detected:
@@ -115,7 +117,7 @@ def search_prints(index, rgb, directory, manual, include, recent, read, timing):
     if not refs:
         return [], 'missing'
     timing['print_locate'] = round(1000 * (monotonic() - start))
-    candidates = shortlist(index, detected, include, recent)
+    candidates = shortlist(index, detected, include, recent, calibrated=layout_trial and method == 'layout')
     assets, tiles = [], []
     selected = list(islice(candidates, MAX_READS))
     reading = monotonic()
