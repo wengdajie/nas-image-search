@@ -118,7 +118,8 @@ function patternCard(row, event=null) {
 let patternTopics = new Map();
 function updatePatternTopics(current) {
   const signals = new Map();
-  if(current && current.site===patternState.data?.market && current.date===current.days[0]) {
+  const today=new Date(Date.now()+28800000).toISOString().slice(0,10);
+  if(current && current.site===patternState.data?.market && current.date===today && current.days[0]===today) {
     for(const card of current.cards) {
       if(!card.kind || !card.style) continue;
       for(const tag of card.motifs) if(!signals.has(tag)) signals.set(tag,card.tag);

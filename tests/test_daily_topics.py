@@ -74,7 +74,9 @@ class DailyTest(unittest.TestCase):
             self.assertIn('圣诞',card['motifs'])
             self.assertIsNone(card['delta'])
             self.assertFalse(self.worker.get('CA',date,self.now)['cards'])
-            self.worker.sync(self.now+7*86400)
+            with self.db.write():
+                self.assertFalse(self.worker.sync(self.now+7*86400))
+            self.assertTrue(self.worker.sync(self.now+7*86400))
             with closing(self.db.db()) as db:
                 self.assertEqual(db.execute('SELECT count(*) FROM daily_topics').fetchone()[0],0)
 

@@ -146,7 +146,10 @@
       const headers = bundleTag ? {"If-None-Match":bundleTag} : {};
       const response = await fetch("/api/tiktok-feed/latest", {headers});
       if (response.status === 401) return location.replace("/");
-      if (response.status === 304 && cache.size) return;
+      if (response.status === 304 && cache.size) {
+        if (!signature && !modal.open) refresh(true);
+        return;
+      }
       if (!response.ok) throw new Error("榜单暂不可用");
       const payload = await response.json();
       cache.clear();

@@ -66,7 +66,7 @@ class DailyTopics:
         if any(not days[-1] <= day <= days[0] for day, _, _ in versions):
             with self.service.write(background=True) as db:
                 if db is None:
-                    return
+                    raise SyncDeferred
                 db.execute('DELETE FROM daily_topics WHERE day < ? OR day > ?', (days[-1],days[0]))
 
         pending = []

@@ -16,11 +16,13 @@ for(let i=0;i<3;i++) pick(used,"2026-12-29");
 assert.equal(used.size,5);
 assert.ok(!used.has("X"));
 vm.runInContext("patternState.data={market:'US'}; renderPopular=()=>{}",ctx);
+vm.runInContext("Date.now=()=>Date.parse('2026-12-28T16:01:00Z')",ctx);
 const today={site:"US",date:"2026-12-29",days:["2026-12-29"],
   cards:[{tag:"wave",kind:"风格",style:"sea",motifs:["海浪"]}]};
 ctx.updatePatternTopics(today);
 assert.equal(vm.runInContext("patternTopics.get('海浪')",ctx),"wave");
-for(const other of [{...today,site:"MX"},{...today,date:"2026-12-28"},null]) {
+for(const other of [{...today,site:"MX"},{...today,date:"2026-12-28"},
+                    {...today,date:"2026-12-28",days:["2026-12-28"]},null]) {
   ctx.updatePatternTopics(today);
   ctx.updatePatternTopics(other);
   assert.equal(vm.runInContext("patternTopics.size",ctx),0);

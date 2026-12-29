@@ -192,6 +192,7 @@ async function loadDaily() {
   if(pod.date && pod.date<new Date(Date.now()+28800000-6*86400000).toISOString().slice(0,10)) {
     pod.date=""; pod.group="";
   }
+  if(pod.current && pod.current.days[0]!==today) updatePatternTopics(null);
   const key=pod.site+"/"+(pod.date||today);
   const hit=pod.cache.get(key);
   if(hit&&hit.data.days[0]===today&&Date.now()-hit.at<240000) {
