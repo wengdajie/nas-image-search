@@ -10,7 +10,7 @@ from PIL import Image
 from visual_engine.layouts import Layouts
 from visual_engine.product import faces
 from visual_engine.print_core import align_many, face_tiles, tile
-from .matching import _describe, _layout, signatures
+from .matching import _layout, _perceptual_hash, lower_colors
 
 # Bound random thumbnail I/O independently of gallery size.
 MAX_READS = 24
@@ -39,14 +39,15 @@ def make_query(face):
     # errors. Edge padding avoids artificial black stripes at the sides.
     canvas = np.asarray(face.resize((50, 100)))
     padded = Image.fromarray(np.pad(canvas, ((0, 0), (3, 3), (0, 0)), mode='edge'))
+    gray = padded.convert('L')
     pairs = []
     for y in (20, 24, 28):
         for x in (0, 3, 6):
-            pairs.append(tuple(_describe(padded.crop((left, y, left + 36, y + 72)))[0][0]
+            pairs.append(tuple(_perceptual_hash(gray.crop((left, y, left + 36, y + 72)))
                                for left in (x, x + 14)))
-    query = signatures(face)[5:7]
-    means = query['colors'].reshape(2, 16, 3).mean(axis=1).astype(np.int16)
-    return pairs, _layout(query['colors']), means
+    colors = lower_colors(face)
+    means = colors.reshape(2, 16, 3).mean(axis=1).astype(np.int16)
+    return pairs, _layout(colors), means
 
 
 def distance(block, query):
@@ -70,7 +71,8 @@ def shortlist(index, detected, include, recent):
     blocks, first_recent, changed = index.snapshot(recent)
     pool = []
     for key, block in blocks.items():
-        if not len(block.assets):
+        # Skip blocks of square product photos before reading their hashes.
+        if not len(block.assets) or (block.ratios[0, 0] > -160 and block.ratios[0].min() > -160):
             continue
         scores = distance(block, queries[0])
         for query in queries[1:]:

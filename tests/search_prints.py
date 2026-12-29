@@ -12,8 +12,8 @@ import numpy as np
 from PIL import Image
 
 from app import create_app
-from app.matching import signatures
-from app.print_search import shortlist, locate
+from app.matching import _describe, _layout, signatures
+from app.print_search import make_query, shortlist, locate
 
 
 def png(im):
@@ -48,11 +48,26 @@ def check_reads(lib):
     raise AssertionError('reader was not closed')
 
 
+def check_query(face):
+    pairs, layout, means = make_query(face)
+    padded = Image.fromarray(np.pad(np.asarray(face.resize((50, 100))),
+                                    ((0, 0), (3, 3), (0, 0)), mode='edge'))
+    expected = [tuple(_describe(padded.crop((left, y, left + 36, y + 72)))[0][0]
+                      for left in (x, x + 14))
+                for y in (20, 24, 28) for x in (0, 3, 6)]
+    assert pairs == expected
+    colors = signatures(face)[5:7]['colors']
+    np.testing.assert_array_equal(layout, _layout(colors))
+    np.testing.assert_array_equal(means, colors.reshape(2, 16, 3).mean(axis=1).astype(np.int16))
+
+
 def check(base):
     root = base/'lib'
     (root/'prints').mkdir(parents=True)
     rng = np.random.default_rng(17)
     design = Image.fromarray(rng.integers(0, 256, (24, 12, 3), dtype=np.uint8)).resize((100, 200))
+    check_query(design)
+    check_query(design.resize((53, 101)))
     design.save(root/'prints'/'design.png')
     photo = Image.new('RGB', (240, 240), '#aaaabb')
     photo.paste(design, (70, 20))

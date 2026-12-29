@@ -53,19 +53,32 @@ def _pack(bits):
     return np.packbits(bits).view('<u8')[0]
 
 
-def _describe(image):
-    gray = image.convert('L')
+def _perceptual_hash(gray):
     pixels = np.asarray(gray.resize((32, 32), Image.Resampling.LANCZOS), dtype=np.float64)
     spectrum = (_DCT @ pixels @ _DCT.T).ravel()
     median = np.median(spectrum[1:])
     p_hash = spectrum > median + .015
     p_hash[0] = False
+    return _pack(p_hash)
+
+
+def _color_grid(image):
+    return np.asarray(image.resize((4, 4), Image.Resampling.BOX)).ravel()
+
+
+def lower_colors(image):
+    # These are precisely the two lower corner views of signatures().
+    canvas = _search_canvas(image)
+    return np.stack([_color_grid(_crop(canvas, .72, x, 1)) for x in (0, 1)])
+
+
+def _describe(image):
+    gray = image.convert('L')
     horizontal = np.asarray(gray.resize((9, 8), Image.Resampling.LANCZOS), dtype=np.int16)
     vertical = np.asarray(gray.resize((8, 9), Image.Resampling.LANCZOS), dtype=np.int16)
-    rgb = np.asarray(image.resize((4, 4), Image.Resampling.BOX))
-    bits = (_pack(p_hash), _pack(np.diff(horizontal, axis=1) > 1),
+    bits = (_perceptual_hash(gray), _pack(np.diff(horizontal, axis=1) > 1),
             _pack(np.diff(vertical, axis=0) > 1))
-    return bits, rgb.ravel(), round(512 * np.log2(image.width / image.height))
+    return bits, _color_grid(image), round(512 * np.log2(image.width / image.height))
 
 
 def _search_canvas(image):
