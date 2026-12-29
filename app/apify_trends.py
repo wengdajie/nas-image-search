@@ -1,9 +1,9 @@
 """Daily Creative Center observations. Store no gallery data on Apify."""
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from pathlib import Path
-from threading import Thread
+from threading import Lock, Thread
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 import json
 import logging
@@ -171,6 +171,7 @@ def day():
 
 class Trends:
     def __init__(self, root):
+        self.write_gate = Lock()
         self.path = Path(root)/'apify.sqlite3'
         self.secret = Path(root)/'apify.token'
         with closing(self.db()) as db:
@@ -183,6 +184,19 @@ class Trends:
 
     def db(self):
         return sqlite3.connect(self.path,timeout=5)
+
+    @contextmanager
+    def write(self, *, background=False):
+        # Never hold this gate during network calls or JSON analysis. The daily
+        # importer can yield to a payment reservation and retry on its next tick.
+        if not self.write_gate.acquire(blocking=not background):
+            yield None
+            return
+        try:
+            with closing(self.db()) as db, db:
+                yield db
+        finally:
+            self.write_gate.release()
 
     def token(self):
         if self.secret.exists():
@@ -214,7 +228,7 @@ class Trends:
             with open(tmp,'w',opener=lambda p,f: os.open(p,f,0o600)) as f:
                 f.write(token)
             tmp.replace(self.secret)
-        with closing(self.db()) as db, db:
+        with self.write() as db:
             db.execute('insert or replace into config values(1,?)',(json.dumps(cfg),))
 
     def reserve(self,today,site,limits):
@@ -227,7 +241,7 @@ class Trends:
             return False
         if not cycle['startAt'][:10]<=today<=cycle['endAt'][:10]:
             return False
-        with closing(self.db()) as db, db:
+        with self.write() as db:
             db.execute('begin immediate')
             # Reserve before POST. A network timeout never triggers a second paid request.
             count,total = db.execute('select count(*),coalesce(sum(day=?),0) from runs where cycle=?',
@@ -238,7 +252,7 @@ class Trends:
                          (today,site,cycle['startAt'],'starting',int(time.time()))).rowcount)
 
     def update(self,today,site,state,run=None,rows=None):
-        with closing(self.db()) as db, db:
+        with self.write() as db:
             db.execute('update runs set state=?,run=coalesce(?,run),rows=?,updated=? where day=? and site=?',
                        (state,run,json.dumps(rows) if rows is not None else None,int(time.time()),today,site))
 
@@ -246,6 +260,10 @@ class Trends:
         if not run:
             limits = self.account(token)
             if not self.reserve(today,site,limits):
+                # This account-wide guard cannot change between sites in a
+                # single poll. Continue checking already launched jobs.
+                if Decimal(str(limits['limits']['maxMonthlyUsageUsd'])) > 5:
+                    return 'over_cap'
                 return
             payload = dict(countries=[site],periods=['7'],industries=INDUSTRIES,maxItems=20,
                            includePopularityCurve=True,includeTopCreators=False,outputFormat='nested')
@@ -277,7 +295,7 @@ class Trends:
         value=dict(cycle=info['monthlyUsageCycle']['startAt'],end=info['monthlyUsageCycle']['endAt'],
                    used=round(float(info['current']['monthlyUsageUsd']),4),
                    limit=float(info['limits']['maxMonthlyUsageUsd']),updated=int(time.time()))
-        with closing(self.db()) as db, db:
+        with self.write() as db:
             db.execute('insert or replace into config values(2,?)',(json.dumps(value),))
         return info
 
@@ -286,21 +304,26 @@ class Trends:
         if not cfg['enabled'] or not token:
             return
         ran=False
+        over_cap=False
         for site in cfg['sites']:
             with closing(self.db()) as db:
                 row = db.execute('select state,run from runs where day=? and site=?',(today,site)).fetchone()
-            if row and row[0]!='running':
+            if (row and row[0]!='running') or (not row and over_cap):
                 continue
             try:
-                self.collect(token,today,site,row[1] if row else None)
+                if self.collect(token,today,site,row[1] if row else None) == 'over_cap':
+                    over_cap=True
+                    continue
                 ran=True
             except Exception as exc:
                 # Provider exceptions can contain request data. Never log response bodies.
                 logging.getLogger(__name__).warning('Apify %s: %s',site,type(exc).__name__)
                 if not row:
-                    with closing(self.db()) as db, db:
+                    with self.write() as db:
                         db.execute("update runs set state='unknown' where day=? and site=? and state='starting'",(today,site))
 
+        if over_cap:
+            return
         budget=self.budget()
         if ran or not budget or time.time()-budget['updated']>21600:
             self.account(token)

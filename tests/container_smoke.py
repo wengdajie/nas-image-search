@@ -335,6 +335,8 @@ with TemporaryDirectory() as temp:
         image_url = client.get('/api/gallery').get_json()['items'][0]['thumbnail']
         thumbnail_response = client.get(image_url)
         assert thumbnail_response.status_code == 200
+        with patch.object(Path, 'read_bytes', side_effect=PermissionError):
+            assert client.get(image_url).data == thumbnail_response.data
         assert thumbnail_response.cache_control.private and thumbnail_response.cache_control.max_age == 900
         assert client.get(image_url, headers={'If-None-Match': thumbnail_response.headers['ETag']}).status_code == 304
 

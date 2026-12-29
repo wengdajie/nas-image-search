@@ -1260,7 +1260,9 @@ class Library:
                     return None
                 try:
                     return (self.thumbnails / (identity + '.png')).read_bytes()
-                except FileNotFoundError:
+                except (FileNotFoundError, PermissionError):
+                    # The authenticated lookup above already validated membership.
+                    # Keep serving the indexed PNG if the external cache is unreadable.
                     pass
             row = db.execute('SELECT image FROM thumbnails WHERE id=?', (identity,)).fetchone()
             return row[0] if row else None

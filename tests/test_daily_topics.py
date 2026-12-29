@@ -41,6 +41,23 @@ class DailyTest(unittest.TestCase):
             for query in ['site=XX','date=2026-12-15','date=2026-12-23']:
                 self.assertEqual(self.client.get('/api/daily-topics?'+query).status_code,400)
 
+    def test_idle_sync_does_not_take_writer_lock(self):
+        self.assertTrue(self.worker.sync(self.now))
+        with patch.object(self.db, 'write', side_effect=AssertionError('unexpected write')):
+            self.assertTrue(self.worker.sync(self.now))
+
+    def test_busy_writer_defers_without_losing_next_sync(self):
+        date = daily.days_at(self.now)[0]
+        with closing(self.feed.connect()) as db, db:
+            db.execute('INSERT INTO snapshots VALUES (?,?,?,?,?,?,?)',
+                       ('batch','topic','US',date,self.now,*tk.pack('topic',dict(TrendingTopics=[dict(Title='snow')]))))
+        with self.db.write():
+            self.assertFalse(self.worker.sync(self.now))
+        self.assertTrue(self.worker.sync(self.now))
+        self.assertEqual(self.worker.get('US',date,self.now)['cards'][0]['tag'],'snow')
+        with patch.object(self.db, 'write', side_effect=AssertionError('unchanged batch')):
+            self.assertTrue(self.worker.sync(self.now))
+
     def test_feed_and_retention(self):
         date=daily.days_at(self.now)[0]
         with closing(self.feed.connect()) as db,db:

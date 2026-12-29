@@ -34,6 +34,10 @@ def social_days(section):
     return result
 
 
+class SyncDeferred(Exception):
+    pass
+
+
 class DailyTopics:
     def __init__(self, service):
         self.service = service
@@ -44,17 +48,34 @@ class DailyTopics:
                 PRIMARY KEY(day,site,source))''')
 
     def sync(self, now):
+        try:
+            self._sync(now)
+        except SyncDeferred:
+            return False
+        except sqlite3.OperationalError as exc:
+            if getattr(exc, 'sqlite_errorcode', 0) & 255 not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                raise
+            return False
+        return True
+
+    def _sync(self, now):
         days = days_at(now)
-        with closing(self.service.db()) as db, db:
-            db.execute('DELETE FROM daily_topics WHERE day < ? OR day > ?', (days[-1],days[0]))
+        with closing(self.service.db()) as db:
             versions = {(d,s,k):v for d,s,k,v in db.execute(
                 'SELECT day,site,source,version FROM daily_topics')}
+        if any(not days[-1] <= day <= days[0] for day, _, _ in versions):
+            with self.service.write(background=True) as db:
+                if db is None:
+                    return
+                db.execute('DELETE FROM daily_topics WHERE day < ? OR day > ?', (days[-1],days[0]))
 
         pending = []
 
         def flush():
             if pending:
-                with closing(self.service.db()) as db, db:
+                with self.service.write(background=True) as db:
+                    if db is None:
+                        raise SyncDeferred
                     db.executemany('INSERT OR REPLACE INTO daily_topics VALUES (?,?,?,?,?)',pending)
                 pending.clear()
 
@@ -143,7 +164,8 @@ def bind_daily(app,service):
     def worker():
         while True:
             try:
-                daily.sync(time.time())
+                if not daily.sync(time.time()):
+                    app.logger.warning('Daily design sync deferred due to database contention')
             except Exception:
                 app.logger.exception('Daily design topics sync failed')
             time.sleep(300)

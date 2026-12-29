@@ -69,6 +69,21 @@ class TestTrends(unittest.TestCase):
             self.assertEqual(result['date'],'2026-12-20')
             self.assertEqual(result['state'],'unknown')
 
+    def test_over_cap_only_checks_once_and_finishes_running_jobs(self):
+        self.service.secret.write_text('mock')
+        self.service.reserve('2026-12-21','BR',LIMITS)
+        self.service.update('2026-12-21','BR','running','existing')
+        def provider(token, path, body=None):
+            self.assertIsNone(body)
+            if path=='users/me/limits':
+                return dict(data=dict(LIMITS,limits=dict(maxMonthlyUsageUsd=8)))
+            self.assertIn('actor-runs/existing',path)
+            return dict(data=dict(status='RUNNING'))
+        with patch.object(feed,'call',side_effect=provider) as api,patch.object(feed,'day',return_value='2026-12-21'):
+            self.service.refresh()
+            self.assertEqual(api.call_count,2)
+            self.assertEqual(self.service.budget()['reserved'],.036)
+
     def test_admin_and_home(self):
         (self.root/'library').mkdir()
         app=create_app(dict(LIBRARY_ROOT=self.root/'library',DATA_DIR=self.root/'data',START_SCANNER=False,
