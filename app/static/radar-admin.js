@@ -80,10 +80,14 @@ const homeResponses=new Map();
 async function homeData(url,controller) {
   const last=homeResponses.get(url);
   if(last&&Date.now()-last.at<55000) return last.data;
-  const data=await api(url,{signal:controller.signal});
+  const headers=last?.etag ? {"If-None-Match":last.etag} : {};
+  const response=await fetch(url,{signal:controller.signal,headers});
+  const unchanged=response.status===304 && last?.etag;
+  const data=unchanged ? last.data : await readApiResponse(response);
   if(!controller.signal.aborted) {
+    homeResponses.delete(url);
     if(homeResponses.size>=24) homeResponses.delete(homeResponses.keys().next().value);
-    homeResponses.set(url,{at:Date.now(),data});
+    homeResponses.set(url,{at:Date.now(),data,etag:unchanged ? last.etag : response.headers.get("ETag")});
   }
   return data;
 }

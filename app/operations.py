@@ -321,7 +321,7 @@ def bind_operations(app, library):
         for event_date, brand, title, kind, note, url in PHONE_EVENTS:
             row = dict(date=event_date, title=title, source=brand, kind=kind, note=note, url=url)
             (upcoming if event_date >= today else past).append(row)
-        return jsonify(market=market, today=today, sources=extras, latest_news=latest_news, news=recent[:16],
+        response = jsonify(market=market, today=today, sources=extras, latest_news=latest_news, news=recent[:16],
                        shop=[dict(row, fresh=row['time'] >= now-86400) for row in shop],
                        shop_updated=shop_updated, shop_retrying=shop_attempted > (shop_updated or 0),
                        shop_guide=dict(title=guide, url='https://newsroom.tiktok.com/' + slug),
@@ -333,3 +333,9 @@ def bind_operations(app, library):
                        pins=pins, keywords=words, regional_query=LOCALES[market][2],
                        pin_source=cfg['source'], phone_upcoming=upcoming, phone_history=past,
                        phone_news=sorted(announcements, key=lambda row: -row['time'])[:8])
+        if request.args.get('view') == 'home':
+            # Validate the rendered representation, including rolling freshness
+            # windows, local calendars and keywords, not only source timestamps.
+            response.add_etag()
+            response.make_conditional(request)
+        return response

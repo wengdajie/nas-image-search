@@ -28,3 +28,37 @@ for(const other of [{...today,site:"MX"},{...today,date:"2026-12-28"},
   assert.equal(vm.runInContext("patternTopics.size",ctx),0);
 }
 console.log("Stable daily rotation, score priority, site and date isolation passed");
+
+async function checkOverview() {
+  let now=0;
+  let calls=0;
+  const dashboard=vm.createContext({
+    Option:class {}, byId:()=>({options:[],add(){},addEventListener(){}}),
+    document:{addEventListener(){}}, catalogAction(){}, loadMarket(){},
+    Date:{now:()=>now},
+    readApiResponse:async response=>{
+      assert.equal(response.status,200);
+      return response.body;
+    },
+    fetch:async (url,{headers})=>{
+      calls++;
+      const same=headers["If-None-Match"];
+      if(same) assert.equal(same,url);
+      return {status:same ? 304 : 200,body:{url},headers:{get:()=>url}};
+    }
+  });
+  vm.runInContext(fs.readFileSync("app/static/radar-admin.js","utf8"),dashboard);
+  const controller={signal:{aborted:false}};
+  const first=await dashboard.homeData("MX",controller);
+  assert.equal(await dashboard.homeData("MX",controller),first);
+  assert.equal(calls,1);
+  now+=60000;
+  assert.equal((await dashboard.homeData("US",controller)).url,"US");
+  assert.equal(await dashboard.homeData("MX",controller),first);
+  assert.equal(calls,3);
+  now+=60000;
+  assert.equal(await dashboard.homeData("MX",controller),first);
+  assert.equal(calls,4);
+  console.log("Conditional overview refresh and site isolation passed");
+}
+checkOverview().catch(error=>{console.error(error);process.exitCode=1;});

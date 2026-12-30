@@ -10,7 +10,10 @@ const state = {
 };
 
 async function api(url, options) {
-  const response = await fetch(url, options);
+  return readApiResponse(await fetch(url, options));
+}
+
+async function readApiResponse(response) {
   if (response.status === 401) location.replace("/");
   if (!response.ok) {
     const payload = await response.json().catch(() => ({}));

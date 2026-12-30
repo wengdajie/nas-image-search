@@ -551,6 +551,17 @@ with TemporaryDirectory() as temp:
                 feed_connections = [c for c in connections.call_args_list
                                     if Path(c.args[0]).name == 'operations.sqlite3']
                 assert len(feed_connections) == 1
+        home_url = '/api/operations?view=home&market='
+        with patch('app.operations.time', return_value=now):
+            first_home = client.get(home_url + 'MX')
+            tags = {'If-None-Match': first_home.headers['ETag']}
+            same_home = client.get(home_url + 'MX', headers=tags)
+            assert same_home.status_code == 304 and not same_home.data
+            assert same_home.headers['Cache-Control'] == 'no-store'
+            assert client.get(home_url + 'US', headers=tags).status_code == 200
+            assert reconfigured.test_client().get(home_url+'MX', headers=tags).status_code == 401
+        with patch('app.operations.time', return_value=now+86401):
+            assert client.get(home_url+'MX', headers=tags).status_code == 200
         mx = client.get('/api/operations?market=MX').json
         for market in ('US','MX','BR','GB','CA','FR','DE','JP'):
             patterns = client.get('/api/operations?market=' + market).json['patterns']
