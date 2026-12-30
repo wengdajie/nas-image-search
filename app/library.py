@@ -1659,12 +1659,25 @@ class Library:
         # a snapshot is live, so verify its identity before using the bytes.
         numbers = sorted(locations[key] for key in missing if key in locations)
         fresh = []
+        remaining = missing
         if numbers:
             marks = ','.join('?' for _ in numbers)
+            # Whole-image candidates have IDs but often no sketch row number.
+            # Resolve them via the covering ID index before reading the large
+            # descriptors so mixed batches need just one pass in row order.
+            params = numbers
+            if len(numbers) != len(missing):
+                unknown = missing.difference(locations)
+                remaining = missing - unknown
+                values = ','.join(['(?)'] * len(numbers))
+                ids = ','.join('?' * len(unknown))
+                marks = f'VALUES {values} UNION ALL SELECT rowid FROM regions WHERE id IN ({ids})'
+                params = [*numbers, *unknown]
             sql = f'SELECT rowid,id,data FROM regions WHERE rowid IN ({marks}) ORDER BY rowid'
-            fresh = [(identity, data) for number, identity, data in db.execute(sql, numbers)
-                     if locations.get(identity) == number and identity in missing]
-        remaining = missing.difference(identity for identity, _ in fresh)
+            fresh = [(identity, data) for number, identity, data in db.execute(sql, params)
+                     if identity in missing and locations.get(identity, number) == number]
+        # Only retry stale row numbers. Unknown IDs already got an indexed lookup.
+        remaining = remaining.difference(identity for identity, _ in fresh)
         if remaining:
             marks = ','.join('?' for _ in remaining)
             fresh.extend(db.execute(f'SELECT id,data FROM regions WHERE id IN ({marks})', tuple(remaining)))

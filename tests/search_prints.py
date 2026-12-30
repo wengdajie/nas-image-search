@@ -29,6 +29,15 @@ def check_reads(lib):
     db.execute('CREATE TABLE regions(id TEXT PRIMARY KEY, data BLOB)')
     db.executemany('INSERT INTO regions VALUES (?,?)', [('a', b'1'), ('b', b'2'), ('c', b'3')])
     db.commit()
+    statements = []
+    db.set_trace_callback(statements.append)
+    assert lib._load_region_features(db, {'a','b','c'}, {'c':3}) == [
+        ('a', b'1'), ('b', b'2'), ('c', b'3')]
+    assert len(statements) == 1
+    db.set_trace_callback(None)
+    assert dict(lib._load_region_features(db, {'a','c','deleted'}, {'c':2})) == {
+        'a': b'1', 'c': b'3'}
+    assert lib._load_region_features(db, {'deleted'}, {}) == []
     with patch.object(lib, 'connect', return_value=db) as connect:
         with lib._query_reader(timing) as reader:
             assert not connect.called
