@@ -718,6 +718,10 @@ pair, groups = event_groups([dict(fixture, days=45), dict(fixture, days=85, name
 assert len(groups)==2 and pair[0]['collection'] != pair[1]['collection']
 left, right = [{r['image'] for r in group[:3]} for group in groups.values()]
 assert left and right and not left.intersection(right)
+regional = [dict(fixture, days=50, name='德国统一日'), dict(fixture, days=50, name='German Unity Day',themes=''),
+            dict(fixture, days=72, name='Ascension Day',themes=''), dict(fixture, days=85, name='Pentecost',themes='')]
+matched, _ = event_groups(regional, snapshot['groups'])
+assert [event['theme'] for event in matched] == ['patriot','sky','dove']
 ranked = board(snapshot, [], ['豹纹'], [], [], int(time()))
 assert ranked['hot'][0]['focused'] and '豹纹' in ranked['hot'][0]['tags']
 assert any(row['shared'] for row in ranked['hot'])

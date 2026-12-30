@@ -27,7 +27,15 @@ STYLES = [
     ('baseball|golf|tennis|boxing|volley|calcio|motorsport|rugby|fussball|축구|야구|복싱|野球|サッカー','sporty','条纹 几何 复古'),
     ('foodie|baking|recipe|cooking|receta|ricetta|kuliner|ベーキング|スイーツ|베이킹|먹방','bakery','手绘 糖果 草莓'),
     ('fruit|cherry|cerise|ciliegia|frutas|フルーツ|いちご|딸기','fruity','樱桃 草莓 果冻色'),
-    ('concert|kpop|dance|singer|music|rapper|choir|musica|ライブ|歌ってみた|アイドル|ダンス|콘서트|댄스','music','星辰 闪粉 霓虹'),
+    ('concert|kpop|dance|singer|music|rapper|choir|musique|rapfr|konser|ガールズグループ|ライブ|歌ってみた|聴いた歌|アイドル|ダンス|콘서트|댄스|가요대전|메들리|무대','music','星辰 闪粉 霓虹'),
+    ('straykids|イコールラブ|イコラブ|推し活|応援グッズ|스트레이키즈|방탄소년단|fanchant|lightstick','fandom','爱心 蝴蝶结 星辰'),
+    ('nailart|nails|nailtech|unhas|nagelstudio|nageldesign|manicura|ネイル|네일','nail art','晕染 闪粉 花卉'),
+    ('mariage|mariee|wedding|boda(s|$)|novia|casamento|hochzeit|結婚式|웨딩','bridal','蕾丝 花卉 爱心'),
+    ('sticker|autocollant|pegatina|adesivo|aufkleber|ステッカー|스티커','sticker','手绘 果冻色 立体'),
+    ('cocina|postres|sobremesa|confeitaria|patisserie|dolci|masakan|dessert|お菓子|디저트','bakery','手绘 糖果 草莓'),
+    ('tecnologia|dicastech|smartphone|^android$|digitalart|technologie|ガジェット|테크','digital','几何 霓虹 极简'),
+    ('^dog$|^dogs$|perritos|cagnolini|ワンコ|犬のいる暮らし|강아지','puppy','小狗 手绘'),
+    ('decorideas|^deko$|einrichtung|interiores|dekorasi|暮らし|집꾸미기','interior','极简 植物 几何'),
     ('illustration|artwork|drawing|sketch|dibujo|dessin|イラスト|アニメ|그림','illustration','手绘 复古 几何'),
     ('gamer|gaming|videogame|gameplay|pixelart|ゲーム|게임','pixel','几何 复古 星空'),
     ('猫咪|ねこ|にゃんこ|고양이|gattini|chaton','cat','猫咪 手绘'),
@@ -62,7 +70,11 @@ IP = {'izukumidoriya':'My Hero Academia','katsukibakugou':'My Hero Academia',
 
 
 def norm(value):
-    return ''.join(c for c in unicodedata.normalize('NFKD',value.casefold()) if c.isalnum())
+    # Fold Latin accents without splitting Hangul or losing kana voicing marks.
+    text = unicodedata.normalize('NFKC', value.casefold())
+    return ''.join(c for letter in text
+                   for c in (unicodedata.normalize('NFD', letter) if not letter.isascii() and 'LATIN' in unicodedata.name(letter, '') else letter)
+                   if c.isalnum())
 
 
 def model(tag, devices):
@@ -94,7 +106,7 @@ def curve(rows):
 
 
 def design_style(tag, custom):
-    style,motifs = next(((k,v) for k,v in custom if norm(k) in tag), ('',''))
+    style,motifs = next(((k,v) for k,v in custom if norm(k) and norm(k) in tag), ('',''))
     if not style:
         style,motifs = next(((s,m) for regex,s,m in STYLES if re.search(regex,tag)),('',''))
     return style, motifs

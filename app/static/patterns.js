@@ -72,6 +72,10 @@ const pulseRules = {
   new:["新兴元素","同源至少有 2 天历史样本，该方向在本周样本中首次出现"]
 };
 
+function topicText(card) {
+  return (card.source==="topic" ? "" : "#")+card.tag;
+}
+
 function drawPulse() {
   const data = pulse.data;
   if (!data) return;
@@ -103,15 +107,15 @@ function drawPulse() {
     const rank=card.rank ? " 第 "+card.rank+" 名" : "";
     const status=[card.gain ? "↑ "+card.gain+" 位" : "",card.signals.includes("new") ? "新兴" : "",
       card.days+" 天出现",card.tags+" 个标签"].filter(Boolean).join(" · ");
-    button.append(element("strong","",card.motifs.join(" / ")),element("span","","#"+card.tag),
+    button.append(element("strong","",card.motifs.join(" / ")),element("span","",topicText(card)),
       element("small","",source[card.source]+rank),element("small","",status));
-    button.title="#"+card.tag+" · "+status;
+    button.title=topicText(card)+" · "+status;
     return button;
   }));
   const selection=byId("pulse-selection");
   selection.replaceChildren();
   if (pulse.active) {
-    const tag="#"+pulse.active.tag;
+    const tag=topicText(pulse.active);
     selection.append(patternSearch("tiktok",tag,"在 TikTok 查看 "+tag+" ↗",data.site),
       patternButton("取消方向筛选",false,()=>{pulse.active=null;drawPulse();renderPopular();}));
   }
@@ -152,6 +156,32 @@ function pastedReference(event) {
   useReference(file,view);
 }
 patternViewer.onpaste=pastedReference;
+// Use only CORS-readable previews. Never send browser cookies or a referrer.
+async function browserReference(url, signal) {
+  const image=new Image();
+  image.crossOrigin="anonymous";
+  image.referrerPolicy="no-referrer";
+  const cancel=()=>image.removeAttribute("src");
+  const timer=setTimeout(cancel,5000);
+  signal.addEventListener("abort",cancel,{once:true});
+  try {
+    image.src=url;
+    await image.decode();
+    if (signal.aborted || image.naturalWidth*image.naturalHeight>4000000 ||
+        Math.max(image.naturalWidth,image.naturalHeight)>8192) return null;
+    const canvas=document.createElement("canvas");
+    canvas.width=image.naturalWidth;
+    canvas.height=image.naturalHeight;
+    canvas.getContext("2d").drawImage(image,0,0);
+    return await new Promise(resolve=>canvas.toBlob(resolve,"image/png"));
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort",cancel);
+  }
+}
+
 function referenceActions(row) {
   const actions=byId("pattern-actions");
   const buttons=Object.entries({image:"本地搜图",mockups:"样机合成",ai:"AI 二创"}).map(([view,title]) =>
@@ -163,8 +193,9 @@ function referenceActions(row) {
       try {
         const response=await fetch("/api/pattern-reference",{method:"POST",headers:workspaceHeaders(),
           body:JSON.stringify({image:row.image}),signal:ctl.signal});
-        if(!response.ok) await readApiResponse(response);
-        const blob=await response.blob();
+        const blob=response.status===502 ? await browserReference(row.image,ctl.signal) :
+          response.ok ? await response.blob() : null;
+        if(!blob) await readApiResponse(response);
         if(!patternViewer.open || ctl.signal.aborted) return;
         const suffix={"image/png":"png","image/webp":"webp","image/jpeg":"jpg"}[blob.type];
         if(!suffix) throw new Error("来源未返回可用的图片");
@@ -193,7 +224,7 @@ function openPattern(row, event) {
     event ? event.themes : row.time ? "发布于 " + patternDate(row.time) :
     "畅销系列 · " + patternDate(row.updated) + " 采集"].filter(Boolean).join(" · "));
   const refs = [patternLink(row.url,"查看图片出处 ↗")];
-  if(row.localTopic) refs.push(patternSearch("tiktok","#"+row.localTopic,(row.topicSite||data.market)+" 选题 · #"+row.localTopic+" ↗",row.topicSite || data.market));
+  if(row.localTopic) refs.push(patternSearch("tiktok",row.localTopic,(row.topicSite||data.market)+" 选题 · "+row.localTopic+" ↗",row.topicSite || data.market));
   if (row.evidence) refs.push(patternLink(row.evidence.url,row.evidence.label + " · 相关话题 ↗"));
   byId("pattern-links").replaceChildren(...refs);
   const query = [event?.local || event?.name, row.kind==="wallpapers" ? "phone wallpaper" : "", row.source === "Pinterest" ?
@@ -222,7 +253,7 @@ function patternCard(row, event=null) {
     row.focused ? "已关注" : row.shared ? "双品牌畅销纹样" : row.evidence ? "话题相关" : "";
   if (badge) photo.append(element("span","pattern-badge",badge));
   card.append(photo,element("strong","",title),element("small","",source));
-  if(row.localTopic) card.append(element("small","", (row.topicSite || patternState.data.market)+" 灵感 · #"+row.localTopic));
+  if(row.localTopic) card.append(element("small","", (row.topicSite || patternState.data.market)+" 灵感 · "+row.localTopic));
   if (row.palette?.length) {
     const strip = element("span","wall-colors");
     for (const value of row.palette.slice(0,5)) {
@@ -270,19 +301,20 @@ function renderPopular() {
   const signals=new Map();
   if(pulse.data) {
     for(const card of pulse.active ? [pulse.active] : pulse.data.cards.filter(c=>!pulse.filter || c.signals.includes(pulse.filter)))
-      for(const tag of card.motifs) if(!signals.has(tag)) signals.set(tag,card.tag);
+      for(const tag of card.motifs) if(!signals.has(tag)) signals.set(tag,topicText(card));
   } else if(!pulse.site || pulse.site===data.market) {
-    for(const [tag,topic] of patternTopics) signals.set(tag,topic);
-  }
-  if(!source && signals.size) {
-    const priority=new Map([...signals.keys()].map((tag,i)=>[tag,i]));
-    for(let i=0;i<mixed.length;i++) {
-      const signal=mixed[i].tags.filter(tag=>signals.has(tag)).sort((a,b)=>priority.get(a)-priority.get(b))[0];
-      if(signal) mixed[i]={...mixed[i],localTopic:signals.get(signal),topicSite:pulse.site,topicRank:priority.get(signal)};
-    }
-    mixed.sort((a,b)=>Number(!!b.focused)-Number(!!a.focused) || (a.topicRank??Infinity)-(b.topicRank??Infinity));
+    for(const [tag,topic] of patternTopics) signals.set(tag,"#"+topic);
   }
   let selected = !source ? mixed : channels[source] || hot.filter(item=>item.source===source);
+  if(signals.size) {
+    selected = [...selected];
+    const priority=new Map([...signals.keys()].map((tag,i)=>[tag,i]));
+    for(let i=0;i<selected.length;i++) {
+      const signal=selected[i].tags.filter(tag=>signals.has(tag)).sort((a,b)=>priority.get(a)-priority.get(b))[0];
+      if(signal) selected[i]={...selected[i],localTopic:signals.get(signal),topicSite:pulse.site,topicRank:priority.get(signal)};
+    }
+    selected.sort((a,b)=>Number(!!b.focused)-Number(!!a.focused) || (a.topicRank??signals.size)-(b.topicRank??signals.size));
+  }
   if(pulse.active || pulse.filter) selected=selected.filter(r=>r.tags.some(t=>signals.has(t)));
   const counts = new Map();
   for (const item of selected) for (const tag of item.tags) counts.set(tag,(counts.get(tag)||0)+1);
@@ -356,7 +388,7 @@ function renderSeason() {
     .map(([k,t])=>patternButton(t+" · "+types[k].length,seasonMode===k,()=>{seasonMode=k;seasonOffset=0;renderSeason();})));
   const picks=types[seasonMode];
   const cues={hearts:"礼盒拆封 → 同色穿搭",roses:"花束入镜 → 送礼特写",summer:"旅行清单 → 户外实拍",winter:"灯串前景 → 节日包装",spooky:"暗场转亮 → 道具变装",check:"开学书桌 → 通勤搭配"};
-  label("pattern-themes",[event.themes||event.local,"TikTok 拍摄建议 · "+(cues[event.theme || event.collection]||"布景开场 → 纹样特写 → 上手展示")].join("  /  "));
+  label("pattern-themes",[event.theme==="palette" ? "暂无专属素材 · 通用配色参考" : event.themes||event.local,"TikTok 拍摄建议 · "+(cues[event.theme || event.collection]||"布景开场 → 纹样特写 → 上手展示")].join("  /  "));
   if(seasonOffset>=picks.length) seasonOffset=0;
   byId("pattern-holiday").replaceChildren(...picks.slice(seasonOffset,seasonOffset+6).map(row=>patternCard(row,event)));
   const nextGroup=byId("season-next");

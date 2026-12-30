@@ -29,6 +29,7 @@ SEASONS = {
     'velvet':('fireworks','烟花庆典'), 'casely':('balloons','气球派对'),
     'easter':('easter','彩蛋与春日'), 'carnival':('carnival','嘉年华'),
     'roses':('roses','玫瑰花束'), 'starry':('starry sky','星空'),
+    'dove':('white dove','白鸽'), 'sky':('sun rays clouds','云隙光'),
     'patriot':('fireworks city','城市庆典'), 'heritage':('traditional festival','民俗节庆'),
     'dad':('mountains','户外山野'), 'gold':('black gold','黑金质感'),
     'digital':('circuit board','数码线条'), 'candle':('candles','烛光礼赠'),
@@ -297,6 +298,30 @@ THEMES = [
 
 # Prioritize the actual event name over generic words in the planning notes.
 SPECIAL = [
+    ('mountain day|山の日', 'dad green maple'),
+    ('marine day|islander day|海の日', 'summer starry green'),
+    ('autumnal equinox', 'maple autumn green'),
+    ('shōwa day|showa day|昭和の日', 'heritage flowers check'),
+    ('family day', 'hearts check roses'),
+    ('women.s day', 'roses flowers hearts'),
+    ('presidents day|lincoln.s birthday|truman day|juárez|tiradentes|louis riel|foundation day', 'patriot heritage gold'),
+    ('indigenous|aboriginal|heritage day|black awareness', 'heritage green maple'),
+    ('columbus|discovery day', 'summer dad starry'),
+    ('boyne|orangemen|saint andrew', 'heritage check autumn'),
+    ('st. stephen|saint stephen', 'winter snow candle'),
+    ('saint george', 'roses heritage flowers'),
+    ('patriots|national holiday|civic holiday|parade day', 'patriot carnival velvet'),
+    ('ascension', 'sky dad starry'),
+    ('pentecost', 'dove roses candle'),
+    ('whit monday', 'green sky flowers'),
+    ('corpus christi|maundy', 'flowers candle heritage'),
+    ('reformation day', 'check autumn gold'),
+    ('repentance|all souls|all saints', 'candle maple roses'),
+    ('assumption|aparecida', 'dove sky starry'),
+    ('easter monday', 'easter candy green'),
+    ('easter sunday', 'easter flowers roses'),
+    ('summer bank holiday', 'summer green dad'),
+    ('spring bank holiday', 'flowers green clover'),
     ('七五三|文化日|成人の日|coming of age|culture day', 'heritage flowers candy'),
     ('respect for the aged|敬老|grandparents', 'maple flowers roses'),
     ('veterans|remembrance|armistice|memorial day|anzac', 'candle patriot roses'),
@@ -321,7 +346,8 @@ SPECIAL = [
     ('篝火|跨年|音乐节', 'velvet starry carnival'),
     ('六月节|juneteenth|民俗', 'heritage check carnival'),
     ('劳动节|labour day|labor day|may day|bank holiday', 'green summer flowers'),
-    ('耶稣|受难|ascension|pentecost|good friday|whit monday|saints|assumption', 'candle flowers snow'),
+    ('耶稣|受难|good friday|saints', 'candle flowers snow'),
+    ('british columbia|saskatchewan|new brunswick|natal day', 'maple dad summer'),
 ]
 SECONDARY = dict(hearts='roses', roses='flowers', winter='snow', spooky='pumpkin',
                  casely='candy', velvet='starry', carnival='velvet', easter='flowers',
@@ -338,10 +364,17 @@ def holiday_pool(event, groups):
         keys = special
     else:
         main = next((key for target in (name, text) for expr, key in THEMES if re.search(expr, target, re.I)), None)
-        if not main:
-            return None, []
-        keys = [main, SECONDARY[main]]
+        if main:
+            keys = [main, SECONDARY[main]]
+        else:
+            # No known iconography. Offer a labelled colour study, never invented customs.
+            keys = ['palette', 'sky', 'starry', 'green']
     layers = [groups.get('season_'+key, {}).get('items', []) for key in keys]
+    accents = {'sky':'pastel', 'digital':'neon', 'patriot':'architecture',
+               'heritage':'watercolor', 'gold':'minimalism', 'palette':'macro'}
+    if keys[0] in accents:
+        layers.append([dict(row, kind='season') for row in
+                       groups.get('scene_'+accents[keys[0]], {}).get('items', [])])
     product_key = next((key for key in keys if key in COLLECTIONS), keys[0])
     products = groups.get(product_key, {}).get('items', [])
     if product_key in PRODUCT_TAGS and (not products or product_key in ('velvet', 'casely')):
@@ -361,7 +394,15 @@ def holiday_pool(event, groups):
 
 def event_groups(events, groups):
     output, collections, pools = [], {}, {}
+    # The planning calendar and public feed sometimes name the same day in two languages.
+    aliases = {'german unity day':'德国统一日', "children's day":'日本儿童节',
+               'independence day':'独立日', 'bastille day':'法国国庆日'}
+    planned = {(e['date'],e['name']) for e in events if e.get('themes')}
     for event in events:
+        alias = aliases.get(event['name'].casefold().replace('’', "'"))
+        if alias and not event.get('themes') and any(
+                date == event['date'] and name.endswith(alias) for date, name in planned):
+            continue
         if not 30 < event['days'] <= 365:
             continue
         theme, pool = holiday_pool(event, groups)
@@ -383,6 +424,7 @@ def event_groups(events, groups):
             pick = min(candidates or pool, key=lambda r: uses.get(r['image'].split('?')[0], 0))
             identity = pick['image'].split('?')[0]
             if slot >= 6 and uses.get(identity):
+                pool.clear()
                 continue
             uses[identity] = uses.get(identity, 0) + 1
             collections[key].append(pick)

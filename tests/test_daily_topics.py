@@ -49,6 +49,14 @@ class DailyTest(unittest.TestCase):
             db.execute('DELETE FROM daily_topics WHERE day != ?', (days[0],))
         self.assertFalse(any(c['signals'] for c in self.client.get(url+'MX').json['cards']))
 
+    def test_local_script_directions(self):
+        for name, expected in [('ストライプコーデ','fashion'), ('今年イチバン聴いた歌','music'),
+                               ('스트레이키즈','fandom'), ('가요대전','music'),
+                               ('nailart','nail art'), ('mariée','bridal'), ('cocina','bakery')]:
+            self.assertEqual(paid.design_style(paid.norm(name), [('#', 'invalid')])[0],expected)
+        self.assertEqual(paid.norm('coração'), 'coracao')
+        self.assertEqual(paid.norm('ｶﾞ'), 'ガ')
+
     def test_window_and_no_paid_fallback(self):
         days=daily.days_at(self.now)
         self.assertEqual((len(days),days[0],days[-1]),(7,'2026-12-22','2026-12-16'))
