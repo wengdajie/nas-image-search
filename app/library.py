@@ -302,7 +302,7 @@ class Library:
         self.search_index = None
         self.gallery_warmed = False
         self.region_features = OrderedDict()
-        self.verified_regions = OrderedDict()
+        self.region_misses = ()
         self.region_features_lock = Lock()
         self.region_index = None
         self.region_cached_revision = -1
@@ -1462,28 +1462,15 @@ class Library:
         metadata = {asset[1]: asset for asset, _ in ranked}
         counts = timing.get('counts') if timing is not None else None
         verifier = Verifier(packed)
-        # Try only previously verified *library* descriptors on repeat crops.
-        # No uploaded pixels or user-specific results are stored. Require a
-        # current index and a new geometric verification before returning.
+        # Always build the current shortlist before testing geometry. A previous
+        # match can still score well on a different crop and hide a better one.
+        revision = self.search_revision
         reuse = (allowed is None and index is not None and regions is not None
                  and len(regions.rows) >= 4096 and index is self.search_index
-                 and self.cached_revision == self.search_revision)
-        if reuse:
-            with self.region_features_lock:
-                warm = [(asset,self.region_features.get(key))
-                        for key,(revision,asset) in self.verified_regions.items()
-                        if revision==self.cached_revision]
-            warm_start = monotonic()
-            for asset,features in warm:
-                if counts is not None and features:
-                    counts['verified'] += 1
-                score = verifier.score(features) if features else 0
-                if score >= 90 and asset[1] not in results:
-                    results[asset[1]] = (asset,score,'region')
-            if timing is not None:
-                timing['verification'] = round((monotonic() - warm_start) * 1000)
-            if any(evidence=='region' for _,_,evidence in results.values()):
-                return sorted(results.values(),key=lambda row:(row[2]!='region',-row[1],row[0][0]))[:limit]
+                 and self.cached_revision == revision)
+        # A single bounded set of negative checks, never a cached positive.
+        # Include all query scales and full descriptor bytes, not folded sketches.
+        query_key = hashlib.sha256(len(packed).to_bytes(4, 'little') + packed) if reuse else None
         alternates = []
         if regions is not None:
             started = monotonic()
@@ -1494,6 +1481,9 @@ class Library:
                     smaller = query.resize(tuple(round(n * scale) for n in query.size), Image.Resampling.LANCZOS)
                     other, extra_sketch = describe(smaller)
                     if other:
+                        if reuse:
+                            query_key.update(len(other).to_bytes(4, 'little'))
+                            query_key.update(other)
                         secondary.append(extra_sketch)
                         alternates.append(Verifier(other))
             depth = 192 if local_budget==36 else local_budget
@@ -1508,6 +1498,11 @@ class Library:
             candidates = list(dict.fromkeys(local[:5] + candidates[:3] + local + candidates))
             if timing is not None:
                 timing['regions'] = round((monotonic() - started) * 1000)
+        misses = set()
+        if reuse:
+            with self.region_features_lock:
+                cached = self.region_misses
+            previous = cached[1] if cached and cached[0] == revision else ()
         # Start with the best palette matches, then widen to independent
         # shape candidates if their feature positions do not agree.
         # Stream the first two while still checking all four front-runners.
@@ -1528,14 +1523,29 @@ class Library:
                 checking = monotonic()
                 read_cpu = thread_time() - cpu
                 for identity, features in rows:
-                    if counts is not None and features:
+                    if not features:
+                        continue
+                    if reuse:
+                        key = query_key.copy()
+                        key.update(len(features).to_bytes(4, 'little'))
+                        key.update(features)
+                        token = key.digest()
+                        if token in previous or token in misses:
+                            misses.add(token)
+                            if counts is not None:
+                                counts['verification_skips'] = counts.get('verification_skips', 0) + 1
+                            continue
+                    if counts is not None:
                         counts['verified'] += 1
-                    score = verifier.score(features) if features else 0
+                    score = verifier.score(features)
                     for alternate in alternates:
-                        if not features or score >= LOCAL_MIN_SCORE:
+                        if score >= LOCAL_MIN_SCORE:
                             break
                         score = alternate.score(features)
-                    if score >= LOCAL_MIN_SCORE and (identity not in results or results[identity][1] < 98.5):
+                    if score < LOCAL_MIN_SCORE:
+                        if reuse:
+                            misses.add(token)
+                    elif identity not in results or results[identity][1] < 98.5:
                         verified[identity] = score
                 if timing is not None:
                     verify_ms = (monotonic() - checking) * 1000
@@ -1554,19 +1564,14 @@ class Library:
                         f'SELECT path,id,format FROM assets WHERE id IN ({marks})', tuple(extra)))
                 results.update((identity, (metadata[identity], score, 'region'))
                                for identity, score in verified.items() if identity in metadata)
-                if reuse and verified and index is self.search_index:
-                    with self.region_features_lock:
-                        for key,score in verified.items():
-                            if key in metadata and score >= 90:
-                                self.verified_regions[key] = (self.cached_revision, metadata[key])
-                                self.verified_regions.move_to_end(key)
-                        while len(self.verified_regions)>16:
-                            self.verified_regions.popitem(last=False)
                 if (len(locations) >= 16 and (step or not streaming)
                         and any(score >= 90 and evidence == 'region' for _,score,evidence in results.values())):
                     break
                 if verified and publish and step + 1 < len(batches):
                     publish(ordered())
+        if reuse and revision == self.search_revision and index is self.search_index:
+            with self.region_features_lock:
+                self.region_misses = (revision, misses)
         return ordered()
 
     @contextmanager
