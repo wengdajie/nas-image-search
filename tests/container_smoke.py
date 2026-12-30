@@ -1,6 +1,7 @@
 """Exercise the API and Linux filesystem path inside the production image."""
 
 import random
+import sqlite3
 import struct
 from datetime import date
 from io import BytesIO
@@ -545,7 +546,11 @@ with TemporaryDirectory() as temp:
                  dict(shop, time=now-8*86400), dict(shop, time=now-90000, title='TikTok Shop LIVE', url=shop['url']+'b')]}):
             with closing(reconfigured.extensions['library'].connect()) as scanning:
                 scanning.execute('BEGIN IMMEDIATE')
-                reconfigured.extensions['operations_refresh']()
+                with patch('app.operations.sqlite3.connect', wraps=sqlite3.connect) as connections:
+                    reconfigured.extensions['operations_refresh']()
+                feed_connections = [c for c in connections.call_args_list
+                                    if Path(c.args[0]).name == 'operations.sqlite3']
+                assert len(feed_connections) == 1
         mx = client.get('/api/operations?market=MX').json
         for market in ('US','MX','BR','GB','CA','FR','DE','JP'):
             patterns = client.get('/api/operations?market=' + market).json['patterns']

@@ -209,6 +209,12 @@ def bind_operations(app, library):
                                (market, json.dumps(items, ensure_ascii=False), updated))
 
     def refresh():
+        # Reopening the last WAL connection for each market can trigger a
+        # checkpoint per source. Each job still commits before the next fetch.
+        with closing(connect()) as db:
+            refresh_feeds(db)
+
+    def refresh_feeds(db):
         mirrored = None
         next_try = 0
         def regional(market, kind):
@@ -234,9 +240,8 @@ def bind_operations(app, library):
         # Complete regional feeds from a single public snapshot before
         # attempting slower independent RSS endpoints.
         jobs.sort(key=lambda item: not item[0].startswith(('shop:','trade:','official:','case:')))
-        with closing(connect()) as db:
-            previous = {key:(updated,attempted) for key,updated,attempted in db.execute(
-                'SELECT id,updated,attempted FROM operations_feeds')}
+        previous = {key:(updated,attempted) for key,updated,attempted in db.execute(
+            'SELECT id,updated,attempted FROM operations_feeds')}
         for key, job in jobs:
             now = int(time())
             updated, attempted = previous.get(key,(None,0))
@@ -249,11 +254,11 @@ def bind_operations(app, library):
                 if not rows or (key=='crossborder' and not any(0<=now-r['time']<=86400 for r in rows)):
                     raise ValueError('No current results')
             except FEED_ERRORS:
-                with closing(connect()) as db, db:
+                with db:
                     db.execute("""INSERT INTO operations_feeds VALUES (?, '[]', NULL, ?)
                                   ON CONFLICT(id) DO UPDATE SET attempted=excluded.attempted""", (key, now))
                 continue
-            with closing(connect()) as db, db:
+            with db:
                 db.execute('INSERT OR REPLACE INTO operations_feeds VALUES (?,?,?,?)',
                            (key, json.dumps(rows, ensure_ascii=False), now, now))
 
