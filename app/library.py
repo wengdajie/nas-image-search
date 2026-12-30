@@ -18,6 +18,7 @@ from itertools import chain, islice
 from pathlib import Path, PureWindowsPath
 from threading import Event, Lock, Thread
 from time import monotonic, sleep, time_ns, thread_time
+from weakref import ref
 from tempfile import NamedTemporaryFile
 
 from PIL import Image
@@ -303,6 +304,7 @@ class Library:
         self.gallery_warmed = False
         self.region_features = OrderedDict()
         self.region_misses = ()
+        self.region_confirmation = None
         self.region_features_lock = Lock()
         self.region_index = None
         self.region_cached_revision = -1
@@ -1462,14 +1464,33 @@ class Library:
         metadata = {asset[1]: asset for asset, _ in ranked}
         counts = timing.get('counts') if timing is not None else None
         verifier = Verifier(packed)
-        # Always build the current shortlist before testing geometry. A previous
-        # match can still score well on a different crop and hide a better one.
+        # A previously matched asset can hide a better result on a different
+        # crop. Replay a sole verified winner only for an identical search.
         revision = self.search_revision
         reuse = (allowed is None and index is not None and regions is not None
                  and len(regions.rows) >= 4096 and index is self.search_index
                  and self.cached_revision == revision)
-        # A single bounded set of negative checks, never a cached positive.
-        # Include all query scales and full descriptor bytes, not folded sketches.
+        replay_key = None
+        if reuse and not results and query.mode == 'RGB':
+            replay_key = (revision, query.size, tuple(candidates), hashlib.sha256(query.tobytes()).digest())
+            with self.region_features_lock:
+                hint = self.region_confirmation
+                if hint and hint[0] == replay_key and hint[1]() is index and hint[2]() is regions:
+                    asset = hint[3]
+                    features = self.region_features.get(asset[1])
+                else:
+                    features = None
+            if features:
+                started = monotonic()
+                score = verifier.score(features)
+                if counts is not None:
+                    counts['verified'] += 1
+                if timing is not None:
+                    timing['verification'] = (monotonic() - started) * 1000
+                if score >= 90 and revision == self.search_revision:
+                    return [(asset, score, 'region')][:limit]
+        # Negative checks include all query scales and full descriptor bytes,
+        # not folded sketches. The one positive hint above has no cached score.
         query_key = hashlib.sha256(len(packed).to_bytes(4, 'little') + packed) if reuse else None
         alternates = []
         if regions is not None:
@@ -1499,6 +1520,8 @@ class Library:
             if timing is not None:
                 timing['regions'] = round((monotonic() - started) * 1000)
         misses = set()
+        complete = True
+        primary_hit = None
         if reuse:
             with self.region_features_lock:
                 cached = self.region_misses
@@ -1520,6 +1543,7 @@ class Library:
                 cpu = thread_time()
                 faults = getrusage(RUSAGE_THREAD).ru_majflt if getrusage else None
                 rows = self._region_rows(batch, locations, timing, reader)
+                complete = complete and len(rows) == len(batch)
                 checking = monotonic()
                 read_cpu = thread_time() - cpu
                 for identity, features in rows:
@@ -1538,6 +1562,8 @@ class Library:
                     if counts is not None:
                         counts['verified'] += 1
                     score = verifier.score(features)
+                    if score >= 90:
+                        primary_hit = identity
                     for alternate in alternates:
                         if score >= LOCAL_MIN_SCORE:
                             break
@@ -1562,6 +1588,7 @@ class Library:
                     marks = ','.join('?' for _ in extra)
                     metadata.update((row[1], tuple(row)) for row in reader().execute(
                         f'SELECT path,id,format FROM assets WHERE id IN ({marks})', tuple(extra)))
+                complete = complete and not (verified.keys() - metadata.keys())
                 results.update((identity, (metadata[identity], score, 'region'))
                                for identity, score in verified.items() if identity in metadata)
                 if (len(locations) >= 16 and (step or not streaming)
@@ -1572,6 +1599,11 @@ class Library:
         if reuse and revision == self.search_revision and index is self.search_index:
             with self.region_features_lock:
                 self.region_misses = (revision, misses)
+                # Hold no old snapshot, query image, or result list. Incomplete
+                # reads, multiple winners and secondary-scale hits always rerun.
+                self.region_confirmation = None
+                if replay_key and complete and len(results) == 1 and primary_hit in results:
+                    self.region_confirmation = (replay_key, ref(index), ref(regions), metadata[primary_hit])
         return ordered()
 
     @contextmanager

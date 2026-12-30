@@ -9,14 +9,19 @@ from PIL import Image
 from app.library import Library
 
 
+class Snapshot(SimpleNamespace):
+    pass
+
+
 def fixture():
     lib = Library.__new__(Library)
     lib.region_features_lock = Lock()
     lib.region_features = OrderedDict((name, name.encode()) for name in 'abcd')
     lib.region_misses = ()
     lib.cached_revision = lib.search_revision = 1
-    lib.search_index = object()
-    lib.region_index = SimpleNamespace(rows=range(4096), candidates=lambda *a, **k: {})
+    lib.region_confirmation = None
+    lib.search_index = Snapshot()
+    lib.region_index = Snapshot(rows=range(4096), candidates=lambda *a, **k: {})
     return lib
 
 
@@ -33,6 +38,16 @@ with patch('app.library.Verifier') as verifier:
     score.side_effect = lambda data: {b'a':91, b'b':97, b'c':86}.get(data, 0)
     lib = fixture()
     run(lib, 'a')
+    # Even when two different crops share the same whole-image candidate
+    # prefix, the region index can produce a different, better candidate.
+    with patch.object(lib.region_index, 'candidates', return_value={}) as find:
+        assert run(lib, 'a')[0][1] == 91
+        assert not find.called
+        different = Image.new('RGB', (64,64), 'red')
+        with patch('app.library.describe', return_value=(b'query', b'sketch')):
+            lib._verify_regions(different, [(('a.png','a','PNG'),81)], lib.region_index,
+                                60, index=lib.search_index)
+        assert find.call_count == 1
     expected = run(fixture(), 'bc')
     actual = run(lib, 'bc')
     assert actual == expected, (actual, expected)
@@ -46,11 +61,13 @@ with patch('app.library.Verifier') as verifier:
     assert score.call_count == 2
     timing = {'counts': {'verified': 0}}
     assert run(lib, 'bd', timing=timing) == expected[:1]
-    assert score.call_count == 3 and timing['counts']['verification_skips'] == 1
+    assert score.call_count == 3 and timing['counts']['verified'] == 1
     assert not run(lib, 'd', allowed={'d'})
     assert score.call_count == 4
     assert not run(lib, 'd', blob=b'other')
-    assert score.call_count == 5
+    skip = {'counts': {'verified': 0}}
+    assert not run(lib, 'd', blob=b'other', timing=skip)
+    assert skip['counts']['verification_skips'] == 1 and score.call_count == 5
     lib.cached_revision = lib.search_revision = 2
     assert not run(lib, 'd', blob=b'other')
     assert score.call_count == 6
