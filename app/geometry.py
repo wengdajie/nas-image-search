@@ -26,6 +26,23 @@ def _fold(sketch):
     return (halves[:,0] | halves[:,1]).ravel()
 
 
+def _first_fingerprints(hashes):
+    """Keep the same first occurrences as unique(return_index=True).
+
+    A stable order makes the first row of every run authoritative. Compare
+    adjacent entries a block at a time to avoid two full sorted key copies.
+    """
+    order = np.argsort(hashes, kind='stable')
+    keep = np.zeros(len(order), dtype=bool)
+    if len(order):
+        keep[order[0]] = True
+    for start in range(1, len(order), 16384):
+        ids = order[start-1:start+16384]
+        group = hashes[ids]
+        keep[ids[1:]] = group[1:] != group[:-1]
+    return keep
+
+
 def describe(image):
     if not hasattr(_workers, 'orb'):
         _workers.orb = cv2.ORB_create(nfeatures=300, scaleFactor=1.16, nlevels=8,
@@ -144,16 +161,14 @@ class RegionIndex:
             if prior is not None and prior[0] is part:
                 hashes = prior[1]
             else:
-                matrix = np.ascontiguousarray(part['matrix'])
-                hashes = np.fromiter((hashlib.sha256(row).digest()[:16] for row in matrix),
+                # Each row is already contiguous, even in the strided record array.
+                hashes = np.fromiter((hashlib.sha256(row).digest()[:16] for row in part['matrix']),
                                      dtype='V16', count=len(part))
             parts.append((key, part, hashes))
         if not parts:
             return
-        hashes = np.concatenate([chunk for _,_,chunk in parts])
-        keep = np.zeros(len(hashes), dtype=bool)
-        keep[np.unique(hashes, return_index=True)[1]] = True
-        if len(hashes) == len(self.rows):
+        keep = _first_fingerprints(np.concatenate([chunk for _,_,chunk in parts]))
+        if len(keep) == len(self.rows):
             self.distinct = int(keep.sum())
         offset = 0
         # Leave room for in-flight queries still holding the previous snapshot.

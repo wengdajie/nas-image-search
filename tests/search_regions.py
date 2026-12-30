@@ -1,8 +1,19 @@
 """Exercise both ORB scales on the large-library candidate path."""
 import numpy as np,tempfile,hashlib
-from app.geometry import RegionIndex
+from app.geometry import RegionIndex, _first_fingerprints
 from app.matching import SearchIndex,SignatureBlock,signatures
 from tests.search_quality import artwork
+def check_masks():
+    rng = np.random.default_rng(512)
+    for n in (0, 1, 16384, 16385, 32770):
+        for unique in (1, max(1, n//2)):
+            hashes = np.frombuffer(rng.bytes(unique * 16), dtype='V16')[rng.integers(0, unique, n)]
+            expected = np.zeros(n, dtype=bool)
+            expected[np.unique(hashes, return_index=True)[1]] = True
+            np.testing.assert_array_equal(_first_fingerprints(hashes), expected)
+
+
+check_masks()
 rng=np.random.default_rng(75)
 image=artwork(42)
 sig=signatures(image).tobytes()
