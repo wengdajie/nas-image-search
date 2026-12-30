@@ -127,7 +127,7 @@ function podBrief(market) {
 }
 
 function showPodRadar(data) {
-  pod.pool=new Map(["hot","motifs","wallpapers","scenes"].flatMap(k=>data.patterns?.[k]||[]).map(r=>[r.image,r]));
+  pod.pool=new Map(["hot","motifs","wallpapers","scenes","illustration","fashion","home"].flatMap(k=>data.patterns?.[k]||[]).map(r=>[r.image,r]));
   if(pod.current) drawDaily();
 }
 

@@ -106,6 +106,20 @@ with TemporaryDirectory() as temp:
         assert member.post('/api/scan', json={}, headers=mh).status_code == 403
         csrf = client.post('/api/account/login', json=auth).json['csrf']
         headers = {'X-NAS-CSRF': csrf}
+        ref_url = '/api/pattern-reference'
+        sample = app.extensions['pattern_cache'].snapshot['groups']['velvet']['items'][0]['image']
+        with patch('app.pattern_reference.fetch') as download:
+            assert client.post(ref_url, json={'image':sample}).status_code == 403
+            assert member.post(ref_url, headers=mh, json={'image':sample+'other'}).status_code == 404
+            assert not download.called
+            download.return_value = b'<html>bad</html>'
+            assert member.post(ref_url, headers=mh, json={'image':sample}).status_code == 502
+            from io import BytesIO
+            preview = BytesIO()
+            Image.new('RGB',(64,64)).save(preview, 'PNG')
+            download.return_value = preview.getvalue()
+            response = client.post(ref_url, headers=headers, json={'image':sample})
+            assert response.data == preview.getvalue() and response.mimetype == 'image/png'
         assert member.get('/api/admin/detail').status_code == 403
         assert member.post('/api/admin/detail/scan', json={}, headers=mh).status_code == 403
         assert client.post('/api/admin/detail/scan', json={'source': 'templates', 'folder': '../'}, headers=headers).status_code == 400
@@ -700,6 +714,10 @@ snapshot = seed()
 fixture = dict(name='情人节', local='Valentine', themes='爱心', emoji='💝', date='2027-02-14')
 selected, examples = event_groups([dict(fixture, days=d) for d in (-1, 0, 29, 30, 31, 365, 366)], snapshot['groups'])
 assert [entry['days'] for entry in selected] == [31, 365] and examples['hearts']
+pair, groups = event_groups([dict(fixture, days=45), dict(fixture, days=85, name='第二个情人节')], snapshot['groups'])
+assert len(groups)==2 and pair[0]['collection'] != pair[1]['collection']
+left, right = [{r['image'] for r in group[:3]} for group in groups.values()]
+assert left and right and not left.intersection(right)
 ranked = board(snapshot, [], ['豹纹'], [], [], int(time()))
 assert ranked['hot'][0]['focused'] and '豹纹' in ranked['hot'][0]['tags']
 assert any(row['shared'] for row in ranked['hot'])

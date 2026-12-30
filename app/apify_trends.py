@@ -50,6 +50,10 @@ STYLES = [
     ('goth|darkacademia|vampire','gothic','酒红 蕾丝 星辰'),
     ('magsafe|magneticcase|phonecase|iphonecase|^iphone$|handyhulle|capinha|fundapara','minimal','极简 几何'),
     ('anime|manga|cosplay','anime','手绘 星空 梦幻'),
+    ('streetwear|outfit|ootd|moda|lookdodia|tenuedujour|コーデ|패션','fashion','条纹 格纹 复古'),
+    ('homedecor|interiordesign|decoracao|inredning|インテリア','interior','极简 植物 几何'),
+    ('wallpaper|fondodepantalla|papeldeparede|壁紙','wallpaper','梦幻 星空 极光'),
+    ('landscape|naturephotography|naturaleza|paisagem|sonnenuntergang','landscape','自然风光 山景 夕阳'),
     ('meme|core$|aesthetic|vibe','doodle','手绘 抽象 复古'),
 ]
 IP = {'izukumidoriya':'My Hero Academia','katsukibakugou':'My Hero Academia',
@@ -89,6 +93,13 @@ def curve(rows):
     return series,round((sum(series[-2:])-sum(series[2:4]))/2,2)
 
 
+def design_style(tag, custom):
+    style,motifs = next(((k,v) for k,v in custom if norm(k) in tag), ('',''))
+    if not style:
+        style,motifs = next(((s,m) for regex,s,m in STYLES if re.search(regex,tag)),('',''))
+    return style, motifs
+
+
 def analyze(rows, site, cfg, patterns, *, public=False):
     devices = cfg['devices'].splitlines()
     custom = [s.split('=',1) for s in cfg['styles'].splitlines() if '=' in s]
@@ -107,9 +118,7 @@ def analyze(rows, site, cfg, patterns, *, public=False):
         series,delta = ([],None) if public else curve(r.get('popularityCurve') or [])
         device = model(tag,devices)
         ip = next((name for token,name in IP.items() if token in tag),'')
-        style,motifs = next(((k,v) for k,v in custom if norm(k) in tag), ('',''))
-        if not style:
-            style,motifs = next(((s,m) for regex,s,m in STYLES if re.search(regex,tag)),('',''))
+        style,motifs = design_style(tag, custom)
         if ip and not style:
             style,motifs = {'Avengers':('comic','几何 星空 立体'),'Silver Palace':('vintage','复古 建筑线条 蕾丝'),
                             'Sanrio':('pastel','糖果 梦幻 立体'),'Shopkins':('pastel','糖果 梦幻 立体')}.get(ip,('graphic','手绘 星空 几何'))

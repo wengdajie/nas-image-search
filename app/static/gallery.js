@@ -127,16 +127,7 @@ function openAsset(item, folder) {
         const file = await art;
         if (!dialog.open || ticket !== state.assetPreview) return;
         dialog.close();
-        if (button === actions[0]) {
-          openView("image");
-          state.match = "similar";
-          document.querySelectorAll("[data-match]").forEach(node =>
-            node.setAttribute("aria-pressed", String(node.dataset.match === "similar")));
-          await search(file, null, started);
-        } else {
-          await openView("ai");
-          if (state.view === "ai" && aiState.catalog?.tools.fission) remixArtwork(file);
-        }
+        await useReference(file, button === actions[0] ? "image" : "ai", started);
       } catch (error) {
         if (ticket === state.assetPreview) {
           feedback("asset-feedback", error.message, true);
@@ -749,6 +740,21 @@ async function search(file, crop = null, started = performance.now()) {
   }
 }
 
+async function useReference(file, view, started = performance.now()) {
+  await openView(view);
+  if (state.view !== view) return;
+  if (view === "image") {
+    state.match = "similar";
+    document.querySelectorAll("[data-match]").forEach(node =>
+      node.setAttribute("aria-pressed", String(node.dataset.match === "similar")));
+    await search(file, null, started);
+  } else if (view === "mockups") {
+    await studioUpload(file);
+  } else if (view === "ai" && aiState.catalog?.tools.fission) {
+    remixArtwork(file);
+  }
+}
+
 function openView(view) {
   if (view === state.view) return;
   if (view === "settings" && workspaceAccount.role !== "admin") return;
@@ -770,7 +776,7 @@ function openView(view) {
   state.revision++;
   if (view === "home") { loadMarket(); return; }
   if (view === "ai") { loadAiAssets(); return loadAiWorkflows(); }
-  if (view === "mockups") { openMockupStudio(); return; }
+  if (view === "mockups") return openMockupStudio();
   if (view === "details") { loadDetails(); return; }
   if (view === "settings") { openSettings(); return; }
   if (view === "files") {

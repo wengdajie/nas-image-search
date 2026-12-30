@@ -26,6 +26,29 @@ class DailyTest(unittest.TestCase):
         self.client=self.app.test_client()
         self.feed=tk.Feed(self.root)
 
+    @patch('app.pattern_directions.time')
+    def test_site_directions(self, clock):
+        clock.return_value = self.now
+        days = daily.days_at(self.now)
+        url = '/api/pattern-directions?site='
+        self.assertEqual(self.client.get(url+'ZZ').status_code, 400)
+        with closing(self.db.db()) as db, db:
+            for i, day in enumerate(days[:3]):
+                rows = [dict(hashtag='Floral', rank=5+i, source='topic')]
+                if not i:
+                    rows.extend([dict(hashtag='#flower',source='video'),dict(hashtag='pixelart',source='topic')])
+                db.execute('INSERT INTO daily_topics VALUES (?,?,?,?,?)', (day,'MX','feed','v1',json.dumps(rows)))
+        result = self.client.get(url+'MX').json
+        self.assertEqual(result['coverage'], 3)
+        flowers, pixel = result['cards']
+        self.assertEqual((flowers['days'],flowers['gain'],flowers['tags']), (3,1,2))
+        self.assertEqual(flowers['signals'], ['rising','steady'])
+        self.assertEqual(pixel['signals'], ['new'])
+        self.assertFalse(self.client.get(url+'US').json['cards'])
+        with closing(self.db.db()) as db, db:
+            db.execute('DELETE FROM daily_topics WHERE day != ?', (days[0],))
+        self.assertFalse(any(c['signals'] for c in self.client.get(url+'MX').json['cards']))
+
     def test_window_and_no_paid_fallback(self):
         days=daily.days_at(self.now)
         self.assertEqual((len(days),days[0],days[-1]),(7,'2026-12-22','2026-12-16'))

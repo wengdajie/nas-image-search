@@ -11,6 +11,7 @@ from flask import jsonify, request
 
 from .pinterest_public import NoRedirect, TRENDS_URL, fetch_feed
 from .pattern_cache import PatternCache
+from .pattern_reference import bind_references
 
 MIRROR_URL = 'https://raw.githubusercontent.com/wengdajie/nas-image-search/pinterest-data/latest.json'
 PUBLIC_FAILURES = (HTTPException, OSError, ValueError)
@@ -37,6 +38,7 @@ def mirror_feed():
 
 def bind_markets(app, library):
     patterns = app.extensions['pattern_cache'] = PatternCache(app.config['DATA_DIR'])
+    bind_references(app, patterns)
     with closing(library.connect()) as db, db:
         db.executescript("""
             CREATE TABLE IF NOT EXISTS public_trends (

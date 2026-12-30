@@ -70,7 +70,7 @@ class PatternCache:
             if group['updated'] >= groups.get(name, {}).get('updated', 0):
                 groups[name] = group
         self.snapshot = dict(groups=groups, attempted=max(current['attempted'], other['attempted']),
-                             failed=other.get('failed', []))
+                             failed=other.get('failed', []), fallback=other.get('fallback', {}))
 
     def refresh(self, cfg):
         now = int(time())

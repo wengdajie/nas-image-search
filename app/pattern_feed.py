@@ -18,7 +18,7 @@ LOG = logging.getLogger(__name__)
 VC = 'Velvet Caviar'
 CS = 'Casely'
 BRANDS = {VC: 'https://velvetcaviar.com', CS: 'https://www.getcasely.com'}
-WALL_TOPICS = {'nature':'自然风光', 'flowers':'花卉', 'abstract':'抽象', 'illustration':'插画'}
+WALL_TOPICS = {'landscape':'风景壁纸', 'nature':'自然风光', 'flowers':'花卉', 'abstract':'抽象', 'illustration':'插画'}
 SCENES = {'neon':'霓虹街景','minimalism':'极简构图','watercolor':'水彩插画',
           'architecture':'建筑线条','macro':'微距纹理','pastel':'柔和色系'}
 SEASONS = {
@@ -29,11 +29,22 @@ SEASONS = {
     'velvet':('fireworks','烟花庆典'), 'casely':('balloons','气球派对'),
     'easter':('easter','彩蛋与春日'), 'carnival':('carnival','嘉年华'),
     'roses':('roses','玫瑰花束'), 'starry':('starry sky','星空'),
+    'patriot':('fireworks city','城市庆典'), 'heritage':('traditional festival','民俗节庆'),
+    'dad':('mountains','户外山野'), 'gold':('black gold','黑金质感'),
+    'digital':('circuit board','数码线条'), 'candle':('candles','烛光礼赠'),
+    'marigold':('marigold','万寿菊'), 'skull':('day of the dead','亡灵节彩绘'),
+    'clover':('clover','三叶草'), 'maple':('maple leaves','枫叶'),
     'snow':('snow','雪景'), 'candy':('candy','糖果色'), 'pumpkin':('pumpkin','南瓜'),
 }
 INSPIRATION = {
     **{'scene_'+q: ('scenes', 'Wallhaven') for q in SCENES},
     **{'wallhaven_'+q: ('wallpapers', 'Wallhaven') for q in WALL_TOPICS},
+    'spoonflower': ('motifs', 'Spoonflower'),
+    'society6': ('illustration', 'Society6'),
+    'urbanoutfitters': ('fashion', 'Urban Outfitters'),
+    'anthropologie': ('fashion', 'Anthropologie'),
+    'westelm': ('home', 'West Elm'),
+    'designmilk': ('home', 'Design Milk'),
     'patternbank': ('motifs', 'Patternbank'),
     'wallpaperdirect': ('motifs', 'Wallpaperdirect'),
     'designbundles': ('motifs', 'Design Bundles'),
@@ -118,11 +129,22 @@ def pins(raw, now, feed='pinterest'):
             kind, _ = INSPIRATION[feed]
             description = unescape(re.sub('<[^>]*>', '', item.findtext('description') or ''))
             text = title or plain(description,140)
-            if not text or re.search(r'nsfw|nude|desktop wallpaper|pc wallpaper|room makeover|workshop|tutorial|bathroom|coupon|prizes?|giveaway|gift cards?|coming soon', text, re.I):
+            if not text.strip() and feed == 'wallpapersclan':
+                text = '手机壁纸 · ' + url.rstrip('/').split('/')[-1][-6:]
+            if not text.strip() or re.search(r'nsfw|nude|desktop wallpaper|pc wallpaper|room makeover|workshop|tutorial|bathroom|coupon|prizes?|giveaway|gift cards?|coming soon', text, re.I):
                 continue
-            motifs = tags(text)
+            context = (text + ' ' + description[:350]).lower()
+            if kind in ('home','fashion','illustration') and not re.search({
+                    'home': r'interior|living room|sofa|furnish|furniture|lighting|chair|decor|rug\b|bedroom|table|cushion|pillow|vase|kitchen|home\b',
+                    'fashion': r'\b(dress|outfit|blouse|skirt|denim|jacket|coat|top|shirt|sweater|knit|fashion|wear|jeans|cardigan|pants|scarf|boots|hoodie|pullover)',
+                    'illustration': r'illustrat|print|artwork|art\b|drawing|paint|poster|artist',
+            }[kind], context):
+                continue
+            motifs = tags(context)
             if kind == 'motifs' and not motifs:
                 continue
+            if len(rows) >= 12 and (kind in ('home','fashion','illustration') or feed in ('spoonflower','wallpapersclan')):
+                break
             rows.append(dict(title=text,image=match[1],source='Pinterest',url=url,time=stamp,tags=motifs))
             continue
         if not title or re.search('power pod|power bank|charger|airpod|giveaway|wallpaper|grips?', title, re.I):
@@ -131,14 +153,16 @@ def pins(raw, now, feed='pinterest'):
     return rows
 
 
-def wallpapers(now, topic):
+def wallpapers(now, topic, *, recent=False):
     url = 'https://wallhaven.cc/api/v1/search?sorting=toplist&topRange=1M&ratios=portrait&purity=100&categories=100'
+    if recent:
+        url = url.replace('sorting=toplist&topRange=1M', 'sorting=date_added')
     rows = []
     for entry in json.loads(fetch(url+'&q='+topic,'application/json'))['data'][:24]:
         identity = entry['id']
         created = timestamp(entry['created_at']+'+00:00')
         if (not re.fullmatch('[a-z0-9]{6}',identity) or entry['purity']!='sfw' or entry['category']!='general'
-                or not created or not now-30*86400 <= created <= now or entry['dimension_y'] < 1.35 * entry['dimension_x']):
+                or not created or not now-30*86400 <= created <= now or entry['dimension_y'] < (1.24 if recent else 1.35) * entry['dimension_x']):
             continue
         palette = [c for c in entry['colors'][:5] if re.fullmatch('#[0-9a-fA-F]{6}',c)]
         rows.append(dict(source='Wallhaven',url='https://wallhaven.cc/w/'+identity,
@@ -200,6 +224,7 @@ def collect(previous=None, now=None):
     now = now or int(time())
     groups = dict((previous or {}).get('groups', {}))
     failed = []
+    fallback = {}
     paused = set()
     for key in [*COLLECTIONS, 'pinterest', 'signals', 'google', *INSPIRATION, *('season_'+k for k in SEASONS)]:
         try:
@@ -208,7 +233,18 @@ def collect(previous=None, now=None):
                 rows = scene_images(key.split('_')[1],now,key.startswith('season_'))
             elif key.startswith('wallhaven_'):
                 sleep(1)
-                rows = wallpapers(now,key.split('_')[1])
+                topic = key.split('_')[1]
+                try:
+                    rows = wallpapers(now, topic)
+                except FEED_ERRORS as exc:
+                    if isinstance(exc, HTTPError) and exc.code in (403, 429):
+                        raise
+                    rows = []
+                if not rows:
+                    sleep(1.8)
+                    rows = wallpapers(now, topic, recent=True)
+                    if rows:
+                        fallback[key] = '按最新发布补充'
             elif key in INSPIRATION:
                 sleep(1)
                 rows = pins(fetch(f'https://www.pinterest.com/{key}/feed.rss','application/rss+xml'),now,key)
@@ -234,10 +270,13 @@ def collect(previous=None, now=None):
         except (FEED_ERRORS + (IndexError,)) as exc:
             if key in COLLECTIONS and isinstance(exc, HTTPError) and exc.code in (403, 429):
                 paused.add(brand)
+            LOG.warning('Pattern source %s failed (%s)', key, getattr(exc, 'code', type(exc).__name__))
             failed.append(key)
+    if 'wallpaperscraft' in failed and groups.get('wallpapersclan', {}).get('updated') == now:
+        fallback['wallpaperscraft'] = 'Wallpapers Clan'
     if failed:
         LOG.info('Pattern feeds without new results: %s', ', '.join(failed))
-    return dict(groups=groups, attempted=now, failed=failed)
+    return dict(groups=groups, attempted=now, failed=failed, fallback=fallback)
 
 
 def seed():
@@ -256,46 +295,103 @@ THEMES = [
 ]
 
 
+# Prioritize the actual event name over generic words in the planning notes.
+SPECIAL = [
+    ('七五三|文化日|成人の日|coming of age|culture day', 'heritage flowers candy'),
+    ('respect for the aged|敬老|grandparents', 'maple flowers roses'),
+    ('veterans|remembrance|armistice|memorial day|anzac', 'candle patriot roses'),
+    ('sports day|体育|olympi', 'summer dad heritage'),
+    ('victory day|victory in europe|unity day|brazilian independence|republic day|republic|constitution|liberation day|revolution|federal|national foundation|emperor', 'patriot heritage velvet'),
+    ('solstice|equinox|spring festival', 'flowers green summer'),
+    ('亡灵节前夜|todos los santos', 'marigold flowers candle'),
+    ('亡灵|muertos', 'skull marigold spooky'),
+    ('圣诞巡游|posadas', 'candle starry winter'),
+    ('圣尼古拉|节礼|boxing day', 'snow candle winter'),
+    ('圣马丁|盂兰盆|martinstag', 'candle autumn velvet'),
+    ('圣乔治', 'roses heritage'),
+    ('父亲|father', 'dad green summer'),
+    ('加拿大国庆|canada day|加拿大感恩', 'maple autumn patriot'),
+    ('国庆|独立|统一日|national day|memorial day|victoria day|independence|bastille', 'patriot velvet starry'),
+    ('三王节|主显节|epiphany', 'gold starry candy'),
+    ('白色情人', 'hearts snow flowers'),
+    ('七夕|tanabata', 'starry green hearts'),
+    ('黑色星期五|black friday', 'gold starry velvet'),
+    ('网络星期一|cyber monday', 'digital starry velvet'),
+    ('圣帕特|patrick', 'clover green flowers'),
+    ('篝火|跨年|音乐节', 'velvet starry carnival'),
+    ('六月节|juneteenth|民俗', 'heritage check carnival'),
+    ('劳动节|labour day|labor day|may day|bank holiday', 'green summer flowers'),
+    ('耶稣|受难|ascension|pentecost|good friday|whit monday|saints|assumption', 'candle flowers snow'),
+]
+SECONDARY = dict(hearts='roses', roses='flowers', winter='snow', spooky='pumpkin',
+                 casely='candy', velvet='starry', carnival='velvet', easter='flowers',
+                 autumn='pumpkin', green='flowers', summer='starry', check='autumn', flowers='green')
+PRODUCT_TAGS = dict(winter=('雪景','圣诞'), autumn=('针织','咖啡','酒红'), check=('棋盘格','格纹'),
+                    spooky=('万圣',), velvet=('星辰','闪粉','果冻色','晕染'), casely=('小熊','小鸭','条纹','棋盘格'))
+
+
+def holiday_pool(event, groups):
+    name = event['name'] + ' ' + event['local']
+    text = name + ' ' + event['themes'] + ' ' + event.get('kind', '')
+    special = next((keys.split() for expr, keys in SPECIAL if re.search(expr, name, re.I)), None)
+    if special:
+        keys = special
+    else:
+        main = next((key for target in (name, text) for expr, key in THEMES if re.search(expr, target, re.I)), None)
+        if not main:
+            return None, []
+        keys = [main, SECONDARY[main]]
+    layers = [groups.get('season_'+key, {}).get('items', []) for key in keys]
+    product_key = next((key for key in keys if key in COLLECTIONS), keys[0])
+    products = groups.get(product_key, {}).get('items', [])
+    if product_key in PRODUCT_TAGS and (not products or product_key in ('velvet', 'casely')):
+        products = [r for k in ('velvet', 'casely') for r in groups.get(k, {}).get('items', [])
+                    if set(PRODUCT_TAGS[product_key]).intersection(r['tags'])]
+    if product_key not in ('winter', 'spooky'):
+        products = [r for r in products if not SEASONAL.search(r['title'])]
+    layers.append(products)
+    pool = {}
+    for i in range(max(map(len, layers))):
+        for layer in layers:
+            if i < len(layer):
+                row = layer[i]
+                pool.setdefault(row['image'].split('?')[0], row)
+    return keys[0], list(pool.values())
+
+
 def event_groups(events, groups):
-    output = []
-    collections = {}
+    output, collections, pools = [], {}, {}
     for event in events:
         if not 30 < event['days'] <= 365:
             continue
-        text = ' '.join(event.get(k, '') for k in ('name', 'local', 'themes', 'kind'))
-        key = next((key for expr, key in THEMES if re.search(expr, text, re.I)), None)
-        if not key:
+        theme, pool = holiday_pool(event, groups)
+        if not pool:
             continue
-        rows = groups.get(key, {}).get('items', [])
-        if key not in ('winter','spooky'):
-            rows = [row for row in rows if not SEASONAL.search(row['title'])]
-        if not rows and key in ('winter', 'autumn', 'check', 'spooky'):
-            wanted = {'winter':('雪景','圣诞'), 'autumn':('针织','咖啡','酒红'),
-                      'check':('棋盘格','格纹'), 'spooky':('万圣',)}[key]
-            rows = [r for source in ('velvet', 'casely') for r in groups.get(source, {}).get('items', [])
-                    if set(wanted).intersection(r['tags'])]
-        if key in ('velvet', 'casely'):
-            motifs = ('星辰','闪粉','果冻色','晕染') if key == 'velvet' else ('小熊','小鸭','条纹','棋盘格')
-            rows = [r for r in rows if set(motifs).intersection(r['tags'])]
-        secondary = {'hearts':'roses','roses':'flowers','winter':'snow','spooky':'pumpkin',
-                     'casely':'candy','velvet':'starry','carnival':'velvet','easter':'flowers',
-                     'autumn':'pumpkin','green':'flowers','summer':'starry','check':'autumn','flowers':'green'}
-        visuals = [groups.get('season_'+k,{}).get('items',[]) for k in (key,secondary[key])]
-        mixes = [*visuals,rows]
-        mixed = {}
-        for i in range(max(map(len,mixes))):
-            for items in mixes:
-                if i < len(items):
-                    mixed.setdefault(items[i]['image'],items[i])
-        if mixed:
-            collections[key] = list(mixed.values())[:15]
-            output.append(dict(date=event['date'], days=event['days'], name=event['name'], local=event['local'],
-                               emoji=event['emoji'], themes=event['themes'], collection=key))
+        key = theme if theme not in pools else f"{theme}-{event['date']}-{len(pools)}"
+        pools[key], collections[key] = pool, []
+        output.append(dict(date=event['date'], days=event['days'], name=event['name'], local=event['local'],
+                           emoji=event['emoji'], themes=event['themes'], theme=theme, collection=key))
+    # Allocate scarce artwork first. Finish all first screens before filling extra pages.
+    uses = {}
+    order = sorted(pools, key=lambda k: len(pools[k]))
+    for slot in range(15):
+        for key in order:
+            pool = pools[key]
+            if not pool:
+                continue
+            candidates = [r for r in pool if r.get('kind') == 'season'] if not slot else pool
+            pick = min(candidates or pool, key=lambda r: uses.get(r['image'].split('?')[0], 0))
+            identity = pick['image'].split('?')[0]
+            if slot >= 6 and uses.get(identity):
+                continue
+            uses[identity] = uses.get(identity, 0) + 1
+            collections[key].append(pick)
+            pool.remove(pick)
     return output, collections
 
 
 def inspiration(groups, keywords, evidence, now):
-    channels = dict(motifs=[],wallpapers=[],scenes=[])
+    channels = dict(motifs=[], wallpapers=[], scenes=[], illustration=[], fashion=[], home=[])
     seen, counts, publishers, series = set(), {}, {}, set()
     preferred = set(tags(' '.join(keywords)))
     for key, (kind, publisher) in INSPIRATION.items():
@@ -308,7 +404,13 @@ def inspiration(groups, keywords, evidence, now):
                 continue
             series.add(edition)
             seen.add(row['image'])
-            motifs = [WALL_TOPICS[key.split('_')[1]]] if key.startswith('wallhaven_') else row['tags'] if kind=='scenes' else tags(row['title'])
+            motifs = list(row['tags'] or tags(row['title']))
+            if key.startswith('wallhaven_'):
+                motifs = [WALL_TOPICS[key.split('_')[1]]]
+            if kind in ('home', 'fashion', 'illustration'):
+                label = {'home':'家居', 'fashion':'服饰', 'illustration':'插画'}[kind]
+                if label not in motifs:
+                    motifs.append(label)
             if kind=='motifs' and not motifs:
                 continue
             for tag in motifs:
@@ -394,7 +496,8 @@ def board(snapshot, events, keywords, local_news, public_terms, now):
                                item['source'] == 'Pinterest'))
     holidays, collections = event_groups(events, groups)
     return dict(hot=hot, events=holidays, collections=collections, **inspiration(groups,keywords,evidence,now),
-                updated=max((x['updated'] for x in hot), default=None), failed=snapshot.get('failed', []))
+                updated=max((x['updated'] for x in hot), default=None), failed=snapshot.get('failed', []),
+                fallback=snapshot.get('fallback', {}))
 
 
 if __name__ == '__main__':

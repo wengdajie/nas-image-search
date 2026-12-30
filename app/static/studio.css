@@ -580,6 +580,25 @@ main.frame:has(> #ai-workspace:not([hidden])) { width:min(100% - 48px,1840px); }
   .pattern-season .ops-news-scope { width:100%; }
 }
 
+/* Market-local design trends */
+.design-pulse { margin:12px 0; padding:14px; background:var(--surface); border:1px solid var(--line); border-radius:14px; }
+.design-pulse .pattern-head { margin:0; justify-content:flex-start; }
+.design-pulse h4 { margin:0; }
+#pulse-tabs { margin-left:auto; }
+#pulse-cards { display:flex; overflow-x:auto; gap:8px; padding:4px 2px; scroll-snap-type:x proximity; }
+#pulse-cards:empty { display:none; }
+#pulse-cards button { flex:1 0 176px; max-width:255px; text-align:left; display:grid; gap:5px; border-radius:10px;
+  scroll-snap-align:start; padding:12px; background:transparent; color:inherit; border:1px solid var(--line); cursor:pointer; }
+#pulse-cards button:hover { border-color:var(--studio-dark); }
+#pulse-cards button[aria-pressed=true] { background:var(--studio-dark); color:white; }
+#pulse-cards strong, #pulse-cards span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#pulse-cards strong { font-size:.93rem; }
+#pulse-cards small { opacity:.83; }
+#pulse-selection:not(:empty) { display:flex; gap:14px; flex-wrap:wrap; align-items:center; margin-top:10px; font-size:.87rem; }
+#pattern-actions { margin-top:16px; }
+#pattern-actions button:first-child { color:white; background:var(--studio-dark); }
+@media (max-width:780px) { #pulse-tabs { margin-left:0; } }
+
 /* Daily arrivals */
 #arrival-banner:not(:empty):not([hidden]) { background:var(--studio-dark); color:#fcfcf2; display:flex; align-items:center; gap:clamp(10px,2.5vw,36px); padding:17px clamp(16px,2vw,30px); border-radius:16px; margin:18px 0; }
 .arrival-copy { display:grid; gap:4px; flex:none; }

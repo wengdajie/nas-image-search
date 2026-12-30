@@ -151,6 +151,8 @@ class DailyTopics:
 
 def bind_daily(app,service):
     from flask import jsonify, request
+    from .pattern_directions import bind_directions
+    bind_directions(app, service)
     daily = DailyTopics(service)
     app.extensions['daily_topics'] = daily
 

@@ -25,6 +25,9 @@ function patternSearch(target, query, title, market) {
 }
 
 function resetPatternBoard() {
+  pulse.request?.abort();
+  Object.assign(pulse,{site:"",data:null,active:null});
+  for(const id of ["pulse-site","pulse-status","pulse-tabs","pulse-cards","pulse-selection"]) byId(id).replaceChildren();
   patternTopics.clear();
   Object.assign(patternState, {source:"", motif:"", page:0, event:"", data:null, signature:""});
   byId("motif-filters").replaceChildren();
@@ -61,7 +64,126 @@ function patternPhoto(row, large=false) {
   return frame;
 }
 
+const pulse = {site:"", data:null, filter:"", active:null, request:null, loaded:0};
+const pulseRules = {
+  "":["全部方向","近 7 天本站话题与视频标签推导，点选方向匹配下方素材"],
+  rising:["趋势上升","同一话题在相邻两天的本站榜单中名次提升"],
+  steady:["持续热门","近 7 天至少 3 天匹配同一方向，最近一期仍有出现"],
+  new:["新兴元素","同源至少有 2 天历史样本，该方向在本周样本中首次出现"]
+};
+
+function drawPulse() {
+  const data = pulse.data;
+  if (!data) return;
+  const picker = byId("pulse-site");
+  picker.replaceChildren(...Object.entries(data.sites).map(([code,name]) => new Option(name,code)));
+  picker.value = data.site;
+  picker.disabled = false;
+  const list = key => data.cards.filter(c => !key || c.signals.includes(key));
+  byId("pulse-tabs").replaceChildren(...Object.entries(pulseRules).map(([key,[title]]) =>
+    patternButton(title+" "+list(key).length, pulse.filter===key, ()=>{
+      pulse.filter=key;
+      patternState.motif="";
+      pulse.active=null;
+      patternState.page=0;
+      drawPulse();
+      renderPopular();
+    })));
+  const cards=list(pulse.filter);
+  const summary = data.date ? data.date+" · 近 7 天有 "+data.coverage+" 天数据" : "本站近 7 天暂无样本";
+  label("pulse-status",(data.cached ? "缓存 · " : "")+summary+" · "+pulseRules[pulse.filter][1]+(data.date && !cards.length ? " · 暂无符合条件的方向" : ""));
+  const source={topic:"话题榜",video:"热门视频",posts:"视频标签",apify:"Apify"};
+  byId("pulse-cards").replaceChildren(...cards.map(card=>{
+    const button=patternButton("",pulse.active===card,()=>{
+      pulse.active=pulse.active===card ? null : card;
+      Object.assign(patternState,{source:"",motif:"",page:0});
+      drawPulse();
+      renderPopular();
+    });
+    const rank=card.rank ? " 第 "+card.rank+" 名" : "";
+    const status=[card.gain ? "↑ "+card.gain+" 位" : "",card.signals.includes("new") ? "新兴" : "",
+      card.days+" 天出现",card.tags+" 个标签"].filter(Boolean).join(" · ");
+    button.append(element("strong","",card.motifs.join(" / ")),element("span","","#"+card.tag),
+      element("small","",source[card.source]+rank),element("small","",status));
+    button.title="#"+card.tag+" · "+status;
+    return button;
+  }));
+  const selection=byId("pulse-selection");
+  selection.replaceChildren();
+  if (pulse.active) {
+    const tag="#"+pulse.active.tag;
+    selection.append(patternSearch("tiktok",tag,"在 TikTok 查看 "+tag+" ↗",data.site),
+      patternButton("取消方向筛选",false,()=>{pulse.active=null;drawPulse();renderPopular();}));
+  }
+}
+
+async function loadPulse(site) {
+  pulse.request?.abort();
+  const ctl=pulse.request=new AbortController();
+  const filtered=!!pulse.active || !!pulse.filter;
+  Object.assign(pulse,{site,filter:"",active:null,data:null,loaded:Date.now()});
+  for(const id of ["pulse-tabs","pulse-cards","pulse-selection"]) byId(id).replaceChildren();
+  const picker=byId("pulse-site");
+  if (picker.options.length) picker.value=site;
+  label("pulse-status","正在读取 "+site+" 站点趋势…");
+  if(filtered || patternState.data) renderPopular();
+  try {
+    const data=await api("/api/pattern-directions?site="+encodeURIComponent(site),{signal:ctl.signal});
+    if(pulse.request!==ctl || data.site!==site) return;
+    pulse.data=data;
+    drawPulse();
+    renderPopular();
+  } catch(error) {
+    if(ctl.signal.aborted) return;
+    label("pulse-status",error.message);
+    byId("pulse-selection").replaceChildren(patternButton("重试",false,()=>loadPulse(site)));
+  }
+}
+byId("pulse-site").onchange=e=>loadPulse(e.target.value);
+
+let patternTransfer;
+function pastedReference(event) {
+  const file=Array.from(event.clipboardData?.files || []).find(f=>/^image\/(jpeg|png|webp)$/.test(f.type));
+  if (!file || !patternViewer.open || !patternTransfer?.view) return;
+  event.preventDefault();
+  const view=patternTransfer.view;
+  patternTransfer.abort();
+  patternViewer.close();
+  useReference(file,view);
+}
+patternViewer.onpaste=pastedReference;
+function referenceActions(row) {
+  const actions=byId("pattern-actions");
+  const buttons=Object.entries({image:"本地搜图",mockups:"样机合成",ai:"AI 二创"}).map(([view,title]) =>
+    patternButton(title,false,async()=>{
+      buttons.forEach(button=>button.disabled=true);
+      const ctl=patternTransfer=new AbortController();
+      ctl.view=view;
+      feedback("pattern-action-status","正在读取灵感图… 也可复制预览图后粘贴到此处。");
+      try {
+        const response=await fetch("/api/pattern-reference",{method:"POST",headers:workspaceHeaders(),
+          body:JSON.stringify({image:row.image}),signal:ctl.signal});
+        if(!response.ok) await readApiResponse(response);
+        const blob=await response.blob();
+        if(!patternViewer.open || ctl.signal.aborted) return;
+        const suffix={"image/png":"png","image/webp":"webp","image/jpeg":"jpg"}[blob.type];
+        if(!suffix) throw new Error("来源未返回可用的图片");
+        const name=(row.tags[0] || "灵感").replace(/[^a-z0-9\u4e00-\u9fff]/gi,"").slice(0,24);
+        const file=new File([blob],name+"-"+Date.now()+"."+suffix,{type:blob.type});
+        patternViewer.close();
+        await useReference(file,view);
+      } catch(error) {
+        if(!ctl.signal.aborted) feedback("pattern-action-status",error.message+"。也可右键复制预览图，再按 Ctrl+V 继续"+title+"。",true);
+      } finally {
+        buttons.forEach(button=>button.disabled=false);
+      }
+    }));
+  actions.replaceChildren(...buttons);
+  feedback("pattern-action-status","使用预览图，AI 二创仅带入参考图。");
+}
+
 function openPattern(row, event) {
+  referenceActions(row);
   const data = patternState.data;
   label("pattern-caption", event ? event.name + " · " + event.date : row.tags.join(" · ") || "图案参考");
   byId("pattern-photo").replaceChildren(patternPhoto(row, true));
@@ -71,7 +193,7 @@ function openPattern(row, event) {
     event ? event.themes : row.time ? "发布于 " + patternDate(row.time) :
     "畅销系列 · " + patternDate(row.updated) + " 采集"].filter(Boolean).join(" · "));
   const refs = [patternLink(row.url,"查看图片出处 ↗")];
-  if(row.localTopic) refs.push(patternSearch("tiktok","#"+row.localTopic,"本站选题 · #"+row.localTopic+" ↗",data.market));
+  if(row.localTopic) refs.push(patternSearch("tiktok","#"+row.localTopic,(row.topicSite||data.market)+" 选题 · #"+row.localTopic+" ↗",row.topicSite || data.market));
   if (row.evidence) refs.push(patternLink(row.evidence.url,row.evidence.label + " · 相关话题 ↗"));
   byId("pattern-links").replaceChildren(...refs);
   const query = [event?.local || event?.name, row.kind==="wallpapers" ? "phone wallpaper" : "", row.source === "Pinterest" ?
@@ -80,7 +202,11 @@ function openPattern(row, event) {
     amazon:"Amazon",tiktok:"TikTok"}).map(([k,v]) => patternSearch(k, query, v + " ↗", data.market)));
   patternViewer.showModal();
 }
-patternViewer.onclose = () => byId("pattern-photo").replaceChildren();
+patternViewer.onclose = () => {
+  patternTransfer?.abort();
+  patternTransfer=null;
+  byId("pattern-photo").replaceChildren();
+};
 
 function patternCard(row, event=null) {
   const card = element("button","pattern-card");
@@ -96,7 +222,7 @@ function patternCard(row, event=null) {
     row.focused ? "已关注" : row.shared ? "双品牌畅销纹样" : row.evidence ? "话题相关" : "";
   if (badge) photo.append(element("span","pattern-badge",badge));
   card.append(photo,element("strong","",title),element("small","",source));
-  if(row.localTopic) card.append(element("small","", "本站灵感 · #"+row.localTopic));
+  if(row.localTopic) card.append(element("small","", (row.topicSite || patternState.data.market)+" 灵感 · #"+row.localTopic));
   if (row.palette?.length) {
     const strip = element("span","wall-colors");
     for (const value of row.palette.slice(0,5)) {
@@ -133,20 +259,31 @@ function updatePatternTopics(current) {
 function renderPopular() {
   const {data,source} = patternState;
   if (!data) return;
-  const {hot, motifs=[], wallpapers=[],scenes=[]} = data.patterns;
-  const channels = {hot,motifs,wallpapers,scenes};
+  const {hot,motifs=[],wallpapers=[],scenes=[],illustration=[],fashion=[],home=[]} = data.patterns;
+  const channels = {hot,motifs,wallpapers,scenes,illustration,fashion,home};
   const mixed = [];
-  for (let i=0; i<Math.max(hot.length,motifs.length,wallpapers.length,scenes.length); i++) {
-    for (const list of [motifs,scenes,wallpapers,hot]) if (list[i]) mixed.push(list[i]);
+  for (let i=0; i<Math.max(...Object.values(channels).map(list=>list.length)); i++) {
+    for (const list of [motifs,scenes,wallpapers,hot,illustration,fashion,home]) if (list[i]) mixed.push(list[i]);
   }
-  if(!source && patternTopics.size) {
+  channels.palette=mixed.filter(r=>r.palette?.length);
+  channels.illustration=mixed.filter(r=>r.kind==="illustration" || r.tags.some(t=>/插画|手绘|水彩/.test(t)));
+  const signals=new Map();
+  if(pulse.data) {
+    for(const card of pulse.active ? [pulse.active] : pulse.data.cards.filter(c=>!pulse.filter || c.signals.includes(pulse.filter)))
+      for(const tag of card.motifs) if(!signals.has(tag)) signals.set(tag,card.tag);
+  } else if(!pulse.site || pulse.site===data.market) {
+    for(const [tag,topic] of patternTopics) signals.set(tag,topic);
+  }
+  if(!source && signals.size) {
+    const priority=new Map([...signals.keys()].map((tag,i)=>[tag,i]));
     for(let i=0;i<mixed.length;i++) {
-      const signal=mixed[i].tags.find(tag=>patternTopics.has(tag));
-      if(signal) mixed[i]={...mixed[i],localTopic:patternTopics.get(signal)};
+      const signal=mixed[i].tags.filter(tag=>signals.has(tag)).sort((a,b)=>priority.get(a)-priority.get(b))[0];
+      if(signal) mixed[i]={...mixed[i],localTopic:signals.get(signal),topicSite:pulse.site,topicRank:priority.get(signal)};
     }
-    mixed.sort((a,b)=>Number(!!b.focused)-Number(!!a.focused) || Number(!!b.localTopic)-Number(!!a.localTopic));
+    mixed.sort((a,b)=>Number(!!b.focused)-Number(!!a.focused) || (a.topicRank??Infinity)-(b.topicRank??Infinity));
   }
-  const selected = !source ? mixed : channels[source] || hot.filter(item=>item.source===source);
+  let selected = !source ? mixed : channels[source] || hot.filter(item=>item.source===source);
+  if(pulse.active || pulse.filter) selected=selected.filter(r=>r.tags.some(t=>signals.has(t)));
   const counts = new Map();
   for (const item of selected) for (const tag of item.tags) counts.set(tag,(counts.get(tag)||0)+1);
   const popular = [...counts].sort((a,b)=>b[1]-a[1]).slice(0,10);
@@ -170,8 +307,9 @@ function renderPopular() {
   const latest = Math.max(0,...items.map(row => row.updated));
   const cached = Date.now()/1000 - latest > 7*86400;
   const origin = ({"":"品牌与近 30 天灵感",hot:"品牌畅销系列",motifs:"近 30 天图案 · 按跨来源出现情况推荐",
+    palette:"图片配色",illustration:"插画与手绘",fashion:"服饰设计",home:"家居设计",
     scenes:"近 30 天视觉风格 · 场景与构图",wallpapers:"近 30 天手机壁纸",Pinterest:"Pinterest · 近 30 天发布"})[source] || source + " · 畅销系列";
-  label("pinterest-status", !items.length ? "暂无公开图片，稍后会自动重试。" :
+  label("pinterest-status", !items.length ? (pulse.active || pulse.filter ? "该方向暂无匹配图片，可切换分类或取消方向筛选。" : "暂无公开图片，稍后会自动重试。") :
     origin + " · " + items.length + " 张 · " + patternDate(latest) + (cached ? " 历史快照" : " 采集"));
   for (const button of byId("pattern-sources").children) {
     button.setAttribute("aria-pressed", String(button.value === source));
@@ -218,7 +356,7 @@ function renderSeason() {
     .map(([k,t])=>patternButton(t+" · "+types[k].length,seasonMode===k,()=>{seasonMode=k;seasonOffset=0;renderSeason();})));
   const picks=types[seasonMode];
   const cues={hearts:"礼盒拆封 → 同色穿搭",roses:"花束入镜 → 送礼特写",summer:"旅行清单 → 户外实拍",winter:"灯串前景 → 节日包装",spooky:"暗场转亮 → 道具变装",check:"开学书桌 → 通勤搭配"};
-  label("pattern-themes",[event.themes||event.local,"TikTok 拍摄建议 · "+(cues[event.collection]||"布景开场 → 纹样特写 → 上手展示")].join("  /  "));
+  label("pattern-themes",[event.themes||event.local,"TikTok 拍摄建议 · "+(cues[event.theme || event.collection]||"布景开场 → 纹样特写 → 上手展示")].join("  /  "));
   if(seasonOffset>=picks.length) seasonOffset=0;
   byId("pattern-holiday").replaceChildren(...picks.slice(seasonOffset,seasonOffset+6).map(row=>patternCard(row,event)));
   const nextGroup=byId("season-next");
@@ -228,11 +366,16 @@ function renderSeason() {
 byId("pattern-event").onchange = e => { patternState.event = e.target.value; renderSeason(); };
 
 function renderPatternBoard(data) {
+  if (patternState.data?.market !== data.market) {
+    patternTopics.clear();
+    loadPulse(data.market);
+  } else if(!pulse.active && !pulse.filter && Date.now()-pulse.loaded>300000) loadPulse(pulse.site);
   const version = JSON.stringify([data.market, data.today, data.patterns]);
   if (version === patternState.signature) return;
   patternState.signature = version;
   patternState.data = data;
-  const sources = [["","综合"],["motifs","热门元素"],["wallpapers","手机壁纸"],["scenes","场景与构图"],
+  const sources = [["","综合"],["motifs","纹样元素"],["illustration","插画"],["wallpapers","手机壁纸"],
+    ["palette","配色"],["fashion","服饰"],["home","家居"],["scenes","场景与构图"],
     ...Array.from(new Set(data.patterns.hot.map(row => row.source)), source=>[source,source])];
   if (!sources.some(([s])=>s===patternState.source)) patternState.source = "";
   byId("pattern-sources").replaceChildren(...sources.map(([source,title]) => {
@@ -245,6 +388,11 @@ function renderPatternBoard(data) {
     button.value = source;
     return button;
   }));
+  const failed=data.patterns.failed || [];
+  const backup=Object.keys(data.patterns.fallback || {});
+  label("pattern-health",[failed.length ? failed.length+" 路未返回新图，保留可用快照" : "",
+    backup.length ? backup.length+" 路已启用备选来源或排序" : ""].filter(Boolean).join(" · "));
+  byId("pattern-health").title=[...failed,...Object.entries(data.patterns.fallback || {}).map(([key,value])=>key+" → "+value)].join(", ");
   renderPopular();
   renderSeason();
 }
